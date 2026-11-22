@@ -1,0 +1,9 @@
+# Local Python environment and generated artifacts
+__pycache__/
+*.py[cod]
+.venv/
+
+# Local environment and application secrets
+.env
+.env.*
+!.env.example

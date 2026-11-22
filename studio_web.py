@@ -1,0 +1,318 @@
+"""Serve the local subtitle workbench. Run this on the loopback interface."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+from threading import RLock
+from types import SimpleNamespace
+from uuid import uuid4
+
+from fastapi import FastAPI, HTTPException, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+import subtitles
+
+
+class NewProject(BaseModel):
+    media: str
+    start: float = Field(ge=0, le=86400, allow_inf_nan=False)
+    duration: float = Field(ge=10, le=1800, allow_inf_nan=False)
+    neon: bool = False
+
+
+class Edit(BaseModel):
+    id: str
+    ja: str = Field(min_length=1, max_length=4000)
+    zh: str = Field(max_length=4000)
+    note: str = Field(max_length=4000)
+    resolved: bool = False
+
+
+class Edits(BaseModel):
+    revision: str
+    cues: list[Edit] = Field(max_length=20000)
+
+
+class Candidate(BaseModel):
+    revision: str
+    id: str
+
+
+MEDIA_TYPES = {".mp4", ".webm", ".m4v", ".mp3", ".wav"}
+EXPORTS = {"ja.srt", "zh-Hans.srt", "ja-zh.srt", "ja-zh.ass"}
+
+
+def media_id(path):
+    return hashlib.sha256(path.name.encode()).hexdigest()[:16]
+
+
+def create_app(root, output=None):
+    root = root.resolve()
+    output = (output or root / "data/output/subtitles").resolve()
+    media_dir = root / "data/input/videos"
+    cache = root / "data/cache"
+    runtime_path = cache / "runtime.json"
+    runtime = subtitles.read(runtime_path) if runtime_path.is_file() else {}
+    ffmpeg = runtime.get("ffmpeg", os.environ.get("FFMPEG", "ffmpeg"))
+    python = runtime.get("python", sys.executable)
+    dist = Path(__file__).resolve().parent / "web/dist"
+    jobs = {}
+    pool = ThreadPoolExecutor(max_workers=1)
+    lock = RLock()
+    app = FastAPI(title="烤肉工坊")
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+    def media_files():
+        return {media_id(f): f for f in sorted(media_dir.glob("*"))
+                if f.is_file() and f.suffix.lower() in MEDIA_TYPES}
+
+    def project_paths():
+        pending = {job["project"] for job in jobs.values() if job["state"] == "running"}
+        return {f.parent.name: f.parent for f in sorted(output.glob("*/source.ja.json"))
+                if f.parent.name not in pending and (f.parent / "translation.json").is_file()}
+
+    def get_project(project):
+        path = project_paths().get(project)
+        if path is None:
+            raise HTTPException(404, "找不到这个字幕工程。")
+        return path
+
+    def editing_dir(path):
+        for name in ("web-edits", "neon-reviewed"):
+            sub = path / name
+            if (sub / "translation.json").is_file():
+                return sub
+        return path
+
+    def load_editing(path):
+        directory = editing_dir(path)
+        return subtitles.load_project(directory)
+
+    def save_editing(path, edits):
+        directory = path / "web-edits"
+        if not (directory / "source.ja.json").is_file():
+            subtitles.save(directory / "source.ja.json", subtitles.read(path / "source.ja.json"))
+        subtitles.save(directory / "translation.json", edits)
+        return directory
+
+    def subtitle_flags(path):
+        comparison = path / "neon-review/comparison.json"
+        if not comparison.is_file():
+            return {}
+        return {row["id"]: row["neon_note"] for row in subtitles.read(comparison)["cues"] if row.get("neon_note")}
+
+    def summary(path):
+        source = subtitles.read(path / "source.ja.json")
+        media = next((key for key, f in media_files().items() if f.name == source["media"]), None)
+        return dict(id=path.name, media=media, name=source["media"], start=source["start_ms"],
+                    end=source["start_ms"] + source["duration_ms"], model=source["model"])
+
+    @app.get("/api/library")
+    def library():
+        with lock:
+            projects = [summary(path) for path in project_paths().values()]
+        projects.sort(key=lambda row: (row["id"] != "aqours-year2-02m00s-v2", row["id"]))
+        return dict(projects=projects, videos=[dict(id=key, name=f.name) for key, f in media_files().items()])
+
+    @app.get("/api/media/{key}")
+    def media(key: str):
+        file = media_files().get(key)
+        if file is None:
+            raise HTTPException(404, "未找到原片。")
+        return FileResponse(file)
+
+    @app.get("/api/poster/{project}")
+    def poster(project: str):
+        info = summary(get_project(project))
+        file = media_files().get(info["media"])
+        if file is None or file.suffix.lower() in {".mp3", ".wav"}:
+            raise HTTPException(404)
+        try:
+            shot = subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-threads", "2",
+                                   "-ss", str(info["start"] / 1000 + 1.5), "-i", str(file),
+                                   "-frames:v", "1", "-vf", "scale=960:-2", "-f", "mjpeg", "pipe:1"],
+                                  capture_output=True, timeout=15, check=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise HTTPException(422, "无法读取预览画面。") from error
+        return Response(shot.stdout, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.get("/api/projects/{project}")
+    def details(project: str):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            merged = subtitles.merged_cues(rows, edits, require_chinese=False)
+            flags = subtitle_flags(path)
+            for issue in edits.get("review", {}).get("unresolved", []):
+                for cue_id in issue["ids"]:
+                    flags.setdefault(cue_id, issue["detail"])
+            note_by_id = {item["id"]: item.get("note", "") for item in edits["cues"] + edits.get("insertions", [])}
+            resolved = set(edits.get("web_resolved", []))
+            used = {item["id"] for item in merged}
+            gap_file = path / "gap-review/candidates.json"
+            gaps = subtitles.read(gap_file)["cues"] if gap_file.is_file() else []
+            return dict(**summary(path), revision=subtitles.fingerprint(edits), cues=[
+                dict(id=row["id"], start=row["start_ms"], end=row["end_ms"],
+                     ja=row["ja"], zh=row["zh"], note=note_by_id[row["id"]],
+                     flag=flags.get(row["id"], ""), resolved=row["id"] in resolved)
+                for row in merged
+            ], candidates=[
+                dict(id=row["id"], start=row["start_ms"], end=row["end_ms"], ja=row["ja"])
+                for row in gaps if row["id"] not in used
+            ])
+
+    def ensure_revision(edits, revision):
+        if subtitles.fingerprint(edits) != revision:
+            raise HTTPException(409, "工程已被修改。请重新打开工程，再保存更改。")
+
+    @app.put("/api/projects/{project}")
+    def update(project: str, body: Edits):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            ensure_revision(edits, body.revision)
+            by_id = {item["id"]: item for item in edits["cues"] + edits.get("insertions", [])}
+            resolved = set(edits.get("web_resolved", []))
+            for change in body.cues:
+                row = by_id.get(change.id)
+                if row is None or not change.ja.strip():
+                    raise HTTPException(422, "字幕 ID 或日语内容无效。")
+                row["ja_edit" if "ja_edit" in row else "ja"] = " ".join(change.ja.splitlines()).strip()
+                row["zh"] = " ".join(change.zh.splitlines()).strip()
+                row["note"] = change.note.strip()
+                if change.resolved:
+                    resolved.add(change.id)
+                else:
+                    resolved.discard(change.id)
+            edits["web_resolved"] = sorted(resolved)
+            subtitles.merged_cues(rows, edits, require_chinese=False)
+            save_editing(path, edits)
+            return {"revision": subtitles.fingerprint(edits)}
+
+    @app.post("/api/projects/{project}/candidates")
+    def accept_candidate(project: str, body: Candidate):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            ensure_revision(edits, body.revision)
+            report = path / "gap-review/candidates.json"
+            candidate = next((r for r in subtitles.read(report)["cues"] if r["id"] == body.id), None) if report.is_file() else None
+            if candidate is None:
+                raise HTTPException(404, "找不到这条复识候选。")
+            for cue in subtitles.merged_cues(rows, edits, require_chinese=False):
+                if cue["start_ms"] < candidate["end_ms"] and candidate["start_ms"] < cue["end_ms"]:
+                    raise HTTPException(409, "这条候选与已存在的字幕重叠，请先确认时间轴。")
+            edits.setdefault("insertions", []).append(dict(candidate, zh="", note="复识候选已加入，待补中文。"))
+            save_editing(path, edits)
+        return details(project)
+
+    @app.post("/api/projects/{project}/export/{name}")
+    def download(project: str, name: str):
+        if name not in EXPORTS:
+            raise HTTPException(404)
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            if name == "ja.srt":
+                merged = subtitles.merged_cues(rows, edits, require_chinese=False)
+                content = subtitles.srt(merged, lambda cue: cue["ja"]).encode()
+            else:
+                directory = save_editing(path, edits)
+                try:
+                    subtitles.export(SimpleNamespace(out=directory))
+                except ValueError as error:
+                    raise HTTPException(422, "还有字幕缺少中文。请补齐后导出。") from error
+                content = (directory / name).read_bytes()
+        return Response(content, media_type="text/plain; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    def run_pipeline(job_id, file, body):
+        with lock:
+            job = jobs[job_id]
+        folder = output / job["project"]
+        script = Path(__file__).with_name("subtitles.py")
+        env = os.environ.copy()
+        libs = str(cache / "asr-libs")
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [libs, env.get("PYTHONPATH")]))
+        env["FFMPEG"] = ffmpeg
+        common = ["--out", str(folder)]
+        steps = [
+            ("正在转写日语", ["transcribe", str(file), "--start", str(body.start), "--duration", str(body.duration),
+                             "--model", local_model("faster-whisper-small", "small")]),
+            ("正在复识字幕空档", ["recheck-gaps", str(file),
+                               "--model", local_model("kotoba-whisper-v2.0-faster", "kotoba-tech/kotoba-whisper-v2.0-faster")]),
+        ]
+        if body.neon:
+            steps.extend([
+                ("正在用 Neon 翻译", ["neon-review"]),
+                ("正在生成双语初稿", ["neon-export", "--decisions", str(folder / "neon-review/decisions.template.json")]),
+            ])
+        try:
+            for index, (label, args) in enumerate(steps):
+                with lock:
+                    job.update(label=label, step=index + 1, total=len(steps))
+                proc = subprocess.run([python, "-X", "utf8", str(script), *args, *common],
+                                      capture_output=True, encoding="utf8", errors="replace", env=env)
+                if proc.returncode:
+                    message = (proc.stderr or proc.stdout).strip().splitlines()
+                    raise RuntimeError(message[-1] if message else "字幕处理命令退出。")
+        except (OSError, RuntimeError) as error:
+            with lock:
+                job.update(state="error", error=str(error), available=(folder / "translation.json").is_file())
+        else:
+            with lock:
+                job.update(state="done", label="字幕初稿已生成", available=True)
+
+    def local_model(name, fallback):
+        model = cache / "models" / name
+        return str(model) if model.is_dir() else fallback
+
+    @app.post("/api/jobs", status_code=202)
+    def start(body: NewProject):
+        file = media_files().get(body.media)
+        if file is None:
+            raise HTTPException(404, "请先选择原片。")
+        with lock:
+            if any(job["state"] == "running" for job in jobs.values()):
+                raise HTTPException(409, "已有一个视频正在处理。")
+            key = uuid4().hex[:12]
+            job = dict(id=key, project=f"web-{key}", state="running", label="正在准备音轨",
+                       step=0, total=4 if body.neon else 2, available=False)
+            jobs[key] = job
+            pool.submit(run_pipeline, key, file, body)
+            return job.copy()
+
+    @app.get("/api/jobs/{key}")
+    def status(key: str):
+        with lock:
+            if key not in jobs:
+                raise HTTPException(404, "未找到处理任务。")
+            return jobs[key].copy()
+
+    if (dist / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+    @app.get("/")
+    def index():
+        if not (dist / "index.html").is_file():
+            raise HTTPException(503, "网页还未构建，请在 web 目录运行 npm run build。")
+        return FileResponse(dist / "index.html")
+
+    return app
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    uvicorn.run(create_app(args.root, args.output), host="127.0.0.1", port=args.port)

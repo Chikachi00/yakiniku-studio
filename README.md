@@ -1,0 +1,79 @@
+# 烤肉工坊
+
+从本地视频的日语音轨生成带原片时间码的日文源稿，编辑译文后导出简中、日中对照字幕。输入视频、模型和字幕产物保存在 Git 忽略的 data 子目录。
+
+## 本地字幕工作台
+
+在项目根目录运行 `.\start-web.ps1`，打开 [字幕工作台](http://127.0.0.1:8765/)。页面会列出已有字幕工程和本地媒体库的视频。
+
+- 新建工程时选原片、起始时间和处理时长。勾选 Neon 后会发送日文字幕及时间码做翻译。
+- 点击字幕或时间轴跳转原片。字幕列表可搜索和筛选待复核条目。漏句候选支持试听和加入编辑稿。
+- 点击保存将网页修订写到工程自己的 `web-edits` 目录。导出支持日文、简中和双语 SRT，以及双语 ASS。
+
+首次在另一台电脑运行时，准备 Python 3.12、Node.js 和 FFmpeg，并将 FFmpeg 加入 PATH。安装依赖、构建网页，然后把自己的原片放进 `data/input/videos`。
+
+~~~powershell
+python -m pip install -r requirements.txt -r requirements-web.txt
+npm.cmd --prefix web ci
+npm.cmd --prefix web run build
+.\start-web.ps1
+~~~
+
+## 查看本地样片
+
+如果本机已有《悠闲漫步 Aqours 二年级篇》的样片和产物，可手动加载 `data/output/subtitles/aqours-year2-02m00s/ja-zh.ass`，跳到 02:00。日文在上、中文在下，两行放在画面顶部，避开底部已有的硬字幕。这一版覆盖 02:00–07:00。
+
+## 字幕文件
+
+- `source.ja.json` 保存识别出的日文、句子 ID、毫秒时间、词级时间、模型和来源视频名。`source.ja.srt` 可以用字幕编辑器打开。
+- `translation.json` 是编辑稿。每条可以填 `ja_edit` 修订日文，`zh` 存简中，`note` 记疑点。保留源文件和 ID，编辑后再导出即可。
+- `ja.srt` 为修订后的日文，`zh-Hans.srt` 为纯简中，`ja-zh.srt` 和 `ja-zh.ass` 为双语。
+
+## 在项目根目录运行
+
+当前机器的启动器会读取本地缓存中的运行环境配置。其他电脑可使用 Python 3.12 虚拟环境，安装 `pip install -r requirements.txt`，并将 FFmpeg 加入 PATH。以下时间以原视频开始为零点，单位是秒。去掉 `--duration` 会处理到文件结尾。新转写使用新的空目录。
+
+~~~powershell
+$video = (Get-ChildItem 'data/input/videos/*二年级篇*.mp4').FullName
+$model = 'data/cache/models/faster-whisper-small'
+$out = 'data/output/subtitles/year2-next'
+.\yakiniku.ps1 transcribe $video --start 420 --duration 300 --model $model --out $out
+~~~
+
+可以直接编辑 translation.json，也可以在设置好北京地域的 DASHSCOPE_API_KEY 后主动运行下面的 translate 命令。该命令向百炼发送当前批次日文、邻句和可选词表。每批成功后保存，重跑跳过已有中文的条目。导出本身离线运行。样片中文由本次会话翻译，未调用付费 API。
+
+~~~powershell
+.\yakiniku.ps1 translate --out $out
+.\yakiniku.ps1 export --out $out
+~~~
+
+本地推理使用 [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 和 [多语 small 模型](https://huggingface.co/Systran/faster-whisper-small)。默认使用 CPU int8。已配置兼容 CUDA 环境时可指定 `--device cuda`。日语多人重叠、听不清的专名和长句边界需要试听校对。
+
+## 用 Antigravity 做独立审校
+
+安装并登录 Antigravity CLI 后，可以在已有转写的目录上运行。默认使用 Gemini 4 Neon Medium，每批提交日文、字幕 ID 和时间码，并附上相邻日文作上下文。每批成功后缓存，重跑时复用输入和模型相同的结果。
+
+~~~powershell
+$out = 'data/output/subtitles/aqours-year2-02m00s-v2'
+.\yakiniku.ps1 neon-review --out $out --jobs 3
+~~~
+
+`neon-review/comparison.json` 包含每条的原译、独立译文和疑点，并标出句间 3 秒及以上的空档供回听。空档可能是停顿或转场。把同目录的 `decisions.template.json` 另存为 `decisions.json`，以字幕 ID 为键写入要采纳的 `zh`、`ja` 或复核记录 `note`。对已有中文的字幕，省略 `zh` 会沿用当前译文。中文留空的首次转写默认使用 Neon 译文，可先作为待校样稿。底稿有变动时再运行审校命令，以新的模板核对并保存决定。
+
+~~~powershell
+.\yakiniku.ps1 neon-export --out $out --decisions "$out/neon-review/decisions.json"
+~~~
+
+成品在 `neon-reviewed`，包含日文源文件、可编辑译稿、日文 SRT、简中 SRT、双语 SRT 和顶部双语 ASS。
+
+## 复识字幕空档
+
+`recheck-gaps` 默认检查至少 3 秒的空档，包括片段前后。它按原始转写记录读取同一条音轨，将空档切成短窗，通过第二套日语模型复识。用 `--min-gap` 可以调整要检查的空档时长。
+
+~~~powershell
+$video = (Get-ChildItem 'data/input/videos/* 一年级篇*.mp4').FullName
+$out = 'data/output/subtitles/aqours-year1-02m00s-validation'
+.\yakiniku.ps1 recheck-gaps $video --out $out --model 'data/cache/models/kotoba-whisper-v2.0-faster'
+~~~
+
+候选句和原片时间码写入 `gap-review/candidates.json`，播放器可载入 `gap-review/candidates.ja.srt` 辅助回听。候选中可能有重复、误听和近似时间。确认后可以在可编辑译稿的 `insertions` 里添加带独立 ID 的新条目，再运行审校和导出。
