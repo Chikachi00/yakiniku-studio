@@ -1,19 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { AudioLines, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, Maximize2, Pause, Play, Plus, RotateCcw, Save, Search, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react'
+import { AudioLines, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, Maximize2, Pause, Play, Plus, RotateCcw, Save, Scissors, Search, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
 import { CaptionOverlay, resetCaptionPosition } from './CaptionOverlay'
+import { SplitEditor } from './SplitEditor'
+import type { SplitInfo, SplitPayload } from './SplitEditor'
 
 type Video = { id: string; name: string }
 type Summary = { id: string; media: string | null; name: string; start: number; end: number; model: string }
 type Cue = { id: string; start: number; end: number; ja: string; zh: string; note: string; flag: string; resolved: boolean }
 type Gap = Pick<Cue, 'id' | 'start' | 'end' | 'ja'>
 type Project = Summary & { revision: string; cues: Cue[]; candidates: Gap[] }
-type Library = { projects: Summary[]; videos: Video[] }
-type Job = { id: string; project: string; state: 'running' | 'done' | 'error'; label: string; step: number; total: number; available: boolean; error?: string }
+type Library = { projects: Summary[]; videos: Video[]; jobs: Job[] }
+type Job = { id: string; project: string; media_name: string; state: 'running' | 'done' | 'error' | 'interrupted';
+  label: string; step: number; completed: number; total: number; available: boolean; error?: string }
 type View = 'all' | 'flagged' | 'gaps'
+const RECONNECTING = '暂时连不上工作台，正在重新连接任务。'
 
 const time = (ms: number, fractions = false) => {
   const seconds = Math.floor(Math.max(0, ms) / 1000)
@@ -29,18 +33,22 @@ const libraryTitle = (value: string) => titleOf(value).replace(/^悠闲漫步 Aq
 const flagged = (cue: Cue) => !cue.zh.trim() || (!cue.resolved && Boolean(cue.flag))
 const versionOf = (item: Summary) => item.id.endsWith('-v2') ? '审校版' : item.id.includes('validation') ? '验证片段' : '初稿'
 
+class ApiError extends Error {
+  constructor(message: string, readonly status: number) { super(message) }
+}
+
 async function api<T>(path: string, method = 'GET', body?: object): Promise<T> {
   const response = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined })
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}))
-    throw new Error(typeof payload.detail === 'string' ? payload.detail : '请求未完成，请检查输入后重试。')
+    throw new ApiError(typeof payload.detail === 'string' ? payload.detail : '请求未完成，请检查输入后重试。', response.status)
   }
   return response.json() as Promise<T>
 }
 
 function App() {
-  const [library, setLibrary] = useState<Library>({ projects: [], videos: [] })
+  const [library, setLibrary] = useState<Library>({ projects: [], videos: [], jobs: [] })
   const [project, setProject] = useState<Project>()
   const [selected, setSelected] = useState('')
   const [clock, setClock] = useState(0)
@@ -48,6 +56,7 @@ function App() {
   const [query, setQuery] = useState('')
   const [dirty, setDirty] = useState<string[]>([])
   const [editing, setEditing] = useState(false)
+  const [splitInfo, setSplitInfo] = useState<SplitInfo>()
   const [playing, setPlaying] = useState(false)
   const [muted, setMuted] = useState(false)
   const [volume, setVolume] = useState(100)
@@ -67,6 +76,7 @@ function App() {
   const dialog = useRef<HTMLDialogElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const pendingSeek = useRef(0)
+  const previewEnd = useRef<number | null>(null)
 
   function load(data: Project, selectedId?: string) {
     setProject(data)
@@ -75,6 +85,8 @@ function App() {
     setView('all')
     setQuery('')
     setEditing(Boolean(selectedId))
+    setSplitInfo(undefined)
+    previewEnd.current = null
     const start = data.cues[0]?.start ?? data.start
     pendingSeek.current = start / 1000
     setClock(start)
@@ -90,6 +102,7 @@ function App() {
         const data = await api<Library>('/api/library')
         if (ignore) return
         setLibrary(data)
+        setJob(data.jobs[0])
         setNewMedia(data.videos[0]?.id || '')
         if (data.projects[0]) {
           const first = await api<Project>(`/api/projects/${data.projects[0].id}`)
@@ -112,18 +125,26 @@ function App() {
       try {
         const next = await api<Job>(`/api/jobs/${job.id}`)
         if (!active) return
-        if (next.state !== 'running' && next.available) {
+        if (next.state !== 'running') {
           setLibrary(await api<Library>('/api/library'))
-          if (!dirty.length) {
+          if (next.available && !dirty.length) {
             const result = await api<Project>(`/api/projects/${next.project}`)
             if (active) load(result)
           }
         }
-        if (active) setJob(next)
+        if (active) {
+          setError((message) => message === RECONNECTING ? '' : message)
+          setJob(next)
+        }
       } catch (e) {
         if (active) {
-          setError((e as Error).message)
-          setJob((old) => old ? { ...old, state: 'error', error: (e as Error).message } : old)
+          if (e instanceof ApiError && e.status === 404) {
+            setError(e.message)
+            setJob(undefined)
+          } else {
+            setError(RECONNECTING)
+            setJob({ ...job })
+          }
         }
       }
     }, 1100)
@@ -159,6 +180,7 @@ function App() {
 
   function seek(ms: number) {
     const element = video.current
+    previewEnd.current = null
     pendingSeek.current = ms / 1000
     if (element && element.readyState > 0) element.currentTime = ms / 1000
     setClock(ms)
@@ -167,11 +189,13 @@ function App() {
   function focusCue(cue: Gap, edit = false) {
     setSelected(cue.id)
     setEditing(edit)
+    setSplitInfo(undefined)
     seek(cue.start)
   }
 
   async function togglePlay() {
     if (!video.current) return
+    previewEnd.current = null
     try {
       if (video.current.paused) await video.current.play()
       else video.current.pause()
@@ -228,6 +252,46 @@ function App() {
     finally { setBusy(false) }
   }
 
+  async function beginSplit(cue: Cue) {
+    if (!project || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      if (!await save()) return
+      setSplitInfo(await api<SplitInfo>(`/api/projects/${project.id}/split-hints/${cue.id}`))
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  async function previewSplit(cue: Cue, at: number) {
+    if (!video.current) { setError('当前工程没有可播放的原片。'); return }
+    seek(Math.max(cue.start, at - 900))
+    previewEnd.current = Math.min(cue.end, at + 1000)
+    try { await video.current.play() }
+    catch { previewEnd.current = null; setError('原片无法播放。') }
+  }
+
+  async function commitSplit(cue: Cue, payload: SplitPayload) {
+    if (!project || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = await api<{ id: string; project: Project }>(`/api/projects/${project.id}/split`, 'POST', {
+        ...payload, revision: project.revision, id: cue.id,
+      })
+      setProject(result.project)
+      setView('all')
+      setQuery('')
+      setStatus('已拆分并保存')
+      const next = result.project.cues.find((entry) => entry.id === result.id)
+      if (next) {
+        focusCue(next, true)
+        requestAnimationFrame(() => document.getElementById(`cue-${next.id}`)?.scrollIntoView({ block: 'nearest' }))
+      }
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
   async function accept(gap: Gap) {
     if (!project || busy) return
     setBusy(true)
@@ -260,7 +324,20 @@ function App() {
     finally { setBusy(false) }
   }
 
+  async function retry() {
+    if (!job || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      if (project?.id === job.project && !await save()) return
+      setJob(await api<Job>(`/api/jobs/${job.id}/retry`, 'POST'))
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
   const current = project?.cues.find((cue) => cue.id === selected)
+  const projectLocked = Boolean(project && job?.project === project.id && job.state === 'running')
+  const running = job?.state === 'running' || library.jobs.some((item) => item.id !== job?.id && item.state === 'running')
   const now = project?.cues.find((cue) => clock >= cue.start && clock < cue.end)
   const count = project?.cues.filter(flagged).length || 0
   const text = query.trim().toLowerCase()
@@ -285,7 +362,15 @@ function App() {
     <div className="shell">
       <aside className="sidebar">
         <div className="library-heading"><h2>字幕工程</h2><span>{library.projects.length}</span></div>
-        <button className="new" onClick={() => { setError(''); dialog.current?.showModal() }} disabled={job?.state === 'running'}><Plus size={17}/> 新建工程</button>
+        <button className="new" onClick={() => { setError(''); dialog.current?.showModal() }} disabled={running}><Plus size={17}/> 新建工程</button>
+        {library.jobs.length > 0 && (!job || library.jobs.length > 1) && <select className="job-picker" aria-label="未完成任务"
+          disabled={running}
+          value={library.jobs.some((item) => item.id === job?.id) ? job?.id : ''} onChange={(event) => {
+            setJob(library.jobs.find((item) => item.id === event.target.value))
+          }}>
+          <option value="">未完成任务（{library.jobs.length}）</option>
+          {library.jobs.map((item) => <option key={item.id} value={item.id}>{titleOf(item.media_name)} · {item.label}</option>)}
+        </select>}
         <nav aria-label="字幕工程">
           {library.projects.map((item) => <button key={item.id} className={`project-button ${project?.id === item.id ? 'chosen' : ''}`}
             onClick={() => void open(item.id)} aria-current={project?.id === item.id ? 'page' : undefined}>
@@ -299,7 +384,8 @@ function App() {
       <main>
         {job && <div className={`job ${job.state}`} role="status">
           <span><strong>{job.label}</strong>{job.error && <small>{job.error}</small>}</span>
-          {job.state === 'running' ? <progress value={job.step} max={job.total}/> : <>
+          {job.state === 'running' ? <progress value={job.completed} max={job.total} aria-label="已完成阶段"/> : <>
+            {(job.state === 'error' || job.state === 'interrupted') && <button className="mini" disabled={busy || running} onClick={() => void retry()}>继续处理</button>}
             {job.available && project?.id !== job.project && <button className="mini" onClick={() => void open(job.project)}>打开初稿</button>}
             <button className="icon" aria-label="关闭任务提示" onClick={() => setJob(undefined)}><X size={17}/></button>
           </>}
@@ -313,10 +399,10 @@ function App() {
                 <div className="meta"><span>{time(project.start)} 至 {time(project.end)}</span><span className="dot"/><span>日语 / 简体中文</span><span className="dot"/><span>{project.cues.length} 条字幕</span></div>
               </div>
               <div className="actions">
-                <button className="secondary" disabled={!dirty.length || busy} onClick={async () => { setBusy(true); await save(); setBusy(false) }}><Save size={16}/><span>保存</span></button>
+                <button className="secondary" disabled={!dirty.length || busy || projectLocked} onClick={async () => { setBusy(true); await save(); setBusy(false) }}><Save size={16}/><span>保存</span></button>
                 <details className="export"><summary className="primary"><Download size={16}/> 导出字幕 <ChevronDown size={14}/></summary>
                   <div className="export-menu">{[['ja-zh.srt', '日中双语 SRT'], ['ja-zh.ass', '日中双语 ASS'], ['ja.srt', '日文 SRT'], ['zh-Hans.srt', '简中 SRT']].map(([file, label]) =>
-                    <button key={file} disabled={busy} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void download(file) }}>{label}</button>)}</div>
+                    <button key={file} disabled={busy || projectLocked} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void download(file) }}>{label}</button>)}</div>
                 </details>
               </div>
             </div>
@@ -340,7 +426,14 @@ function App() {
                         setMediaShape({ id: project.id, aspect: element.videoWidth / element.videoHeight })
                       }
                     }}
-                    onTimeUpdate={(e) => setClock(Math.round(e.currentTarget.currentTime * 1000))}
+                    onTimeUpdate={(e) => {
+                      const ms = Math.round(e.currentTarget.currentTime * 1000)
+                      setClock(ms)
+                      if (previewEnd.current !== null && ms >= previewEnd.current) {
+                        previewEnd.current = null
+                        e.currentTarget.pause()
+                      }
+                    }}
                     onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onClick={() => void togglePlay()}
                     onError={() => setError('视频无法载入。可以继续查看和编辑字幕。')}/> : <div className="no-video"><FileVideo size={31}/> 原片未在本地媒体库找到</div>}
                   <CaptionOverlay key={`${project.id}:${captionReset}`} project={project.id}
@@ -383,13 +476,13 @@ function App() {
                 <div className="inspector-body">
                   <div className="tabs" role="group" aria-label="字幕过滤">
                     {([['all', '全部字幕'], ['flagged', '待复核'], ['gaps', '漏句候选']] as const).map(([key, label]) =>
-                      <button key={key} className={view === key ? 'on' : ''} aria-pressed={view === key} onClick={() => { setView(key); setEditing(false); list.current?.scrollTo(0, 0) }}>{label}{key === 'gaps' && project.candidates.length > 0 && <span>{project.candidates.length}</span>}</button>)}
+                      <button key={key} className={view === key ? 'on' : ''} aria-pressed={view === key} onClick={() => { setView(key); setEditing(false); setSplitInfo(undefined); list.current?.scrollTo(0, 0) }}>{label}{key === 'gaps' && project.candidates.length > 0 && <span>{project.candidates.length}</span>}</button>)}
                   </div>
                   {view !== 'gaps' && <label className="search"><Search size={15}/><input aria-label="搜索字幕" placeholder="搜索日文、中文或时间" value={query} onChange={(e) => setQuery(e.target.value)}/>{query && <button type="button" className="icon" aria-label="清除搜索" onClick={() => setQuery('')}><X size={15}/></button>}</label>}
                   <div className="cue-list" ref={list}>
                     {view === 'gaps' ? (project.candidates.length ? project.candidates.map((gap) => <article className={`gap-row ${selected === gap.id ? 'current' : ''}`} key={gap.id}>
                       <button className="time-jump" onClick={() => focusCue(gap)}>{time(gap.start)}<Play size={12}/></button>
-                      <p lang="ja">{gap.ja}</p><button className="mini" disabled={busy} onClick={() => void accept(gap)}>加入字幕</button>
+                      <p lang="ja">{gap.ja}</p><button className="mini" disabled={busy || projectLocked} onClick={() => void accept(gap)}>加入字幕</button>
                     </article>) : <div className="list-empty">暂无漏句候选</div>) :
                     visible.length ? visible.map((cue) => <button id={`cue-${cue.id}`} className={`cue ${cue.id === selected ? 'current' : ''}`} key={cue.id}
                       title="跳到原片并编辑字幕" onClick={() => focusCue(cue, true)}>
@@ -398,13 +491,19 @@ function App() {
                       {cue.id === selected && <Play size={12} className="cue-play" fill="currentColor"/>}
                     </button>) : <div className="list-empty">未找到符合条件的字幕</div>}
                   </div>
-                  {editing && current && view !== 'gaps' && <div className="editor" aria-label="编辑字幕">
-                    <div className="edit-head"><strong>编辑字幕</strong><span>{time(current.start, true)}</span><button className="icon" aria-label="收起编辑" onClick={() => setEditing(false)}><X size={15}/></button></div>
-                    <label>日文<textarea aria-label="日文" rows={2} lang="ja" disabled={busy} value={current.ja} onChange={(e) => change(current.id, { ja: e.target.value })}/></label>
-                    <label>简中<textarea aria-label="简中" rows={2} disabled={busy} value={current.zh} onChange={(e) => change(current.id, { zh: e.target.value })}/></label>
+                  {editing && current && view !== 'gaps' && (splitInfo ? <SplitEditor key={current.id}
+                    cue={current} info={splitInfo} clock={clock} busy={busy || projectLocked} format={time}
+                    onPreview={(at) => void previewSplit(current, at)} onApply={(payload) => void commitSplit(current, payload)}
+                    onClose={() => setSplitInfo(undefined)}/> : <div className="editor" aria-label="编辑字幕">
+                    <div className="edit-head"><strong>编辑字幕</strong><span>{time(current.start, true)}</span>
+                      <button className="mini" disabled={busy || projectLocked || current.end - current.start < 200}
+                        onClick={() => void beginSplit(current)}><Scissors size={13}/> 拆分字幕</button>
+                      <button className="icon" aria-label="收起编辑" onClick={() => setEditing(false)}><X size={15}/></button></div>
+                    <label>日文<textarea aria-label="日文" rows={2} lang="ja" disabled={busy || projectLocked} value={current.ja} onChange={(e) => change(current.id, { ja: e.target.value })}/></label>
+                    <label>简中<textarea aria-label="简中" rows={2} disabled={busy || projectLocked} value={current.zh} onChange={(e) => change(current.id, { zh: e.target.value })}/></label>
                     {(current.flag || current.note) && <p className="cue-note"><Flag size={13}/>{current.flag || current.note}</p>}
-                    <label className="resolved"><input type="checkbox" disabled={busy} checked={current.resolved} onChange={(e) => change(current.id, { resolved: e.target.checked })}/> 标为已复核</label>
-                  </div>}
+                    <label className="resolved"><input type="checkbox" disabled={busy || projectLocked} checked={current.resolved} onChange={(e) => change(current.id, { resolved: e.target.checked })}/> 标为已复核</label>
+                  </div>)}
                 </div>
               </section>
               <Timeline project={project} selected={selected} clock={clock} seek={seek} focus={focusCue}/>

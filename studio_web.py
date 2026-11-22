@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from threading import RLock
 from types import SimpleNamespace
 from uuid import uuid4
@@ -17,6 +18,8 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import subtitles
+from cue_split import MIN_PART_MS, apply_split, split_hints
+from web_jobs import JobStore, has_draft, media_snapshot, public_job
 
 
 class NewProject(BaseModel):
@@ -44,6 +47,19 @@ class Candidate(BaseModel):
     id: str
 
 
+class SplitText(BaseModel):
+    ja: str = Field(min_length=1, max_length=4000)
+    zh: str = Field(max_length=4000)
+
+
+class SplitRequest(BaseModel):
+    revision: str
+    id: str
+    at_ms: int
+    left: SplitText
+    right: SplitText
+
+
 MEDIA_TYPES = {".mp4", ".webm", ".m4v", ".mp3", ".wav"}
 EXPORTS = {"ja.srt", "zh-Hans.srt", "ja-zh.srt", "ja-zh.ass"}
 
@@ -62,7 +78,8 @@ def create_app(root, output=None):
     ffmpeg = runtime.get("ffmpeg", os.environ.get("FFMPEG", "ffmpeg"))
     python = runtime.get("python", sys.executable)
     dist = Path(__file__).resolve().parent / "web/dist"
-    jobs = {}
+    store = JobStore(output)
+    jobs = store.jobs
     pool = ThreadPoolExecutor(max_workers=1)
     lock = RLock()
     app = FastAPI(title="烤肉工坊")
@@ -73,9 +90,10 @@ def create_app(root, output=None):
                 if f.is_file() and f.suffix.lower() in MEDIA_TYPES}
 
     def project_paths():
-        pending = {job["project"] for job in jobs.values() if job["state"] == "running"}
-        return {f.parent.name: f.parent for f in sorted(output.glob("*/source.ja.json"))
-                if f.parent.name not in pending and (f.parent / "translation.json").is_file()}
+        with lock:
+            pending = {job["project"] for job in jobs.values() if job["state"] == "running"}
+            return {f.parent.name: f.parent for f in sorted(output.glob("*/source.ja.json"))
+                    if f.parent.name not in pending and has_draft(f.parent)}
 
     def get_project(project):
         path = project_paths().get(project)
@@ -117,8 +135,9 @@ def create_app(root, output=None):
     def library():
         with lock:
             projects = [summary(path) for path in project_paths().values()]
+            unfinished = [public_job(job) for job in store.recoverable()]
         projects.sort(key=lambda row: (row["id"] != "aqours-year2-02m00s-v2", row["id"]))
-        return dict(projects=projects, videos=[dict(id=key, name=f.name) for key, f in media_files().items()])
+        return dict(projects=projects, jobs=unfinished, videos=[dict(id=key, name=f.name) for key, f in media_files().items()])
 
     @app.get("/api/media/{key}")
     def media(key: str):
@@ -195,6 +214,37 @@ def create_app(root, output=None):
             save_editing(path, edits)
             return {"revision": subtitles.fingerprint(edits)}
 
+    @app.get("/api/projects/{project}/split-hints/{cue_id}")
+    def hints(project: str, cue_id: str):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            merged = subtitles.merged_cues(rows, edits, require_chinese=False)
+            cue = next((item for item in merged if item["id"] == cue_id), None)
+            if cue is None:
+                raise HTTPException(404, "找不到这条字幕。")
+            original = cue.get("split_from", cue_id)
+            words = next((row.get("words", []) for row in rows if row["id"] == original), [])
+            reference = path / "independent-asr.json"
+            alternate = [round(row["start"] * 1000) for row in subtitles.read(reference)] if reference.is_file() else []
+            return {"hints": split_hints(cue, words, alternate), "min_part_ms": MIN_PART_MS}
+
+    @app.post("/api/projects/{project}/split")
+    def split(project: str, body: SplitRequest):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            ensure_revision(edits, body.revision)
+            new_id = f"split-{uuid4().hex[:12]}"
+            def one_line(part):
+                return {key: " ".join(text.splitlines()).strip() for key, text in part.model_dump().items()}
+            try:
+                apply_split(rows, edits, body.id, body.at_ms, one_line(body.left), one_line(body.right), new_id)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            save_editing(path, edits)
+            return {"id": new_id, "project": details(project)}
+
     @app.post("/api/projects/{project}/candidates")
     def accept_candidate(project: str, body: Candidate):
         with lock:
@@ -232,16 +282,33 @@ def create_app(root, output=None):
         return Response(content, media_type="text/plain; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
-    def run_pipeline(job_id, file, body):
+    def merge_retried_translation(folder):
+        if editing_dir(folder).name != "web-edits":
+            return
+        manual_rows, manual_edits = load_editing(folder)
+        auto_rows, auto_edits = subtitles.load_project(folder / "neon-reviewed")
+        manual_text = {row["id"]: row for row in subtitles.merged_cues(manual_rows, manual_edits, require_chinese=False)}
+        translated = {row["id"]: row for row in subtitles.merged_cues(auto_rows, auto_edits)}
+        updates = False
+        for edit in manual_edits["cues"] + manual_edits.get("insertions", []):
+            candidate = translated.get(edit["id"])
+            current = manual_text[edit["id"]]
+            if not current["zh"] and candidate and current["ja"] == candidate["ja"]:
+                edit["zh"] = candidate["zh"]
+                updates = True
+        if updates:
+            save_editing(folder, manual_edits)
+
+    def run_pipeline(job_id, file):
         with lock:
             job = jobs[job_id]
+        body = NewProject.model_validate(job["request"])
         folder = output / job["project"]
         script = Path(__file__).with_name("subtitles.py")
         env = os.environ.copy()
         libs = str(cache / "asr-libs")
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [libs, env.get("PYTHONPATH")]))
         env["FFMPEG"] = ffmpeg
-        common = ["--out", str(folder)]
         steps = [
             ("正在转写日语", ["transcribe", str(file), "--start", str(body.start), "--duration", str(body.duration),
                              "--model", local_model("faster-whisper-small", "small")]),
@@ -253,21 +320,43 @@ def create_app(root, output=None):
                 ("正在用 Neon 翻译", ["neon-review"]),
                 ("正在生成双语初稿", ["neon-export", "--decisions", str(folder / "neon-review/decisions.template.json")]),
             ])
+
+        def run_step(args, destination):
+            result = subprocess.run([python, "-X", "utf8", str(script), *args, "--out", str(destination)],
+                                    capture_output=True, encoding="utf8", errors="replace", env=env)
+            if result.returncode:
+                lines = (result.stderr or result.stdout).strip().splitlines()
+                raise RuntimeError(lines[-1] if lines else "字幕处理命令退出。")
+
         try:
-            for index, (label, args) in enumerate(steps):
+            if media_snapshot(file) != job["input"]:
+                raise ValueError("原片已被替换或修改。请恢复原文件，或为新文件创建工程。")
+            for index in range(job["completed"], len(steps)):
+                label, args = steps[index]
                 with lock:
-                    job.update(label=label, step=index + 1, total=len(steps))
-                proc = subprocess.run([python, "-X", "utf8", str(script), *args, *common],
-                                      capture_output=True, encoding="utf8", errors="replace", env=env)
-                if proc.returncode:
-                    message = (proc.stderr or proc.stdout).strip().splitlines()
-                    raise RuntimeError(message[-1] if message else "字幕处理命令退出。")
-        except (OSError, RuntimeError) as error:
+                    job = store.save(job, label=label, step=index + 1)
+                if args[0] == "transcribe":
+                    # Commit the entire first draft together. A partial run lives outside the project directory.
+                    if folder.exists():
+                        subtitles.load_project(folder)
+                    else:
+                        with TemporaryDirectory(prefix="transcribe-", dir=store.directory) as temp:
+                            draft = Path(temp) / "draft"
+                            run_step(args, draft)
+                            subtitles.load_project(draft)
+                            draft.rename(folder)
+                else:
+                    run_step(args, folder)
+                    if args[0] == "neon-export":
+                        merge_retried_translation(folder)
+                with lock:
+                    job = store.save(job, completed=index + 1, available=True)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             with lock:
-                job.update(state="error", error=str(error), available=(folder / "translation.json").is_file())
+                store.save(job, state="error", error=str(error), available=has_draft(folder))
         else:
             with lock:
-                job.update(state="done", label="字幕初稿已生成", available=True)
+                store.save(job, state="done", label="字幕初稿已生成", available=True)
 
     def local_model(name, fallback):
         model = cache / "models" / name
@@ -282,18 +371,36 @@ def create_app(root, output=None):
             if any(job["state"] == "running" for job in jobs.values()):
                 raise HTTPException(409, "已有一个视频正在处理。")
             key = uuid4().hex[:12]
-            job = dict(id=key, project=f"web-{key}", state="running", label="正在准备音轨",
-                       step=0, total=4 if body.neon else 2, available=False)
-            jobs[key] = job
-            pool.submit(run_pipeline, key, file, body)
-            return job.copy()
+            job = dict(id=key, project=f"web-{key}", media_name=file.name, request=body.model_dump(),
+                       input=media_snapshot(file), state="running", label="正在准备音轨", error="",
+                       step=0, completed=0, total=4 if body.neon else 2, available=False)
+            store.save(job)
+            pool.submit(run_pipeline, key, file)
+            return public_job(job)
+
+    @app.post("/api/jobs/{key}/retry", status_code=202)
+    def retry(key: str):
+        with lock:
+            job = jobs.get(key)
+            if job is None:
+                raise HTTPException(404, "未找到处理任务。")
+            if job["state"] not in {"interrupted", "error"} or any(j["state"] == "running" for j in jobs.values()):
+                raise HTTPException(409, "当前无法继续该任务，可能已有视频正在处理。")
+            file = media_files().get(job["request"]["media"])
+            if file is None:
+                raise HTTPException(404, "请把原片放回本地媒体库。")
+            if media_snapshot(file) != job["input"]:
+                raise HTTPException(409, "原片已被修改。请为新文件创建工程。")
+            job = store.save(job, state="running", label="正在继续处理", error="")
+            pool.submit(run_pipeline, key, file)
+            return public_job(job)
 
     @app.get("/api/jobs/{key}")
     def status(key: str):
         with lock:
             if key not in jobs:
                 raise HTTPException(404, "未找到处理任务。")
-            return jobs[key].copy()
+            return public_job(jobs[key])
 
     if (dist / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")

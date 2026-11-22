@@ -92,6 +92,10 @@ svg { flex-shrink: 0; vertical-align: middle }
   display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 13px; font-weight: 700; margin: 0 5px 20px;
 }
 .new:hover:not(:disabled) { background: var(--lavender-soft) }
+.job-picker {
+  margin: -8px 5px 12px; padding: 6px; min-width: 0; color: var(--lavender-ink);
+  background: var(--paper); border: 1px solid var(--field-line); border-radius: 6px; font-size: 12px;
+}
 .sidebar nav { display: grid; gap: 5px; min-width: 0 }
 .project-button {
   min-width: 0; border: 1px solid transparent; border-radius: 8px; text-align: left; padding: 10px 7px;
@@ -234,6 +238,26 @@ main { padding: 27px 28px 10px; min-width: 0; width: 100%; max-width: 1800px; ma
 .edit-head { display: flex; align-items: center; gap: 8px; justify-content: space-between; font-size: 12px; margin-bottom: 4px }
 .edit-head span { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums }
 .edit-head .icon { width: 23px; height: 23px }
+.split-editor { max-height: 84% }
+.split-hints { display: grid; gap: 4px; margin: 8px 0 }
+.split-hints button {
+  display: flex; gap: 8px; align-items: baseline; text-align: left; padding: 4px 8px;
+  background: var(--paper); border: 1px solid var(--line); border-radius: 6px; font-size: 11px;
+}
+.split-hints button[aria-pressed="true"] { background: var(--lavender-soft); border-color: var(--lavender-edge) }
+.split-hints button strong { flex-shrink: 0; font-variant-numeric: tabular-nums; color: var(--lavender-ink) }
+.split-hints button span { color: var(--muted) }
+.split-timing { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 4px; margin: 8px 0 }
+.split-timing label { font-size: 11px; color: var(--muted); margin-bottom: 0 !important }
+.split-timing input {
+  min-width: 0; width: 100%; padding: 4px; color: var(--ink); background: var(--paper);
+  border: 1px solid var(--field-line); border-radius: 6px; font: 600 12px var(--numbers);
+}
+.split-parts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
+.split-parts fieldset { min-width: 0; margin: 0; padding: 4px 8px 0; border: 1px solid var(--line); border-radius: 6px }
+.split-parts legend { font-size: 11px; color: var(--lavender-ink); font-weight: 700 }
+.split-submit { display: flex; justify-content: flex-end; margin-top: 8px }
+.split-submit .primary { min-height: 32px }
 .editor label:not(.resolved) { display: grid; gap: 3px; margin-bottom: 6px; color: var(--muted); font-size: 11px; font-weight: 650 }
 .editor textarea { background: var(--paper); border: 1px solid var(--field-line); border-radius: 5px; padding: 5px 6px; width: 100%; resize: vertical; min-height: 29px; color: var(--ink); font-size: 12px; line-height: 1.35 }
 .cue-note { display: flex; align-items: start; gap: 4px; color: var(--review-ink); font-size: 11px; line-height: 1.45; margin: 4px 0 }
@@ -265,6 +289,7 @@ input[type="checkbox"] { accent-color: var(--accent) }
 .footdot { height: 6px; width: 6px; background: var(--marker-soft); border-radius: 50% }
 .job, .error { margin-bottom: 13px; padding: 9px 11px; display: flex; align-items: center; gap: 9px; background: var(--lavender-soft); color: var(--lavender-ink); border-radius: 7px; border: 1px solid var(--lavender-edge); font-size: 12px }
 .job small { display: block; margin-top: 5px; overflow-wrap: anywhere }
+.job .mini { flex-shrink: 0 }
 .job progress, .job .icon, .error .icon { margin-left: auto }
 .job progress { accent-color: var(--accent) }
 .error, .job.error { background: var(--error-bg); color: var(--error-ink) }
@@ -315,6 +340,7 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
   .sidebar { display: grid; grid-template-columns: 1fr auto; padding: 10px 12px; gap: 7px 9px; border-right: 0; border-bottom: 1px solid var(--line) }
   .library-heading { margin: 0; padding: 0; justify-content: flex-start; gap: 7px }
   .new { min-height: 32px; margin: 0; padding: 0 7px; font-size: 12px }
+  .job-picker { grid-column: 1 / -1; width: 100%; margin: 0 }
   .sidebar nav { grid-column: 1 / -1; display: flex; overflow: auto; padding-bottom: 2px }
   .project-button { flex: 0 0 163px; min-height: 45px; padding: 5px 7px }
   .sidebar-bottom { display: none }
