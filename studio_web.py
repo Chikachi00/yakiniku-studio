@@ -19,6 +19,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import subtitles
 from cue_split import MIN_PART_MS, apply_split, split_hints
+from glossary import parse_glossary, read_glossary
 from web_jobs import JobStore, has_draft, media_snapshot, public_job
 
 
@@ -331,8 +332,12 @@ def create_app(root, output=None):
         libs = str(cache / "asr-libs")
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [libs, env.get("PYTHONPATH")]))
         env["FFMPEG"] = ffmpeg
+        glossary = job.get("glossary", "")
+        glossary_path = store.directory / f"{job_id}.glossary.tsv"
+        glossary_args = ["--glossary", str(glossary_path)] if glossary else []
         recheck_args = ["recheck-gaps", str(file), "--short-gaps",
-                        "--model", local_model("kotoba-whisper-v2.0-faster", "kotoba-tech/kotoba-whisper-v2.0-faster")]
+                        "--model", local_model("kotoba-whisper-v2.0-faster", "kotoba-tech/kotoba-whisper-v2.0-faster"),
+                        *glossary_args]
         overlap_model = cache / "models" / "pyannote-segmentation-3.0" / "model.int8.onnx"
         if overlap_model.is_file():
             recheck_args.extend(["--overlap-model", str(overlap_model)])
@@ -343,7 +348,7 @@ def create_app(root, output=None):
         ]
         if body.neon:
             steps.extend([
-                ("正在用 Neon 翻译", ["neon-review"]),
+                ("正在用 Neon 翻译", ["neon-review", *glossary_args]),
                 ("正在生成双语初稿", ["neon-export", "--decisions", str(folder / "neon-review/decisions.template.json")]),
             ])
 
@@ -357,6 +362,8 @@ def create_app(root, output=None):
         try:
             if media_snapshot(file) != job["input"]:
                 raise ValueError("原片已被替换或修改。请恢复原文件，或为新文件创建工程。")
+            if glossary:
+                subtitles.write(glossary_path, glossary)
             for index in range(job["completed"], len(steps)):
                 label, args = steps[index]
                 with lock:
@@ -400,6 +407,14 @@ def create_app(root, output=None):
             job = dict(id=key, project=f"web-{key}", media_name=file.name, request=body.model_dump(),
                        input=media_snapshot(file), state="running", label="正在准备音轨", error="",
                        step=0, completed=0, total=4 if body.neon else 2, available=False)
+            glossary_path = file.with_suffix(".glossary.tsv")
+            if glossary_path.is_file():
+                try:
+                    glossary = read_glossary(glossary_path)
+                    if parse_glossary(glossary):
+                        job["glossary"] = glossary
+                except (OSError, ValueError) as error:
+                    raise HTTPException(422, f"无法读取同名词表。{error}") from error
             store.save(job)
             pool.submit(run_pipeline, key, file)
             return public_job(job)

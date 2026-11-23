@@ -552,7 +552,7 @@ function App() {
         {!library.videos.length && <p className="fineprint">将原片放入项目的 data/input/videos 后重新加载工作台。</p>}
         <div className="form-row"><label>起始时间（秒）<input name="start" type="number" min="0" step="0.1" defaultValue="0" required/></label>
           <label>处理时长（秒）<input name="duration" type="number" min="10" max="1800" step="0.1" defaultValue="60" required/></label></div>
-        <label className="neon-check"><input name="neon" type="checkbox"/><span>同时用 Neon 翻译<small>提交日文字幕及时间码，视频留在本机。</small></span></label>
+        <label className="neon-check"><input name="neon" type="checkbox"/><span>同时用 Neon 翻译<small>提交日文、时间码和匹配的词表条目，视频留在本机。</small></span></label>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="dialog-actions"><button type="button" className="secondary" onClick={() => dialog.current?.close()}>取消</button><button className="primary" disabled={busy || !newMedia}><Play size={15}/> 开始生成</button></div>
       </form>

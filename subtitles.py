@@ -12,6 +12,8 @@ import tempfile
 import urllib.request
 import wave
 
+from glossary import local_correction, matching_terms, parse_glossary, read_glossary, recognition_prompt
+
 
 def read(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
@@ -87,13 +89,15 @@ def transcribe(a):
             (not math.isfinite(a.duration) or a.duration <= 0)):
         raise ValueError("Invalid time range")
     offset = round(a.start * 1000)
+    terms = parse_glossary(read_glossary(a.glossary)) if getattr(a, "glossary", None) else []
+    prompt = " ".join(filter(None, [a.prompt, recognition_prompt(terms)]))
     samples = read_audio(a.video, a.ffmpeg, a.track, a.start, a.duration)
     model = WhisperModel(a.model, device=a.device,
                          compute_type="int8" if a.device == "cpu" else "int8_float16",
                          cpu_threads=a.threads)
     segments, info = model.transcribe(samples, language="ja", task="transcribe",
                                       beam_size=5, vad_filter=True, word_timestamps=a.word_timestamps,
-                                      condition_on_previous_text=False, initial_prompt=a.prompt)
+                                      condition_on_previous_text=False, initial_prompt=prompt)
     rows = []
     for seg in segments:
         if not seg.text.strip():
@@ -106,7 +110,7 @@ def transcribe(a):
     validate(rows)
     source = dict(schema=1, media=a.video.name, media_size=a.video.stat().st_size,
                   audio_track=a.track, start_ms=offset, duration_ms=round(info.duration*1000),
-                  model=Path(a.model).name, language="ja", prompt=a.prompt, cues=rows)
+                  model=Path(a.model).name, language="ja", prompt=prompt, cues=rows)
     save(a.out / "source.ja.json", source)
     write(a.out / "source.ja.srt", srt(rows, lambda r: r["ja"]))
     save(a.out / "translation.json", dict(source_hash=fingerprint(source), cues=[
@@ -239,6 +243,8 @@ def recheck_gaps(a):
     gaps = find_gaps(merged, minimum_gap_ms, start_ms=start_ms, end_ms=end_ms)
     check_short = getattr(a, "short_gaps", False)
     overlap_model = getattr(a, "overlap_model", None)
+    glossary = parse_glossary(read_glossary(a.glossary)) if getattr(a, "glossary", None) else []
+    by_id = {cue["id"]: cue for cue in merged} if glossary else {}
     short_windows = short_review_windows(merged, start_ms, end_ms, minimum_gap_ms) if check_short else []
     if short_windows or overlap_model:
         excerpt = read_audio(a.video, a.ffmpeg, source["audio_track"], start_ms / 1000, (end_ms - start_ms) / 1000)
@@ -263,6 +269,8 @@ def recheck_gaps(a):
     for gap in gaps:
         first, last = gap["start_ms"], gap["end_ms"]
         start_index = len(candidates)
+        neighbors = [by_id[cue_id] for cue_id in (gap["after"], gap["before"]) if cue_id in by_id]
+        prompt = recognition_prompt(matching_terms(glossary, neighbors)) if neighbors else ""
         # Short windows keep the second pass focused. Context on both sides reduces cuts.
         for left in range(first, last, 6000):
             right = min(last, left + 6000)
@@ -274,7 +282,7 @@ def recheck_gaps(a):
                 continue
             segments, _ = model.transcribe(audio, language="ja", task="transcribe", beam_size=5,
                                            vad_filter=False, word_timestamps=False,
-                                           condition_on_previous_text=False)
+                                           condition_on_previous_text=False, initial_prompt=prompt or None)
             audio_end = decode_start + round(audio.size * 1000 / SAMPLE_RATE)
             for segment in segments:
                 start = decode_start + round(segment.start * 1000)
@@ -343,6 +351,11 @@ NEON_INSTRUCTIONS = (
     "在 note 中解释修正依据。听不清或依据不足时只写 note，suggestion 填 null。"
     "仅返回 JSON 对象，cues 为含 id、zh、note（无疑义填空字符串）、suggestion 的数组。"
 )
+NEON_GLOSSARY_INSTRUCTIONS = (
+    "glossary 提供已确认术语及常见误识写法。只有原句读音和上下文支持该术语时，才使用约定的简中写法。"
+    "遇到以 # 开头的话题标签，逐字保留词表中该标签的完整写法。独立出现的简称按自己的词条处理。"
+    "若原日文需要修正，术语之外的措辞照原句保留，并在 note 说明依据。不要凭词表补出对白。"
+)
 
 
 def neon_suggestion(value):
@@ -372,17 +385,32 @@ def neon_results(items, ids):
     return [by_id[cue_id] for cue_id in ids]
 
 
+def review_row(cue, previous, reply, note, terms):
+    suggestion = reply["suggestion"]
+    review_note = reply["note"]
+    ja, changes = local_correction(cue["ja"], terms) if terms else (cue["ja"], [])
+    if changes:
+        # Keep the model's draft translation and limit the Japanese edit to matched terms.
+        suggestion = dict(ja=ja, zh=reply["zh"])
+        replacements = "、".join(f"「{before}」→「{after}」" for before, after in dict.fromkeys(changes))
+        review_note = f"词表建议 {replacements}。" + review_note
+    return dict(cue, previous=previous, neon=reply["zh"], neon_note=review_note,
+                suggestion=suggestion, source_note=note)
+
+
 def neon_batch(executable, model, payload, cache):
-    request = dict(model=model, instructions=NEON_INSTRUCTIONS, payload=payload)
+    instructions = NEON_INSTRUCTIONS + (NEON_GLOSSARY_INSTRUCTIONS if payload.get("glossary") else "")
+    request = dict(model=model, instructions=instructions, payload=payload)
     signature = fingerprint(request)
     path = cache / f"{signature}.json"
     ids = [row["id"] for row in payload["cues"]]
     if path.is_file():
         saved = read(path)
         return neon_results(saved["cues"], ids)
-    prompt = NEON_INSTRUCTIONS + "\n" + json.dumps(payload, ensure_ascii=False)
+    prompt = instructions + "\n" + json.dumps(payload, ensure_ascii=False)
     # Keep each CLI session outside the subtitle and video directories.
-    with tempfile.TemporaryDirectory(prefix="yakiniku-neon-") as scratch:
+    # A CLI child on Windows can still hold a handle after the reply is delivered.
+    with tempfile.TemporaryDirectory(prefix="yakiniku-neon-", ignore_cleanup_errors=True) as scratch:
         try:
             invocation = subprocess.run(
                 [executable, "--model", model, "--mode", "plan", "--sandbox",
@@ -411,6 +439,7 @@ def neon_review(a):
     rows, edits = load_project(a.out)
     merged = merged_cues(rows, edits, require_chinese=False)
     target = [{key: row[key] for key in ("id", "start_ms", "end_ms", "ja")} for row in merged]
+    glossary = parse_glossary(read_glossary(a.glossary)) if getattr(a, "glossary", None) else []
     executable = a.agy
     if not executable:
         installed = Path(os.environ.get("LOCALAPPDATA", "")) / "agy/bin/agy.exe"
@@ -424,6 +453,9 @@ def neon_review(a):
         end = start + a.batch_size
         payload = dict(cues=target[start:end], context_before=target[max(0, start-2):start],
                        context_after=target[end:end+2])
+        relevant = matching_terms(glossary, target[max(0, start-2):end+2]) if glossary else []
+        if relevant:
+            payload["glossary"] = relevant
         try:
             result = neon_batch(executable, a.model, payload, cache)
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
@@ -437,9 +469,7 @@ def neon_review(a):
     comparison = dict(
         model=a.model, source_hash=edits["source_hash"], edit_hash=fingerprint(edits),
         gaps_for_review=find_gaps(target, 3000),
-        cues=[dict(cue, previous=row["zh"], neon=reply["zh"], neon_note=reply["note"],
-                   suggestion=reply["suggestion"],
-                   source_note=original_notes[row["id"]])
+        cues=[review_row(cue, row["zh"], reply, original_notes[row["id"]], glossary)
               for cue, row, reply in zip(target, merged, blind)],
     )
     review_dir = a.out / "neon-review"
@@ -517,6 +547,7 @@ def main():
     st.add_argument("--start", type=float, default=0)
     st.add_argument("--duration", type=float)
     st.add_argument("--prompt", default="")
+    st.add_argument("--glossary", type=Path, help="Per-video Japanese/Chinese terminology TSV")
     st.add_argument("--no-word-timestamps", dest="word_timestamps", action="store_false",
                     help="Keep cue timestamps without running word alignment")
     st.add_argument("--device", choices=["cpu","cuda"], default="cpu")
@@ -528,6 +559,7 @@ def main():
     gap.add_argument("--min-gap", type=float, default=3.0, help="Minimum uncued interval in seconds")
     gap.add_argument("--short-gaps", action="store_true", help="Check short and in-cue gaps with speech evidence")
     gap.add_argument("--overlap-model", type=Path, help="Local pyannote segmentation 3.0 ONNX model for overlap review")
+    gap.add_argument("--glossary", type=Path, help="Per-video Japanese/Chinese terminology TSV")
     gap.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     gap.add_argument("--threads", type=int, default=6)
     tr = sub.add_parser("translate")
@@ -537,6 +569,7 @@ def main():
     neon.add_argument("--model", default=NEON_MODEL)
     neon.add_argument("--batch-size", type=int, default=20, choices=range(1, 31), metavar="1–30")
     neon.add_argument("--jobs", type=int, default=1, choices=range(1, 5), metavar="1–4")
+    neon.add_argument("--glossary", type=Path, help="Per-video Japanese/Chinese terminology TSV")
     reviewed = sub.add_parser("neon-export", help="Export a separate version using reviewed decisions")
     reviewed.add_argument("--decisions", required=True, type=Path)
     ex = sub.add_parser("export")
