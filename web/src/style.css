@@ -230,6 +230,7 @@ main { padding: 27px 28px 10px; min-width: 0; width: 100%; max-width: 1800px; ma
 .cue-play { margin-top: 2px; color: var(--accent) }
 .gap-row { display: flex; align-items: center; gap: 8px; padding: 8px 4px 8px 8px; border: 1px solid transparent; border-radius: 7px }
 .gap-row p { flex: 1; font-size: 12px; overflow-wrap: anywhere }
+.gap-kind { display: block; margin-top: 4px; color: var(--muted); font-size: 11px }
 .time-jump { border: 0; background: transparent; color: var(--lavender-ink); font-size: 11px; font-variant-numeric: tabular-nums; display: flex; gap: 4px; align-items: center }
 .mini { font-size: 11px; background: var(--lavender-soft); border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; color: var(--lavender-ink); white-space: nowrap }
 .mini:hover { background: var(--lavender-strong) }
@@ -261,6 +262,15 @@ main { padding: 27px 28px 10px; min-width: 0; width: 100%; max-width: 1800px; ma
 .editor label:not(.resolved) { display: grid; gap: 3px; margin-bottom: 6px; color: var(--muted); font-size: 11px; font-weight: 650 }
 .editor textarea { background: var(--paper); border: 1px solid var(--field-line); border-radius: 5px; padding: 5px 6px; width: 100%; resize: vertical; min-height: 29px; color: var(--ink); font-size: 12px; line-height: 1.35 }
 .cue-note { display: flex; align-items: start; gap: 4px; color: var(--review-ink); font-size: 11px; line-height: 1.45; margin: 4px 0 }
+.cue-note svg { flex: none }
+.cue-review { margin: 6px 0 }
+.cue-review-summary { display: flex; align-items: start; justify-content: space-between; gap: 8px }
+.cue-review-summary button { display: inline-flex; align-items: center; gap: 4px; flex: none }
+.cue-suggestion { display: flex; align-items: end; justify-content: space-between; gap: 8px; margin-top: 5px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--paper) }
+.cue-suggestion dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 8px; margin: 0; font-size: 11px; line-height: 1.4 }
+.cue-suggestion dt { color: var(--muted); white-space: nowrap }
+.cue-suggestion dd { margin: 0; overflow-wrap: anywhere }
+.cue-suggestion button { flex: none }
 .resolved { display: flex; align-items: center; gap: 4px; font-size: 11px }
 input[type="checkbox"] { accent-color: var(--accent) }
 .timeline { grid-column: 1 / -1 }

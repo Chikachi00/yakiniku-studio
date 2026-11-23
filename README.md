@@ -51,6 +51,8 @@ $out = 'data/output/subtitles/year2-next'
 
 本地推理使用 [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 和 [多语 small 模型](https://huggingface.co/Systran/faster-whisper-small)。默认使用 CPU int8。已配置兼容 CUDA 环境时可指定 `--device cuda`。日语多人重叠、听不清的专名和长句边界需要试听校对。
 
+用 Kotoba 等模型整段独立复核时，可以加 `--no-word-timestamps`，跳过逐词对齐并保留每条字幕的起止时间。在本机，这个选项可避开 Kotoba 逐词对齐时的原生崩溃。工作台的默认转写仍保留词级时间，供句内漏句检查使用。
+
 ## 用 Antigravity 做独立审校
 
 安装并登录 Antigravity CLI 后，可以在已有转写的目录上运行。默认使用 Gemini 4 Neon Medium，每批提交日文、字幕 ID 和时间码，并附上相邻日文作上下文。每批成功后缓存，重跑时复用输入和模型相同的结果。
@@ -62,6 +64,8 @@ $out = 'data/output/subtitles/aqours-year2-02m00s-v2'
 
 `neon-review/comparison.json` 包含每条的原译、独立译文和疑点，并标出句间 3 秒及以上的空档供回听。空档可能是停顿或转场。把同目录的 `decisions.template.json` 另存为 `decisions.json`，以字幕 ID 为键写入要采纳的 `zh`、`ja` 或复核记录 `note`。对已有中文的字幕，省略 `zh` 会沿用当前译文。中文留空的首次转写默认使用 Neon 译文，可先作为待校样稿。底稿有变动时再运行审校命令，以新的模板核对并保存决定。
 
+在网页的「待复核」中打开一条字幕，点击「回听原句」可试听当前时间段。Neon 提供具体修改时会显示建议日文和简中。点「采纳建议」把两项带入编辑器并标为已复核，再点「保存」写入工程。已有文字备注可继续回听和手动编辑。
+
 ~~~powershell
 .\yakiniku.ps1 neon-export --out $out --decisions "$out/neon-review/decisions.json"
 ~~~
@@ -72,6 +76,8 @@ $out = 'data/output/subtitles/aqours-year2-02m00s-v2'
 
 `recheck-gaps` 默认检查至少 3 秒的空档，包括片段前后。它按原始转写记录读取同一条音轨，将空档切成短窗，通过第二套日语模型复识。用 `--min-gap` 可以调整要检查的空档时长。
 
+网页新建工程也会检查较短的句间空档和长字幕内部未对齐的片段。程序先检查是否有语音证据，再局部复识。CLI 可用 `--short-gaps` 开启同样的检查。网页中可以回听候选，句间候选可加入字幕，句内候选可跳到原句校对。
+
 ~~~powershell
 $video = (Get-ChildItem 'data/input/videos/* 一年级篇*.mp4').FullName
 $out = 'data/output/subtitles/aqours-year1-02m00s-validation'
@@ -79,3 +85,5 @@ $out = 'data/output/subtitles/aqours-year1-02m00s-validation'
 ~~~
 
 候选句和原片时间码写入 `gap-review/candidates.json`，播放器可载入 `gap-review/candidates.ja.srt` 辅助回听。候选中可能有重复、误听和近似时间。确认后可以在可编辑译稿的 `insertions` 里添加带独立 ID 的新条目，再运行审校和导出。
+
+叠话检测为可选的本地复核步骤。将 [sherpa-onnx 的 pyannote 3.0 ONNX 模型](https://k2-fsa.github.io/sherpa/onnx/speaker-diarization/models.html#sherpa-onnx-pyannote-segmentation-3-0) 中的 `model.int8.onnx` 放到 `data/cache/models/pyannote-segmentation-3.0/` 后，网页新建工程会标记疑似同时说话的片段。CLI 可用 `--overlap-model <ONNX 路径>`。提示可回听或跳到原句，原有日语底稿和字幕导出照常使用已有校对内容。

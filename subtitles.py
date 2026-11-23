@@ -92,7 +92,7 @@ def transcribe(a):
                          compute_type="int8" if a.device == "cpu" else "int8_float16",
                          cpu_threads=a.threads)
     segments, info = model.transcribe(samples, language="ja", task="transcribe",
-                                      beam_size=5, vad_filter=True, word_timestamps=True,
+                                      beam_size=5, vad_filter=True, word_timestamps=a.word_timestamps,
                                       condition_on_previous_text=False, initial_prompt=a.prompt)
     rows = []
     for seg in segments:
@@ -188,6 +188,43 @@ def find_gaps(rows, minimum_ms, *, start_ms=None, end_ms=None):
     return gaps
 
 
+SHORT_GAP_MS = 400
+LONG_CUE_MS = 6000
+
+
+def short_review_windows(cues, start_ms, end_ms, minimum_gap_ms):
+    windows = [dict(gap, kind="short-gap")
+               for gap in find_gaps(cues, SHORT_GAP_MS, start_ms=start_ms, end_ms=end_ms)
+               if gap["end_ms"] - gap["start_ms"] < minimum_gap_ms]
+    for cue in cues:
+        first, last = cue["start_ms"], cue["end_ms"]
+        if last - first < LONG_CUE_MS:
+            continue
+        words = sorted((word for word in cue.get("words", [])
+                        if first <= word["start_ms"] < word["end_ms"] <= last),
+                       key=lambda word: word["start_ms"])
+        if len(words) < 2:
+            continue
+        # Word-level holes inside the current cue may contain a short turn from another speaker.
+        end = words[0]["end_ms"]
+        for word in words[1:]:
+            if SHORT_GAP_MS <= word["start_ms"] - end < minimum_gap_ms:
+                windows.append(dict(start_ms=end, end_ms=word["start_ms"], kind="in-cue", cue_id=cue["id"]))
+            end = max(end, word["end_ms"])
+    return sorted(windows, key=lambda window: window["start_ms"])
+
+
+def speech_in_window(spans, left, right, *, margin=70):
+    # Ignore residual audio at both boundaries when judging isolated short cues.
+    center_left, center_right = left + margin, right - margin
+    return sum(max(0, min(stop, center_right) - max(start, center_left)) for start, stop in spans)
+
+
+def plausible_short_text(text, duration_ms):
+    japanese_chars = sum("\u3040" <= char <= "\u30ff" or "\u3400" <= char <= "\u9fff" for char in text)
+    return 0 < japanese_chars * 1000 <= duration_ms * 15
+
+
 def recheck_gaps(a):
     if not math.isfinite(a.min_gap) or a.min_gap < 0.1:
         raise ValueError("--min-gap must be at least 0.1 seconds")
@@ -198,8 +235,25 @@ def recheck_gaps(a):
     start_ms = source["start_ms"]
     end_ms = start_ms + source["duration_ms"]
     merged = merged_cues(rows, edits, require_chinese=False)
-    gaps = find_gaps(merged, round(a.min_gap * 1000), start_ms=start_ms, end_ms=end_ms)
-    if gaps:
+    minimum_gap_ms = round(a.min_gap * 1000)
+    gaps = find_gaps(merged, minimum_gap_ms, start_ms=start_ms, end_ms=end_ms)
+    check_short = getattr(a, "short_gaps", False)
+    overlap_model = getattr(a, "overlap_model", None)
+    short_windows = short_review_windows(merged, start_ms, end_ms, minimum_gap_ms) if check_short else []
+    if short_windows or overlap_model:
+        excerpt = read_audio(a.video, a.ffmpeg, source["audio_track"], start_ms / 1000, (end_ms - start_ms) / 1000)
+    if short_windows:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+        options = VadOptions(threshold=0.5, min_speech_duration_ms=120, min_silence_duration_ms=140, speech_pad_ms=0)
+        vad = get_speech_timestamps(excerpt, options) if excerpt.size else []
+        spans = [(start_ms + round(part["start"] * 1000 / SAMPLE_RATE),
+                  start_ms + round(part["end"] * 1000 / SAMPLE_RATE)) for part in vad]
+        for window in short_windows:
+            window["speech_ms"] = speech_in_window(spans, window["start_ms"], window["end_ms"])
+            window["candidate_ids"] = []
+    short_with_speech = [window for window in short_windows if window["speech_ms"] >= 150]
+    if gaps or short_with_speech:
         from faster_whisper import WhisperModel
 
         model = WhisperModel(a.model, device=a.device,
@@ -233,12 +287,50 @@ def recheck_gaps(a):
                                        start_ms=max(left, start), end_ms=min(right, end),
                                        avg_logprob=segment.avg_logprob, no_speech_prob=segment.no_speech_prob))
         gap["candidate_ids"] = [cue["id"] for cue in candidates[start_index:]]
+    for window in short_with_speech:
+        first, last = window["start_ms"], window["end_ms"]
+        sample_start, sample_end = (round((point - start_ms) * SAMPLE_RATE / 1000) for point in (first, last))
+        audio = excerpt[sample_start:sample_end]
+        segments, _ = model.transcribe(audio, language="ja", task="transcribe", beam_size=5,
+                                       vad_filter=False, word_timestamps=False, condition_on_previous_text=False)
+        for segment in segments:
+            text = segment.text.strip()
+            start = first + round(segment.start * 1000)
+            end = min(last, first + round(segment.end * 1000))
+            if (end - start < 120 or segment.avg_logprob < -1.0 or segment.no_speech_prob > 0.6
+                    or not plausible_short_text(text, end - start)
+                    or speech_in_window(spans, start, end, margin=0) < 80):
+                continue
+            cue_id = f"short-{first}-{last}-{len(window['candidate_ids']) + 1}"
+            window["candidate_ids"].append(cue_id)
+            candidates.append(dict(id=cue_id, ja=text, start_ms=start, end_ms=end, kind=window["kind"],
+                                   cue_id=window.get("cue_id"), avg_logprob=segment.avg_logprob,
+                                   no_speech_prob=segment.no_speech_prob))
+    overlap_count = 0
+    if overlap_model:
+        from overlap_review import detect_overlaps
+
+        for region in detect_overlaps(excerpt, overlap_model, start_ms, a.threads):
+            first, last = region["start_ms"], region["end_ms"]
+            if any(cue["start_ms"] < last and first < cue["end_ms"] for cue in merged):
+                candidates.append(dict(id=f"overlap-{first}-{last}", ja="", kind="overlap", **region))
+                overlap_count += 1
+    candidates.sort(key=lambda cue: cue["start_ms"])
     review_dir = a.out / "gap-review"
-    save(review_dir / "candidates.json", dict(source_hash=edits["source_hash"], edit_hash=fingerprint(edits),
-                                              model=Path(a.model).name, minimum_gap_ms=round(a.min_gap * 1000),
-                                              gaps=gaps, cues=candidates))
-    write(review_dir / "candidates.ja.srt", srt(candidates, lambda cue: cue["ja"]))
-    print(f"{len(gaps)} gaps checked; {len(candidates)} candidate Japanese cues")
+    report = dict(source_hash=edits["source_hash"], edit_hash=fingerprint(edits), model=Path(a.model).name,
+                  minimum_gap_ms=minimum_gap_ms, gaps=gaps, cues=candidates)
+    if check_short:
+        report["short_windows"] = short_windows
+    if overlap_model:
+        report["overlap_model"] = overlap_model.name
+    save(review_dir / "candidates.json", report)
+    text_candidates = [cue for cue in candidates if cue["ja"]]
+    write(review_dir / "candidates.ja.srt", srt(text_candidates, lambda cue: cue["ja"]))
+    print(f"{len(gaps)} gaps checked; {len(text_candidates)} candidate Japanese cues")
+    if check_short:
+        print(f"{len(short_windows)} short windows; {len(short_with_speech)} with speech evidence")
+    if overlap_model:
+        print(f"{overlap_count} speech-overlap regions flagged for review")
 
 
 NEON_MODEL = "gemini-4-neon-medium"
@@ -247,8 +339,20 @@ NEON_INSTRUCTIONS = (
     "前后两侧的 context 只供理解。发现疑义时，指出要复核的词或句界。"
     "你只看到文字。保留人名、语气、前后衔接和原意，避免凭空补剧情或确定听不清的词。"
     "每条 zh 用一行。不要读取文件或调用工具。"
-    "仅返回 JSON 对象，cues 为含 id、zh、note（无疑义填空字符串）的数组。"
+    "能根据上下文提出具体修正时，在 suggestion 中给出完整的修正日文 ja 和对应简中 zh，各用一行。"
+    "在 note 中解释修正依据。听不清或依据不足时只写 note，suggestion 填 null。"
+    "仅返回 JSON 对象，cues 为含 id、zh、note（无疑义填空字符串）、suggestion 的数组。"
 )
+
+
+def neon_suggestion(value):
+    if not isinstance(value, dict):
+        return None
+    fields = {key: value.get(key) for key in ("ja", "zh")}
+    if all(isinstance(text, str) and 0 < len(text.strip()) <= 4000 and len(text.strip().splitlines()) == 1
+           for text in fields.values()):
+        return {key: text.strip() for key, text in fields.items()}
+    return None
 
 
 def neon_results(items, ids):
@@ -263,7 +367,8 @@ def neon_results(items, ids):
                 not isinstance(zh, str) or not zh.strip() or len(zh.strip().splitlines()) != 1 or
                 not isinstance(note, str)):
             raise ValueError(f"Invalid or duplicate Neon cue: {cue_id}")
-        by_id[cue_id] = dict(id=cue_id, zh=zh.strip(), note=note.strip())
+        by_id[cue_id] = dict(id=cue_id, zh=zh.strip(), note=note.strip(),
+                             suggestion=neon_suggestion(item.get("suggestion")) if note.strip() else None)
     return [by_id[cue_id] for cue_id in ids]
 
 
@@ -278,13 +383,16 @@ def neon_batch(executable, model, payload, cache):
     prompt = NEON_INSTRUCTIONS + "\n" + json.dumps(payload, ensure_ascii=False)
     # Keep each CLI session outside the subtitle and video directories.
     with tempfile.TemporaryDirectory(prefix="yakiniku-neon-") as scratch:
-        invocation = subprocess.run(
-            [executable, "--model", model, "--mode", "plan", "--sandbox",
-             "--disable-slash-commands", "--output-format", "json",
-             "--print-timeout", "120s", "-p", prompt],
-            cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True,
-            encoding="utf-8", errors="replace", timeout=135,
-        )
+        try:
+            invocation = subprocess.run(
+                [executable, "--model", model, "--mode", "plan", "--sandbox",
+                 "--disable-slash-commands", "--output-format", "json",
+                 "--print-timeout", "120s", "-p", prompt],
+                cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True,
+                encoding="utf-8", errors="replace", timeout=135,
+            )
+        except subprocess.TimeoutExpired:
+            raise ValueError("Antigravity Neon timed out. Completed batches can be reused on retry.") from None
     if invocation.returncode:
         raise ValueError(f"Antigravity exited with code {invocation.returncode}: {invocation.stderr.strip()}")
     envelope = json.loads(invocation.stdout)
@@ -330,6 +438,7 @@ def neon_review(a):
         model=a.model, source_hash=edits["source_hash"], edit_hash=fingerprint(edits),
         gaps_for_review=find_gaps(target, 3000),
         cues=[dict(cue, previous=row["zh"], neon=reply["zh"], neon_note=reply["note"],
+                   suggestion=reply["suggestion"],
                    source_note=original_notes[row["id"]])
               for cue, row, reply in zip(target, merged, blind)],
     )
@@ -408,6 +517,8 @@ def main():
     st.add_argument("--start", type=float, default=0)
     st.add_argument("--duration", type=float)
     st.add_argument("--prompt", default="")
+    st.add_argument("--no-word-timestamps", dest="word_timestamps", action="store_false",
+                    help="Keep cue timestamps without running word alignment")
     st.add_argument("--device", choices=["cpu","cuda"], default="cpu")
     st.add_argument("--threads", type=int, default=6)
     gap = sub.add_parser("recheck-gaps", help="Run a local second ASR pass on uncued intervals")
@@ -415,6 +526,8 @@ def main():
     gap.add_argument("--model", required=True, help="Second ASR model ID or local model directory")
     gap.add_argument("--ffmpeg", default=os.environ.get("FFMPEG", "ffmpeg"))
     gap.add_argument("--min-gap", type=float, default=3.0, help="Minimum uncued interval in seconds")
+    gap.add_argument("--short-gaps", action="store_true", help="Check short and in-cue gaps with speech evidence")
+    gap.add_argument("--overlap-model", type=Path, help="Local pyannote segmentation 3.0 ONNX model for overlap review")
     gap.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     gap.add_argument("--threads", type=int, default=6)
     tr = sub.add_parser("translate")

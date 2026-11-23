@@ -119,17 +119,41 @@ def create_app(root, output=None):
         subtitles.save(directory / "translation.json", edits)
         return directory
 
-    def subtitle_flags(path):
+    def neon_review_rows(path):
         comparison = path / "neon-review/comparison.json"
         if not comparison.is_file():
             return {}
-        return {row["id"]: row["neon_note"] for row in subtitles.read(comparison)["cues"] if row.get("neon_note")}
+        return {row["id"]: row for row in subtitles.read(comparison)["cues"] if row.get("neon_note")}
+
+    def correction_for(row, review):
+        if not review or any(row[key] != review.get(key) for key in ("ja", "start_ms", "end_ms")):
+            return None
+        if row["zh"] not in ("", review.get("previous"), review.get("neon")):
+            return None
+        suggestion = subtitles.neon_suggestion(review.get("suggestion"))
+        return suggestion if suggestion != {"ja": row["ja"], "zh": row["zh"]} else None
 
     def summary(path):
         source = subtitles.read(path / "source.ja.json")
         media = next((key for key, f in media_files().items() if f.name == source["media"]), None)
         return dict(id=path.name, media=media, name=source["media"], start=source["start_ms"],
                     end=source["start_ms"] + source["duration_ms"], model=source["model"])
+
+    def review_candidates(path, merged):
+        report = path / "gap-review/candidates.json"
+        if not report.is_file():
+            return []
+        used = {cue["id"] for cue in merged}
+        result = []
+        for candidate in subtitles.read(report)["cues"]:
+            if candidate["id"] in used:
+                continue
+            start, end = candidate["start_ms"], candidate["end_ms"]
+            overlap = [cue for cue in merged if cue["start_ms"] < end and start < cue["end_ms"]]
+            parent = max(overlap, key=lambda cue: min(end, cue["end_ms"]) - max(start, cue["start_ms"]), default=None)
+            result.append(dict(id=candidate["id"], start=start, end=end, ja=candidate["ja"],
+                               kind=candidate.get("kind", "gap"), cue_id=parent["id"] if parent else None))
+        return result
 
     @app.get("/api/library")
     def library():
@@ -167,24 +191,20 @@ def create_app(root, output=None):
             path = get_project(project)
             rows, edits = load_editing(path)
             merged = subtitles.merged_cues(rows, edits, require_chinese=False)
-            flags = subtitle_flags(path)
+            reviews = neon_review_rows(path)
+            flags = {cue_id: item["neon_note"] for cue_id, item in reviews.items()}
             for issue in edits.get("review", {}).get("unresolved", []):
                 for cue_id in issue["ids"]:
                     flags.setdefault(cue_id, issue["detail"])
             note_by_id = {item["id"]: item.get("note", "") for item in edits["cues"] + edits.get("insertions", [])}
             resolved = set(edits.get("web_resolved", []))
-            used = {item["id"] for item in merged}
-            gap_file = path / "gap-review/candidates.json"
-            gaps = subtitles.read(gap_file)["cues"] if gap_file.is_file() else []
             return dict(**summary(path), revision=subtitles.fingerprint(edits), cues=[
                 dict(id=row["id"], start=row["start_ms"], end=row["end_ms"],
                      ja=row["ja"], zh=row["zh"], note=note_by_id[row["id"]],
-                     flag=flags.get(row["id"], ""), resolved=row["id"] in resolved)
+                     flag=flags.get(row["id"], ""), resolved=row["id"] in resolved,
+                     suggestion=correction_for(row, reviews.get(row["id"])))
                 for row in merged
-            ], candidates=[
-                dict(id=row["id"], start=row["start_ms"], end=row["end_ms"], ja=row["ja"])
-                for row in gaps if row["id"] not in used
-            ])
+            ], candidates=review_candidates(path, merged))
 
     def ensure_revision(edits, revision):
         if subtitles.fingerprint(edits) != revision:
@@ -255,6 +275,8 @@ def create_app(root, output=None):
             candidate = next((r for r in subtitles.read(report)["cues"] if r["id"] == body.id), None) if report.is_file() else None
             if candidate is None:
                 raise HTTPException(404, "找不到这条复识候选。")
+            if candidate.get("kind") == "overlap":
+                raise HTTPException(409, "叠话提示需要回听原声，请在原句中校对。")
             for cue in subtitles.merged_cues(rows, edits, require_chinese=False):
                 if cue["start_ms"] < candidate["end_ms"] and candidate["start_ms"] < cue["end_ms"]:
                     raise HTTPException(409, "这条候选与已存在的字幕重叠，请先确认时间轴。")
@@ -309,11 +331,15 @@ def create_app(root, output=None):
         libs = str(cache / "asr-libs")
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [libs, env.get("PYTHONPATH")]))
         env["FFMPEG"] = ffmpeg
+        recheck_args = ["recheck-gaps", str(file), "--short-gaps",
+                        "--model", local_model("kotoba-whisper-v2.0-faster", "kotoba-tech/kotoba-whisper-v2.0-faster")]
+        overlap_model = cache / "models" / "pyannote-segmentation-3.0" / "model.int8.onnx"
+        if overlap_model.is_file():
+            recheck_args.extend(["--overlap-model", str(overlap_model)])
         steps = [
             ("正在转写日语", ["transcribe", str(file), "--start", str(body.start), "--duration", str(body.duration),
                              "--model", local_model("faster-whisper-small", "small")]),
-            ("正在复识字幕空档", ["recheck-gaps", str(file),
-                               "--model", local_model("kotoba-whisper-v2.0-faster", "kotoba-tech/kotoba-whisper-v2.0-faster")]),
+            ("正在复识漏句", recheck_args),
         ]
         if body.neon:
             steps.extend([

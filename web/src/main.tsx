@@ -10,8 +10,9 @@ import type { SplitInfo, SplitPayload } from './SplitEditor'
 
 type Video = { id: string; name: string }
 type Summary = { id: string; media: string | null; name: string; start: number; end: number; model: string }
-type Cue = { id: string; start: number; end: number; ja: string; zh: string; note: string; flag: string; resolved: boolean }
-type Gap = Pick<Cue, 'id' | 'start' | 'end' | 'ja'>
+type Correction = { ja: string; zh: string }
+type Cue = Correction & { id: string; start: number; end: number; note: string; flag: string; resolved: boolean; suggestion?: Correction | null }
+type Gap = Pick<Cue, 'id' | 'start' | 'end' | 'ja'> & { kind?: 'gap' | 'short-gap' | 'in-cue' | 'overlap'; cue_id?: string | null }
 type Project = Summary & { revision: string; cues: Cue[]; candidates: Gap[] }
 type Library = { projects: Summary[]; videos: Video[]; jobs: Job[] }
 type Job = { id: string; project: string; media_name: string; state: 'running' | 'done' | 'error' | 'interrupted';
@@ -31,7 +32,8 @@ const time = (ms: number, fractions = false) => {
 const titleOf = (value: string) => value.replace(/\.[\w]+$/, '').split(' - ')[0].replace('漫步Aqours', '漫步 Aqours')
 const libraryTitle = (value: string) => titleOf(value).replace(/^悠闲漫步 Aqours\s*/, 'Aqours ')
 const flagged = (cue: Cue) => !cue.zh.trim() || (!cue.resolved && Boolean(cue.flag))
-const versionOf = (item: Summary) => item.id.endsWith('-v2') ? '审校版' : item.id.includes('validation') ? '验证片段' : '初稿'
+const versionOf = (item: Summary) => item.id.endsWith('-neon-review') ? 'Neon 校对' : item.id.endsWith('-v2') ? '审校版'
+  : item.id.includes('validation') ? '验证片段' : '初稿'
 
 class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message) }
@@ -263,12 +265,28 @@ function App() {
     finally { setBusy(false) }
   }
 
-  async function previewSplit(cue: Cue, at: number) {
+  async function previewWindow(start: number, end: number) {
     if (!video.current) { setError('当前工程没有可播放的原片。'); return }
-    seek(Math.max(cue.start, at - 900))
-    previewEnd.current = Math.min(cue.end, at + 1000)
+    seek(start)
+    previewEnd.current = end
     try { await video.current.play() }
     catch { previewEnd.current = null; setError('原片无法播放。') }
+  }
+
+  function previewCandidate(gap: Gap) {
+    if (!project) return
+    setSelected(gap.id)
+    void previewWindow(Math.max(project.start, gap.start - 350), Math.min(project.end, gap.end + 500))
+  }
+
+  function openCandidateCue(gap: Gap) {
+    const cue = project?.cues.find((row) => row.id === gap.cue_id)
+    if (!cue) return
+    setView('all')
+    setQuery('')
+    focusCue(cue, true)
+    seek(gap.start)
+    requestAnimationFrame(() => document.getElementById(`cue-${cue.id}`)?.scrollIntoView({ block: 'nearest' }))
   }
 
   async function commitSplit(cue: Cue, payload: SplitPayload) {
@@ -336,6 +354,7 @@ function App() {
   }
 
   const current = project?.cues.find((cue) => cue.id === selected)
+  const suggestion = current && !current.resolved ? current.suggestion : null
   const projectLocked = Boolean(project && job?.project === project.id && job.state === 'running')
   const running = job?.state === 'running' || library.jobs.some((item) => item.id !== job?.id && item.state === 'running')
   const now = project?.cues.find((cue) => clock >= cue.start && clock < cue.end)
@@ -481,8 +500,10 @@ function App() {
                   {view !== 'gaps' && <label className="search"><Search size={15}/><input aria-label="搜索字幕" placeholder="搜索日文、中文或时间" value={query} onChange={(e) => setQuery(e.target.value)}/>{query && <button type="button" className="icon" aria-label="清除搜索" onClick={() => setQuery('')}><X size={15}/></button>}</label>}
                   <div className="cue-list" ref={list}>
                     {view === 'gaps' ? (project.candidates.length ? project.candidates.map((gap) => <article className={`gap-row ${selected === gap.id ? 'current' : ''}`} key={gap.id}>
-                      <button className="time-jump" onClick={() => focusCue(gap)}>{time(gap.start)}<Play size={12}/></button>
-                      <p lang="ja">{gap.ja}</p><button className="mini" disabled={busy || projectLocked} onClick={() => void accept(gap)}>加入字幕</button>
+                      <button className="time-jump" aria-label={`回听 ${time(gap.start, true)}`} onClick={() => previewCandidate(gap)}>{time(gap.start, true)}<Play size={12}/></button>
+                      {gap.kind === 'overlap' ? <p>疑似叠话</p> : <p lang="ja">{gap.ja}{gap.kind && gap.kind !== 'gap' && <small lang="zh-CN" className="gap-kind">{gap.kind === 'in-cue' ? '长句内部' : '短空档'}</small>}</p>}
+                      {gap.cue_id ? <button className="mini" onClick={() => openCandidateCue(gap)}>查看原句</button>
+                        : gap.kind !== 'overlap' && <button className="mini" disabled={busy || projectLocked} onClick={() => void accept(gap)}>加入字幕</button>}
                     </article>) : <div className="list-empty">暂无漏句候选</div>) :
                     visible.length ? visible.map((cue) => <button id={`cue-${cue.id}`} className={`cue ${cue.id === selected ? 'current' : ''}`} key={cue.id}
                       title="跳到原片并编辑字幕" onClick={() => focusCue(cue, true)}>
@@ -493,7 +514,8 @@ function App() {
                   </div>
                   {editing && current && view !== 'gaps' && (splitInfo ? <SplitEditor key={current.id}
                     cue={current} info={splitInfo} clock={clock} busy={busy || projectLocked} format={time}
-                    onPreview={(at) => void previewSplit(current, at)} onApply={(payload) => void commitSplit(current, payload)}
+                    onPreview={(at) => void previewWindow(Math.max(current.start, at - 900), Math.min(current.end, at + 1000))}
+                    onApply={(payload) => void commitSplit(current, payload)}
                     onClose={() => setSplitInfo(undefined)}/> : <div className="editor" aria-label="编辑字幕">
                     <div className="edit-head"><strong>编辑字幕</strong><span>{time(current.start, true)}</span>
                       <button className="mini" disabled={busy || projectLocked || current.end - current.start < 200}
@@ -501,7 +523,17 @@ function App() {
                       <button className="icon" aria-label="收起编辑" onClick={() => setEditing(false)}><X size={15}/></button></div>
                     <label>日文<textarea aria-label="日文" rows={2} lang="ja" disabled={busy || projectLocked} value={current.ja} onChange={(e) => change(current.id, { ja: e.target.value })}/></label>
                     <label>简中<textarea aria-label="简中" rows={2} disabled={busy || projectLocked} value={current.zh} onChange={(e) => change(current.id, { zh: e.target.value })}/></label>
-                    {(current.flag || current.note) && <p className="cue-note"><Flag size={13}/>{current.flag || current.note}</p>}
+                    {(current.flag || current.note) && <div className="cue-review">
+                      <div className="cue-review-summary">
+                        <p className="cue-note"><Flag size={13}/>{current.flag || current.note}</p>
+                        {project.media && <button className="mini" onClick={() => void previewWindow(current.start, current.end)}><Play size={12}/> 回听原句</button>}
+                      </div>
+                      {suggestion && <div className="cue-suggestion">
+                        <dl><dt>建议日文</dt><dd lang="ja">{suggestion.ja}</dd><dt>建议简中</dt><dd>{suggestion.zh}</dd></dl>
+                        <button className="mini" disabled={busy || projectLocked}
+                          onClick={() => change(current.id, { ...suggestion, resolved: true })}>采纳建议</button>
+                      </div>}
+                    </div>}
                     <label className="resolved"><input type="checkbox" disabled={busy || projectLocked} checked={current.resolved} onChange={(e) => change(current.id, { resolved: e.target.checked })}/> 标为已复核</label>
                   </div>)}
                 </div>
