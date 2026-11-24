@@ -12,6 +12,8 @@ import tempfile
 import urllib.request
 import wave
 
+import gemini_audio
+from gemini_api import configured_key
 from glossary import local_correction, matching_terms, parse_glossary, read_glossary, recognition_prompt
 
 
@@ -64,19 +66,47 @@ def validate(rows):
 SAMPLE_RATE = 16000
 
 
+def extract_audio(video, ffmpeg, track, start, duration, wav):
+    command = [ffmpeg, "-nostdin", "-loglevel", "error", "-ss", str(start),
+               "-i", str(video), "-map", f"0:a:{track}"]
+    if duration is not None:
+        command += ["-t", str(duration)]
+    subprocess.run(command + ["-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", str(wav)],
+                   check=True)
+
+
 def read_audio(video, ffmpeg, track, start, duration):
     import numpy as np
 
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "speech.wav"
-        command = [ffmpeg, "-nostdin", "-loglevel", "error", "-ss", str(start),
-                   "-i", str(video), "-map", f"0:a:{track}"]
-        if duration is not None:
-            command += ["-t", str(duration)]
-        subprocess.run(command + ["-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", str(wav)],
-                       check=True)
+        extract_audio(video, ffmpeg, track, start, duration, wav)
         with wave.open(str(wav), "rb") as pcm:
             return np.frombuffer(pcm.readframes(pcm.getnframes()), dtype="<i2").astype("float32") / 32768
+
+
+def gemini_audio_review(a):
+    if (not math.isfinite(a.start) or a.start < 0 or not math.isfinite(a.duration)
+            or not 0 < a.duration <= gemini_audio.MAX_CLIP_SECONDS or a.track < 0):
+        raise ValueError(f"Choose a valid audio track and a clip of at most {gemini_audio.MAX_CLIP_SECONDS} seconds.")
+    key = configured_key()
+
+    clip_start_ms = round(a.start * 1000)
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = Path(tmp) / "speech.wav"
+        extract_audio(a.media, a.ffmpeg, a.track, clip_start_ms / 1000, a.duration, wav)
+        with wave.open(str(wav), "rb") as pcm:
+            duration_ms = round(pcm.getnframes() * 1000 / pcm.getframerate())
+        if duration_ms <= 0:
+            raise ValueError("The selected range has no audio samples.")
+        segments = gemini_audio.review_clip(wav.read_bytes(), duration_ms, a.model, key)
+
+    cues = gemini_audio.on_media_timeline(segments, clip_start_ms, duration_ms)
+    result = dict(schema=1, model=a.model, media=a.media.name, audio_track=a.track,
+                  start_ms=clip_start_ms, duration_ms=duration_ms, cues=cues)
+    destination = a.out / f"gemini-audio-{a.track}-{clip_start_ms}-{duration_ms}.json"
+    save(destination, result)
+    print(destination)
 
 
 def transcribe(a):
@@ -243,12 +273,14 @@ def recheck_gaps(a):
     gaps = find_gaps(merged, minimum_gap_ms, start_ms=start_ms, end_ms=end_ms)
     check_short = getattr(a, "short_gaps", False)
     overlap_model = getattr(a, "overlap_model", None)
+    confirm_model = getattr(a, "confirm_model", None)
     glossary = parse_glossary(read_glossary(a.glossary)) if getattr(a, "glossary", None) else []
     by_id = {cue["id"]: cue for cue in merged} if glossary else {}
     short_windows = short_review_windows(merged, start_ms, end_ms, minimum_gap_ms) if check_short else []
-    if short_windows or overlap_model:
+    if short_windows or overlap_model or (gaps and confirm_model):
         excerpt = read_audio(a.video, a.ffmpeg, source["audio_track"], start_ms / 1000, (end_ms - start_ms) / 1000)
-    if short_windows:
+    spans = []
+    if short_windows or (gaps and confirm_model):
         from faster_whisper.vad import VadOptions, get_speech_timestamps
 
         options = VadOptions(threshold=0.5, min_speech_duration_ms=120, min_silence_duration_ms=140, speech_pad_ms=0)
@@ -265,7 +297,17 @@ def recheck_gaps(a):
         model = WhisperModel(a.model, device=a.device,
                              compute_type="int8" if a.device == "cpu" else "int8_float16",
                              cpu_threads=a.threads)
+    independent = None
+    if gaps and confirm_model:
+        independent = WhisperModel(confirm_model, device="cpu", compute_type="int8", cpu_threads=a.threads)
+        from subtitle_repair import confirm_candidate
+    if overlap_model:
+        from overlap_review import detect_activity
+        overlaps, alternate_speech = detect_activity(excerpt, overlap_model, start_ms, a.threads)
+    else:
+        overlaps, alternate_speech = [], []
     candidates = []
+    confirmed = []
     for gap in gaps:
         first, last = gap["start_ms"], gap["end_ms"]
         start_index = len(candidates)
@@ -276,14 +318,20 @@ def recheck_gaps(a):
             right = min(last, left + 6000)
             decode_start = max(first, left - 500)
             decode_end = min(last, right + 500)
-            audio = read_audio(a.video, a.ffmpeg, source["audio_track"],
-                               decode_start / 1000, (decode_end - decode_start) / 1000)
+            if independent is not None:
+                sample_start, sample_end = ((point - start_ms) * SAMPLE_RATE // 1000
+                                            for point in (decode_start, decode_end))
+                audio = excerpt[sample_start:sample_end]
+            else:
+                audio = read_audio(a.video, a.ffmpeg, source["audio_track"],
+                                   decode_start / 1000, (decode_end - decode_start) / 1000)
             if not audio.size:
                 continue
             segments, _ = model.transcribe(audio, language="ja", task="transcribe", beam_size=5,
                                            vad_filter=False, word_timestamps=False,
                                            condition_on_previous_text=False, initial_prompt=prompt or None)
             audio_end = decode_start + round(audio.size * 1000 / SAMPLE_RATE)
+            tile_candidates = []
             for segment in segments:
                 start = decode_start + round(segment.start * 1000)
                 end = min(audio_end, decode_start + round(segment.end * 1000))
@@ -291,9 +339,29 @@ def recheck_gaps(a):
                 text = segment.text.strip()
                 if not text or not left <= midpoint < right or end <= start:
                     continue
-                candidates.append(dict(id=f"gap{len(candidates)+1:04}", ja=text,
-                                       start_ms=max(left, start), end_ms=min(right, end),
-                                       avg_logprob=segment.avg_logprob, no_speech_prob=segment.no_speech_prob))
+                candidate = dict(id=f"gap{len(candidates)+1:04}", ja=text,
+                                 start_ms=max(left, start), end_ms=min(right, end),
+                                 avg_logprob=segment.avg_logprob, no_speech_prob=segment.no_speech_prob)
+                candidates.append(candidate)
+                tile_candidates.append(candidate)
+            if independent is not None and tile_candidates:
+                verify_start = max(start_ms, min(decode_start, left - 850))
+                verify_end = min(end_ms, max(decode_end, right + 850))
+                verify_audio = excerpt[(verify_start - start_ms) * SAMPLE_RATE // 1000:
+                                       (verify_end - start_ms) * SAMPLE_RATE // 1000]
+                second, _ = independent.transcribe(verify_audio, language="ja", task="transcribe",
+                                                   beam_size=5, vad_filter=False, word_timestamps=True,
+                                                   condition_on_previous_text=False)
+                alternatives = [dict(ja=segment.text.strip(), avg_logprob=segment.avg_logprob,
+                                     no_speech_prob=segment.no_speech_prob,
+                                     start_ms=verify_start + round(segment.start * 1000),
+                                     end_ms=min(verify_end, verify_start + round(segment.end * 1000)))
+                                for segment in second]
+                for candidate in tile_candidates:
+                    proof = confirm_candidate(candidate, alternatives, gap, (spans, alternate_speech), merged + confirmed)
+                    if proof:
+                        candidate["confirmation"] = proof
+                        confirmed.append(dict(candidate, **proof))
         gap["candidate_ids"] = [cue["id"] for cue in candidates[start_index:]]
     for window in short_with_speech:
         first, last = window["start_ms"], window["end_ms"]
@@ -315,14 +383,11 @@ def recheck_gaps(a):
                                    cue_id=window.get("cue_id"), avg_logprob=segment.avg_logprob,
                                    no_speech_prob=segment.no_speech_prob))
     overlap_count = 0
-    if overlap_model:
-        from overlap_review import detect_overlaps
-
-        for region in detect_overlaps(excerpt, overlap_model, start_ms, a.threads):
-            first, last = region["start_ms"], region["end_ms"]
-            if any(cue["start_ms"] < last and first < cue["end_ms"] for cue in merged):
-                candidates.append(dict(id=f"overlap-{first}-{last}", ja="", kind="overlap", **region))
-                overlap_count += 1
+    for region in overlaps:
+        first, last = region["start_ms"], region["end_ms"]
+        if any(cue["start_ms"] < last and first < cue["end_ms"] for cue in merged):
+            candidates.append(dict(id=f"overlap-{first}-{last}", ja="", kind="overlap", **region))
+            overlap_count += 1
     candidates.sort(key=lambda cue: cue["start_ms"])
     review_dir = a.out / "gap-review"
     report = dict(source_hash=edits["source_hash"], edit_hash=fingerprint(edits), model=Path(a.model).name,
@@ -331,6 +396,8 @@ def recheck_gaps(a):
         report["short_windows"] = short_windows
     if overlap_model:
         report["overlap_model"] = overlap_model.name
+    if confirm_model:
+        report["confirmation_model"] = Path(confirm_model).name
     save(review_dir / "candidates.json", report)
     text_candidates = [cue for cue in candidates if cue["ja"]]
     write(review_dir / "candidates.ja.srt", srt(text_candidates, lambda cue: cue["ja"]))
@@ -339,6 +406,8 @@ def recheck_gaps(a):
         print(f"{len(short_windows)} short windows; {len(short_with_speech)} with speech evidence")
     if overlap_model:
         print(f"{overlap_count} speech-overlap regions flagged for review")
+    if confirm_model:
+        print(f"{len(confirmed)} gaps confirmed by two recognizers and speech activity")
 
 
 NEON_MODEL = "gemini-4-neon-medium"
@@ -516,6 +585,13 @@ def export(a):
     for name, render in [("ja", lambda r:r["ja"]), ("zh-Hans", lambda r:r["zh"]),
                          ("ja-zh", lambda r:r["ja"]+"\n"+r["zh"])]:
         write(a.out / f"{name}.srt", srt(merged, render))
+    style_file = a.out / "caption-layout.json"
+    layout = getattr(a, "layout", None)
+    if layout is not None or style_file.is_file():
+        from caption_layout import render_ass
+        write(a.out / "ja-zh.ass", render_ass(merged, read(a.out / "source.ja.json"),
+                                             layout if layout is not None else read(style_file)))
+        return
     # Hardcoded subtitles occupy the bottom of these videos. Put the overlay at the top.
     header = """[Script Info]
 ScriptType: v4.00+
@@ -537,6 +613,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def main():
+    import batch_translation
+
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     st = sub.add_parser("transcribe")
@@ -559,6 +637,7 @@ def main():
     gap.add_argument("--min-gap", type=float, default=3.0, help="Minimum uncued interval in seconds")
     gap.add_argument("--short-gaps", action="store_true", help="Check short and in-cue gaps with speech evidence")
     gap.add_argument("--overlap-model", type=Path, help="Local pyannote segmentation 3.0 ONNX model for overlap review")
+    gap.add_argument("--confirm-model", help="Independent recognizer for word-aligned confirmation of gap candidates")
     gap.add_argument("--glossary", type=Path, help="Per-video Japanese/Chinese terminology TSV")
     gap.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     gap.add_argument("--threads", type=int, default=6)
@@ -570,12 +649,45 @@ def main():
     neon.add_argument("--batch-size", type=int, default=20, choices=range(1, 31), metavar="1–30")
     neon.add_argument("--jobs", type=int, default=1, choices=range(1, 5), metavar="1–4")
     neon.add_argument("--glossary", type=Path, help="Per-video Japanese/Chinese terminology TSV")
+    audio = sub.add_parser("gemini-audio-review", help="Send one short audio clip to the Gemini API for review")
+    audio.add_argument("media", type=Path)
+    audio.add_argument("--start", type=float, default=0, help="Clip start on the original media timeline in seconds")
+    audio.add_argument("--duration", required=True, type=float, help="Clip duration in seconds, at most 60")
+    audio.add_argument("--track", type=int, default=0, help="Zero-based audio stream index")
+    audio.add_argument("--model", default=gemini_audio.DEFAULT_MODEL)
+    audio.add_argument("--ffmpeg", default=os.environ.get("FFMPEG", "ffmpeg"))
+    batch = sub.add_parser("batch-translate", help="Prepare or resume local translation batches and export a separate draft")
+    batch.add_argument("--run", required=True, type=Path, help="Separate directory for requests, checkpoints and exports")
+    batch.add_argument("--start", type=float, help="Start on the original media timeline in seconds")
+    batch.add_argument("--duration", type=float, help="Length of the selected range in seconds")
+    batch.add_argument("--batch-size", type=int, default=20, choices=range(1, 41), metavar="1–40")
+    provider = batch.add_mutually_exclusive_group()
+    provider.add_argument("--responses", type=Path, help="Folder with returned JSON files named like the requests")
+    provider.add_argument("--gemini", nargs="?", const=batch_translation.DEFAULT_MODEL, metavar="MODEL",
+                          help="Translate via the Gemini API (default model: %(const)s)")
+    provider.add_argument("--local-model", type=Path, help="Translate locally with a Hy-MT GGUF model")
+    batch.add_argument("--llama-server", type=Path, help="Local llama.cpp server executable for --local-model")
+    batch.add_argument("--gpu-layers", default="auto", help="Model layers to offload or 0 for CPU only")
+    batch.add_argument("--repair", action="store_true", help="Apply confirmed gaps and glossary aliases to the draft")
+    batch.add_argument("--glossary", type=Path, help="Per-video Japanese/Chinese terminology TSV")
     reviewed = sub.add_parser("neon-export", help="Export a separate version using reviewed decisions")
     reviewed.add_argument("--decisions", required=True, type=Path)
     ex = sub.add_parser("export")
-    for cmd in (st, gap, tr, neon, reviewed, ex):
+    for cmd in (st, gap, tr, neon, audio, batch, reviewed, ex):
         cmd.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
+    if args.command == "batch-translate":
+        try:
+            batch_translation.run(args)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        return
+    if args.command == "gemini-audio-review":
+        try:
+            gemini_audio_review(args)
+        except (ValueError, RuntimeError, OSError, EOFError, wave.Error, subprocess.CalledProcessError) as exc:
+            parser.error(str(exc))
+        return
     {"transcribe": transcribe, "recheck-gaps": recheck_gaps, "translate": translate, "neon-review": neon_review,
      "neon-export": neon_export, "export": export}[args.command](args)
 

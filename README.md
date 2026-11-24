@@ -6,11 +6,13 @@
 
 在项目根目录运行 `.\start-web.ps1`，打开 [字幕工作台](http://127.0.0.1:8765/)。页面会列出已有字幕工程和本地媒体库的视频。
 
-- 新建工程时选原片、起始时间和处理时长。勾选 Neon 后会发送日文字幕及时间码做翻译。
+- 新建工程时选原片、起始时间和处理时长。安装本地翻译模型后，默认使用「本地翻译并导出双语字幕」。选 Neon 时会把日文、时间码和命中词表交给 Antigravity。
 - 任务会记录已完成的阶段。发生错误或重启工作台后，可选择未完成任务并点击「继续处理」。已生成的日语原稿可以先打开审校。
 - 点击字幕或时间轴跳转原片。字幕列表可搜索和筛选待复核条目。漏句候选支持试听和加入编辑稿。
 - 点击「拆分字幕」可对照词级时间码选择候选，回听拆分点附近，确认前后两段，再重新导出字幕。
 - 点击保存将网页修订写到工程自己的 `web-edits` 目录。导出支持日文、简中和双语 SRT，以及双语 ASS。
+
+「原片预览 → 字幕样式」可为同一工程添加最多 8 层。日语、简中和按时段显示的自定义文字都能单独开关，支持本机字体、字号、粗体、颜色、描边、阴影和对齐。可以在画面内拖动各层，也可以输入位置百分比。「添加观前说明」加入两层可编辑的标题和正文，默认从工程起点显示 6 秒，可修改时间。保存样式写入工程的 `caption-layout.json`。导出「当前样式 ASS」保留这些设置，SRT 提供对白的文字和时间轴。
 
 首次在另一台电脑运行时，准备 Python 3.12、Node.js 和 FFmpeg，并将 FFmpeg 加入 PATH。安装依赖、构建网页，然后把自己的原片放进 `data/input/videos`。
 
@@ -20,6 +22,20 @@ npm.cmd --prefix web ci
 npm.cmd --prefix web run build
 .\start-web.ps1
 ~~~
+
+### 本地自动翻译
+
+将 [llama.cpp 的 Windows Vulkan 或 CPU 发布包](https://github.com/ggml-org/llama.cpp/releases) 解压到 `data/cache/local-translation/llama`，确保 `llama-server.exe` 和同包的 DLL 在同一层。将 [腾讯 Hy-MT1.5-1.8B Q4 模型](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF) 保存为 `data/cache/models/HY-MT1.5-1.8B-Q4_K_M.gguf`。工作台通过本机环回地址调用该模型，无需账号或 API Key。
+
+本地翻译分批落盘，重试时沿用原片、底稿和已接受批次。自动补漏句会比较 Kotoba、faster-whisper 的文字与时间，检查语音活动，并排除与已有字幕重叠或相邻重复的候选。自动补入的句子会标为待复核，其余候选仍可逐条回听。节目词表中的明确别名只写入可编辑修订稿，原始日语和人工修订保留。双语 SRT、ASS 生成后可在工作台直接下载。GPU 无法启动翻译时，可在 `data/cache/runtime.json` 加入 `"local_translation_gpu_layers": "0"` 后重启工作台，新建一个 CPU 任务。
+
+已有日语底稿可直接用 PowerShell 批译。下面的 `$out` 指现有工程目录，`$run` 指独立的检查点目录。
+
+~~~powershell
+.\yakiniku.ps1 batch-translate --out $out --run $run --local-model data/cache/models/HY-MT1.5-1.8B-Q4_K_M.gguf --llama-server data/cache/local-translation/llama/llama-server.exe
+~~~
+
+手动出稿时可以先在 `recheck-gaps` 加 `--confirm-model` 指定独立的 faster-whisper 模型，再在 `batch-translate` 加 `--repair` 应用确认的候选。两步可传入同一份 `--glossary`。重试使用原运行参数与同一份词表。
 
 ## 查看本地样片
 
@@ -72,6 +88,46 @@ $out = 'data/output/subtitles/aqours-year2-02m00s-v2'
 
 成品在 `neon-reviewed`，包含日文源文件、可编辑译稿、日文 SRT、简中 SRT、双语 SRT 和顶部双语 ASS。
 
+### 在工作台用 Gemini 校对（无需 API Key）
+
+在字幕编辑器或「漏句候选」里点「Gemini 校对」，下载并解压材料包。在 Gemini 桌面应用或网页端，把 `audio.wav` 和可选的 `frame.jpg` 加入对话，再粘贴 `prompt.txt` 的内容。Gemini 返回后，把 JSON 粘贴回工作台，先点「查看建议」，确认内容后再采纳。
+
+校对材料包含原片时间码、目标字幕 ID 和附近台词。工作台会检查导回的建议是否仍对应当前工程和字幕。独立漏句可以作为新字幕加入，疑似叠话的结果可以记录在相关主句的备注里。采纳结果写入网页修订稿。
+
+### 后台分批翻译与续跑
+
+`batch-translate` 从现有工程提取待译字幕，按原片时间选段，把独立批次写到 `--run` 下的 `requests`。每批包含待译字幕 ID、日语、时间码、附近台词和命中的可选词表条目。已有中文的字幕会保留。
+
+```powershell
+.\yakiniku.ps1 batch-translate --out $out --run $run --start 510 --duration 90 --batch-size 8
+.\yakiniku.ps1 batch-translate --out $out --run $run --start 510 --duration 90 --batch-size 8 --responses $responses
+```
+
+`$out` 是含 `source.ja.json` 和 `translation.json` 的工程目录。`$run` 选新的目录来保存批次和导出。省略 `--start` 和 `--duration` 时处理整个工程。需要使用词表时，两条命令都加 `--glossary`。
+
+`$responses` 中的返回文件与 `requests` 使用相同的编号。每份返回需有请求的 `request_id`，以及 `cues` 数组。数组中的每项提供 `id`、`zh` 和可选的 `note`。时间从本地底稿读取。发现少译、重复 ID、空译文、外来 ID 或时间字段时，任务停在该批。修正后用相同参数重跑，已接受的批次会从 `accepted` 复用。全部有效后在 `translated` 输出独立字幕工程和双语 SRT／ASS。
+
+本机配置 API Key 后，可直接在后台调用 Gemini，默认使用 `gemini-4-hydrogen`。给该模式单独使用一个 `$geminiRun`。后台只发送待译日语、时间码、附近字幕及命中的词表条目。
+
+```powershell
+.\yakiniku.ps1 batch-translate --out $out --run $geminiRun --start 510 --duration 90 --batch-size 8 --gemini
+```
+
+遇到 502、503 或 504 时，单批最多请求三次。权限或计费问题会直接暂停。服务恢复后，用同一个运行目录和原命令继续，已通过校验的批次会直接复用。
+
+### 用 Gemini API 复核短片段原声
+
+用 PowerShell 7 将 Gemini API Key 保存到本机用户环境。已经在当前终端设置 `GEMINI_API_KEY` 或 `GOOGLE_API_KEY` 时，可以直接运行审校命令。
+
+```powershell
+[Environment]::SetEnvironmentVariable('GEMINI_API_KEY', (Read-Host 'Gemini API Key' -MaskInput), 'User')
+.\yakiniku.ps1 gemini-audio-review $video --start 120 --duration 10 --out $out
+```
+
+命令在本地裁取指定音轨和区间，然后把最多 60 秒的音频交给 Gemini Developer API，默认模型为 `gemini-4-neon`。`--track` 从 0 开始，也可以用 `--model` 选择其他支持音频的模型。结果写到 `gemini-audio-<音轨>-<起始毫秒>-<实际时长毫秒>.json`，其中包含日文候选、简中译文、叠话标记和换算到原片的近似时间码。用作回听和审校建议，正式字幕依然由原流程导出。
+
+接口用法和密钥获取见 [Gemini 音频文档](https://ai.google.dev/gemini-api/docs/audio) 和 [Gemini API Key 文档](https://ai.google.dev/gemini-api/docs/api-key)。
+
 ### 每部作品的词表
 
 在本地素材旁加一个同名 `.glossary.tsv` 文件，例如 `live.mp4` 对应 `live.glossary.tsv`。UTF-8 文件每行写日文术语、期望的简中写法和可选的误识别写法，各列用制表符分隔，同一术语的多个别名用 `|` 分隔。新建网页任务时会读取词表，继续任务时沿用创建时的版本。
@@ -98,3 +154,5 @@ $out = 'data/output/subtitles/aqours-year1-02m00s-validation'
 候选句和原片时间码写入 `gap-review/candidates.json`，播放器可载入 `gap-review/candidates.ja.srt` 辅助回听。候选中可能有重复、误听和近似时间。确认后可以在可编辑译稿的 `insertions` 里添加带独立 ID 的新条目，再运行审校和导出。
 
 叠话检测为可选的本地复核步骤。将 [sherpa-onnx 的 pyannote 3.0 ONNX 模型](https://k2-fsa.github.io/sherpa/onnx/speaker-diarization/models.html#sherpa-onnx-pyannote-segmentation-3-0) 中的 `model.int8.onnx` 放到 `data/cache/models/pyannote-segmentation-3.0/` 后，网页新建工程会标记疑似同时说话的片段。CLI 可用 `--overlap-model <ONNX 路径>`。提示可回听或跳到原句，原有日语底稿和字幕导出照常使用已有校对内容。
+
+已配置 CUDA 和 cuDNN 的电脑可以在本地 `data/cache/runtime.json` 中加上 `"recheck_device": "cuda"`。Windows 运行库 DLL 可置于 `data/cache/cuda-runtime/`，或由系统环境提供。网页优先用 GPU 跑 Kotoba 空档复识，若执行失败则使用 CPU 继续该阶段。从命令行运行时，将 DLL 所在目录加入当前终端的 `PATH`，再用 `recheck-gaps --device cuda`。驱动及运行库的兼容要求见 [faster-whisper 的 GPU 安装说明](https://github.com/SYSTRAN/faster-whisper#gpu)。

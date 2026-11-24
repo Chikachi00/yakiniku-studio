@@ -1,156 +1,143 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
+import { clampPosition, resetPositions } from './CaptionSettings'
+import type { Anchor, CaptionLayer, CaptionLayout } from './CaptionSettings'
 
-type Position = { x: number; y: number }
-type Caption = { ja: string; zh: string }
+type Dialogue = { start: number; end: number; ja: string; zh: string }
 type Size = { width: number; height: number }
-type Drag = { pointerId: number; offsetX: number; offsetY: number }
+type Drag = { id: number; x: number; y: number; position: Anchor; text: string }
 
-const defaultPosition: Position = { x: 0.5, y: 0.105 }
-const storageKey = (project: string) => `yakiniku.caption-position.${project}`
-const clamp = (value: number) => Math.min(1, Math.max(0, value))
+const empty: Size = { width: 0, height: 0 }
+const alignOffset = { left: 0, center: 0.5, right: 1 }
+const within = (value: number, max: number) => Math.min(Math.max(0, value), Math.max(0, max))
 
-function readPosition(project: string): Position {
-  try {
-    const saved = localStorage.getItem(storageKey(project))
-    if (saved) {
-      const position = JSON.parse(saved)
-      if (position && Number.isFinite(position.x) && Number.isFinite(position.y)) {
-        return { x: clamp(position.x), y: clamp(position.y) }
-      }
-    }
-  } catch {
-    // The preview is usable when browser storage is disabled.
-  }
-  return defaultPosition
-}
-
-function savePosition(project: string, position: Position) {
-  try { localStorage.setItem(storageKey(project), JSON.stringify(position)) }
-  catch { /* The current tab still retains the position. */ }
-}
-
-export function resetCaptionPosition(project: string) {
-  savePosition(project, defaultPosition)
-}
-
-export function CaptionOverlay({ project, cue, aspect }: { project: string; cue?: Caption; aspect?: number }) {
-  const frame = useRef<HTMLDivElement>(null)
+function LayerView({ layer, text, size, order, onMove }: {
+  layer: CaptionLayer; text: string; size: Size; order: number; onMove: (id: string, position: Anchor) => void
+}) {
   const box = useRef<HTMLDivElement>(null)
   const drag = useRef<Drag | null>(null)
-  const [position, setPosition] = useState(() => readPosition(project))
-  const lastPosition = useRef(position)
-  const [draggedCue, setDraggedCue] = useState<Caption>()
-  const [stageSize, setStageSize] = useState<Size>({ width: 0, height: 0 })
-  const [boxSize, setBoxSize] = useState<Size>({ width: 0, height: 0 })
-  const visibleCue = draggedCue || cue
-  const visible = Boolean(visibleCue)
+  const [dragView, setDragView] = useState<Drag>()
+  const [extent, setExtent] = useState(empty)
+  const visibleText = dragView?.text || text
+  const visible = Boolean(visibleText)
+  const position = dragView?.position ?? layer
+  const horizontal = alignOffset[layer.align]
+  const scale = size.height / 720
 
   useLayoutEffect(() => {
-    const stage = frame.current?.parentElement
-    if (!stage) return
-    const measure = () => {
-      const { width, height } = stage.getBoundingClientRect()
-      setStageSize({ width, height })
-    }
+    const item = box.current
+    if (!item) return
+    const measure = () => setExtent({ width: item.offsetWidth, height: item.offsetHeight })
     const observer = new ResizeObserver(measure)
     measure()
-    observer.observe(stage)
-    return () => observer.disconnect()
-  }, [])
-
-  useLayoutEffect(() => {
-    const element = box.current
-    if (!element) return
-    const measure = () => {
-      const { width, height } = element.getBoundingClientRect()
-      setBoxSize({ width, height })
-    }
-    const observer = new ResizeObserver(measure)
-    measure()
-    observer.observe(element)
+    observer.observe(item)
     return () => observer.disconnect()
   }, [visible])
 
-  const width = aspect ? Math.min(stageSize.width, stageSize.height * aspect) : stageSize.width
-  const height = aspect ? Math.min(stageSize.height, stageSize.width / aspect) : stageSize.height
-
-  function moveTo(next: Position, persist = false) {
-    const adjusted = { x: clamp(next.x), y: clamp(next.y) }
-    lastPosition.current = adjusted
-    setPosition(adjusted)
-    if (persist) savePosition(project, adjusted)
-  }
-
-  function pointerDown(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || !event.isPrimary || !visibleCue || drag.current) return
-    const node = event.currentTarget
-    const rect = node.getBoundingClientRect()
-    drag.current = { pointerId: event.pointerId, offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top }
-    setDraggedCue(visibleCue)
-    node.focus({ preventScroll: true })
-    node.setPointerCapture(event.pointerId)
-  }
-
-  function pointerMove(event: PointerEvent<HTMLDivElement>) {
-    const session = drag.current
-    if (!session || session.pointerId !== event.pointerId || !frame.current) return
-    const bounds = frame.current.getBoundingClientRect()
-    const rect = event.currentTarget.getBoundingClientRect()
-    const travelX = Math.max(0, bounds.width - rect.width)
-    const travelY = Math.max(0, bounds.height - rect.height)
-    moveTo({
-      x: travelX ? (event.clientX - bounds.left - session.offsetX) / travelX : position.x,
-      y: travelY ? (event.clientY - bounds.top - session.offsetY) / travelY : position.y,
-    })
-  }
-
-  function finish(event: PointerEvent<HTMLDivElement>) {
-    if (drag.current?.pointerId !== event.pointerId) return
-    drag.current = null
-    savePosition(project, lastPosition.current)
-    setDraggedCue(undefined)
-  }
-
-  function moveWithKeys(event: KeyboardEvent<HTMLDivElement>) {
-    const step = event.shiftKey ? 24 : 8
-    const horizontal = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0
-    const vertical = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0
-    if (horizontal || vertical) {
-      event.preventDefault()
-      moveTo({
-        x: position.x + horizontal / Math.max(1, width - boxSize.width),
-        y: position.y + vertical / Math.max(1, height - boxSize.height),
-      }, true)
-    } else if (event.key === 'Home') {
-      event.preventDefault()
-      moveTo(defaultPosition, true)
+  function normalized(left: number, top: number, width: number, height: number): Anchor {
+    return {
+      x: clampPosition((within(left, size.width - width) + horizontal * width) / Math.max(1, size.width)),
+      y: clampPosition((within(top, size.height - height) + height / 2) / Math.max(1, size.height)),
     }
   }
 
-  return <div className="caption-space" ref={frame} style={{
-    width, height, left: (stageSize.width - width) / 2, top: (stageSize.height - height) / 2,
-  }}>
-    {visibleCue && <div
-      className={`overlay ${draggedCue ? 'dragging' : ''}`}
-      ref={box}
-      role="group"
-      tabIndex={0}
-      aria-label="可移动字幕，按方向键调整位置"
-      title="拖动字幕以调整位置"
-      style={{
-        left: position.x * Math.max(0, width - boxSize.width),
-        top: position.y * Math.max(0, height - boxSize.height),
-      }}
-      onPointerDown={pointerDown}
-      onPointerMove={pointerMove}
-      onPointerUp={finish}
-      onPointerCancel={finish}
-      onLostPointerCapture={finish}
-      onKeyDown={moveWithKeys}
-    >
-      <span lang="ja">{visibleCue.ja}</span>
-      {visibleCue.zh && <strong>{visibleCue.zh}</strong>}
-    </div>}
+  function start(event: PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || !event.isPrimary || drag.current) return
+    const rect = event.currentTarget.getBoundingClientRect()
+    const session = { id: event.pointerId, x: event.clientX - rect.left, y: event.clientY - rect.top,
+      position: { x: layer.x, y: layer.y }, text: visibleText }
+    drag.current = session
+    setDragView(session)
+    event.currentTarget.focus({ preventScroll: true })
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function move(event: PointerEvent<HTMLDivElement>) {
+    const session = drag.current
+    const frame = event.currentTarget.parentElement
+    if (!session || session.id !== event.pointerId || !frame) return
+    const bounds = frame.getBoundingClientRect()
+    const item = event.currentTarget.getBoundingClientRect()
+    const position = normalized(event.clientX - bounds.x - session.x, event.clientY - bounds.y - session.y,
+      item.width, item.height)
+    drag.current = { ...session, position }
+    setDragView(drag.current)
+  }
+
+  function finish(event: PointerEvent<HTMLDivElement>) {
+    const session = drag.current
+    if (session?.id !== event.pointerId) return
+    drag.current = null
+    setDragView(undefined)
+    if (session.position.x !== layer.x || session.position.y !== layer.y) onMove(layer.id, session.position)
+  }
+
+  function key(event: KeyboardEvent<HTMLDivElement>) {
+    const step = event.shiftKey ? 20 : 5
+    const dx = event.key === 'ArrowRight' ? step : event.key === 'ArrowLeft' ? -step : 0
+    const dy = event.key === 'ArrowDown' ? step : event.key === 'ArrowUp' ? -step : 0
+    if (dx || dy) {
+      event.preventDefault()
+      const left = within(layer.x * size.width - horizontal * extent.width, size.width - extent.width)
+      const top = within(layer.y * size.height - extent.height / 2, size.height - extent.height)
+      onMove(layer.id, normalized(left + dx, top + dy, extent.width, extent.height))
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      const [{ x, y }] = resetPositions({ version: 1, aspect: 16 / 9, layers: [layer] }).layers
+      onMove(layer.id, { x, y })
+    }
+  }
+
+  if (!visibleText) return null
+  return <div className={'overlay' + (dragView ? ' dragging' : '')} ref={box} role="group" tabIndex={0}
+    aria-label={layer.name + '，按方向键调整位置'} title="可拖动字幕"
+    lang={layer.kind === 'ja' ? 'ja' : 'zh-Hans'} data-caption-id={layer.id}
+    style={{
+      left: within(position.x * size.width - horizontal * extent.width, size.width - extent.width),
+      top: within(position.y * size.height - extent.height / 2, size.height - extent.height),
+      zIndex: (layer.kind === 'card' ? 30 : 0) + order + 1,
+      fontFamily: JSON.stringify(layer.font) + ', "Microsoft YaHei", sans-serif',
+      fontSize: Math.min(96, Math.max(12, layer.size)) * scale,
+      fontWeight: layer.bold ? 700 : 400, color: layer.fill, textAlign: layer.align,
+      WebkitTextStroke: (layer.outline * scale * 2) + 'px ' + layer.stroke,
+      textShadow: layer.shadow ? (layer.shadow * scale) + 'px ' + (layer.shadow * scale) + 'px #0009' : undefined,
+    }}
+    onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish}
+    onLostPointerCapture={finish} onKeyDown={key}>{visibleText}</div>
+}
+
+export function CaptionOverlay({ layout, dialogue, offset, aspect, onMove }: {
+  layout: CaptionLayout; dialogue: Dialogue[]; offset: number; aspect: number
+  onMove: (id: string, position: Anchor) => void
+}) {
+  const frame = useRef<HTMLDivElement>(null)
+  const [stage, setStage] = useState(empty)
+  useLayoutEffect(() => {
+    const parent = frame.current?.parentElement
+    if (!parent) return
+    const measure = () => setStage({ width: parent.clientWidth, height: parent.clientHeight })
+    const observer = new ResizeObserver(measure)
+    measure()
+    observer.observe(parent)
+    return () => observer.disconnect()
+  }, [])
+
+  const width = Math.min(stage.width, stage.height * aspect)
+  const height = Math.min(stage.height, stage.width / aspect)
+  const latest = dialogue.slice().reverse()
+  const active = layout.layers.map((layer) => {
+    if (!layer.enabled) return ''
+    if (layer.kind === 'ja' || layer.kind === 'zh') {
+      const language = layer.kind
+      return latest.find((cue) => cue[language].trim())?.[language] ?? ''
+    }
+    return layer.startMs <= offset && offset < layer.endMs ? layer.text.trim() : ''
+  })
+  const hasCard = layout.layers.some((layer, index) => layer.kind === 'card' && active[index])
+  return <div className="caption-space" ref={frame}
+    style={{ width, height, left: (stage.width - width) / 2, top: (stage.height - height) / 2 }}>
+    {hasCard && <div className="caption-matte" aria-hidden="true"/>}
+    {layout.layers.map((layer, order) => <LayerView key={layer.id} layer={layer}
+      text={hasCard && layer.kind !== 'card' ? '' : active[order]} size={{ width, height }} order={order} onMove={onMove}/>)}
   </div>
 }

@@ -1,5 +1,9 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+$geminiBatch = $args[0] -eq 'batch-translate' -and ($args -match '^--gemini(=|$)')
+if (($args[0] -eq 'gemini-audio-review' -or $geminiBatch) -and !$env:GEMINI_API_KEY -and !$env:GOOGLE_API_KEY) {
+    $env:GEMINI_API_KEY = [Environment]::GetEnvironmentVariable('GEMINI_API_KEY', 'User')
+}
 $config = Join-Path $root 'data/cache/runtime.json'
 if (Test-Path -LiteralPath $config) {
     $local = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json

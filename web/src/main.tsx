@@ -1,20 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { AudioLines, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, Maximize2, Pause, Play, Plus, RotateCcw, Save, Scissors, Search, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react'
+import { AudioLines, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, Maximize2, Pause, Play, Plus, RotateCcw, Save, Scissors, Search, SkipBack, SkipForward, Type, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
-import { CaptionOverlay, resetCaptionPosition } from './CaptionOverlay'
+import { CaptionOverlay } from './CaptionOverlay'
+import { CaptionSettings, defaultLayout, readLayout, resetPositions, storeLayout } from './CaptionSettings'
+import type { CaptionLayout } from './CaptionSettings'
 import { SplitEditor } from './SplitEditor'
 import type { SplitInfo, SplitPayload } from './SplitEditor'
+import { GeminiReview } from './GeminiReview'
+import type { ReviewPreview } from './GeminiReview'
 
 type Video = { id: string; name: string }
 type Summary = { id: string; media: string | null; name: string; start: number; end: number; model: string }
 type Correction = { ja: string; zh: string }
 type Cue = Correction & { id: string; start: number; end: number; note: string; flag: string; resolved: boolean; suggestion?: Correction | null }
 type Gap = Pick<Cue, 'id' | 'start' | 'end' | 'ja'> & { kind?: 'gap' | 'short-gap' | 'in-cue' | 'overlap'; cue_id?: string | null }
-type Project = Summary & { revision: string; cues: Cue[]; candidates: Gap[] }
-type Library = { projects: Summary[]; videos: Video[]; jobs: Job[] }
+type Project = Summary & { revision: string; cues: Cue[]; candidates: Gap[]; caption_layout?: CaptionLayout | null }
+type Library = { projects: Summary[]; videos: Video[]; jobs: Job[]; local_translation?: boolean }
 type Job = { id: string; project: string; media_name: string; state: 'running' | 'done' | 'error' | 'interrupted';
   label: string; step: number; completed: number; total: number; available: boolean; error?: string }
 type View = 'all' | 'flagged' | 'gaps'
@@ -39,14 +43,27 @@ class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message) }
 }
 
-async function api<T>(path: string, method = 'GET', body?: object): Promise<T> {
+async function request(path: string, method = 'GET', body?: object) {
   const response = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined })
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}))
     throw new ApiError(typeof payload.detail === 'string' ? payload.detail : '请求未完成，请检查输入后重试。', response.status)
   }
-  return response.json() as Promise<T>
+  return response
+}
+
+async function api<T>(path: string, method = 'GET', body?: object): Promise<T> {
+  return (await request(path, method, body)).json() as Promise<T>
+}
+
+async function downloadFile(response: Response, name: string) {
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 function App() {
@@ -59,12 +76,14 @@ function App() {
   const [dirty, setDirty] = useState<string[]>([])
   const [editing, setEditing] = useState(false)
   const [splitInfo, setSplitInfo] = useState<SplitInfo>()
+  const [review, setReview] = useState<{ target: Gap; candidate: boolean }>()
   const [playing, setPlaying] = useState(false)
   const [muted, setMuted] = useState(false)
   const [volume, setVolume] = useState(100)
   const [touchVolumeOpen, setTouchVolumeOpen] = useState(false)
   const [overlay, setOverlay] = useState(true)
-  const [captionReset, setCaptionReset] = useState(0)
+  const [captionOpen, setCaptionOpen] = useState(false)
+  const [captionDraft, setCaptionDraft] = useState<{ project: string; layout: CaptionLayout }>()
   const [mediaShape, setMediaShape] = useState<{ id: string; aspect: number }>()
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -82,6 +101,10 @@ function App() {
 
   function load(data: Project, selectedId?: string) {
     setProject(data)
+    setCaptionDraft((current) => current?.project === data.id ? current : {
+      project: data.id, layout: readLayout(data.id, data.caption_layout),
+    })
+    setCaptionOpen(false)
     setSelected(selectedId || data.cues[0]?.id || '')
     setDirty([])
     setView('all')
@@ -241,17 +264,44 @@ function App() {
     setError('')
     try {
       if (!await save()) return
-      const res = await fetch(`/api/projects/${project.id}/export/${name}`, { method: 'POST' })
-      if (!res.ok) throw new Error((await res.json()).detail || '无法导出字幕。')
-      const url = URL.createObjectURL(await res.blob())
-      const link = document.createElement('a')
-      link.href = url
-      link.download = name
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      const res = await request(`/api/projects/${project.id}/export/${name}`, 'POST',
+        name === 'ja-zh.ass' ? { ...caption, aspect: captionAspect } : undefined)
+      await downloadFile(res, name)
       setStatus('字幕已导出')
     } catch (e) { setError((e as Error).message) }
     finally { setBusy(false) }
+  }
+
+  function changeCaption(layout: CaptionLayout) {
+    if (!project || busy) return
+    setCaptionDraft({ project: project.id, layout })
+    storeLayout(project.id, layout)
+    setStatus('')
+  }
+
+  async function saveCaption() {
+    if (!project) return
+    setBusy(true)
+    setError('')
+    try {
+      const layout = await api<CaptionLayout>(`/api/projects/${project.id}/caption-layout`, 'PUT',
+        { ...caption, aspect: captionAspect })
+      setCaptionDraft({ project: project.id, layout })
+      setProject((current) => current?.id === project.id ? { ...current, caption_layout: layout } : current)
+      storeLayout(project.id, null)
+      setStatus('字幕样式已保存')
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  function openReview(target: Gap, candidate = false) {
+    if (dirty.length) {
+      setError('请先保存当前字幕修改，再打开 Gemini 校对。')
+      return
+    }
+    setError('')
+    video.current?.pause()
+    setReview({ target, candidate })
   }
 
   async function beginSplit(cue: Cue) {
@@ -334,7 +384,8 @@ function App() {
     try {
       const next = await api<Job>('/api/jobs', 'POST', {
         media: newMedia, start: Number(values.get('start')), duration: Number(values.get('duration')),
-        neon: values.get('neon') === 'on',
+        neon: values.get('translation') === 'neon',
+        local_translation: values.get('translation') === 'local',
       })
       setJob(next)
       dialog.current?.close()
@@ -357,7 +408,9 @@ function App() {
   const suggestion = current && !current.resolved ? current.suggestion : null
   const projectLocked = Boolean(project && job?.project === project.id && job.state === 'running')
   const running = job?.state === 'running' || library.jobs.some((item) => item.id !== job?.id && item.state === 'running')
-  const now = project?.cues.find((cue) => clock >= cue.start && clock < cue.end)
+  const dialogue = project?.cues.filter((cue) => clock >= cue.start && clock < cue.end) ?? []
+  const caption = captionDraft?.project === project?.id && captionDraft ? captionDraft.layout : defaultLayout()
+  const captionAspect = mediaShape?.id === project?.id && mediaShape ? mediaShape.aspect : caption.aspect
   const count = project?.cues.filter(flagged).length || 0
   const text = query.trim().toLowerCase()
   const visible = project?.cues.filter((cue) => (view !== 'flagged' || flagged(cue)) &&
@@ -420,7 +473,7 @@ function App() {
               <div className="actions">
                 <button className="secondary" disabled={!dirty.length || busy || projectLocked} onClick={async () => { setBusy(true); await save(); setBusy(false) }}><Save size={16}/><span>保存</span></button>
                 <details className="export"><summary className="primary"><Download size={16}/> 导出字幕 <ChevronDown size={14}/></summary>
-                  <div className="export-menu">{[['ja-zh.srt', '日中双语 SRT'], ['ja-zh.ass', '日中双语 ASS'], ['ja.srt', '日文 SRT'], ['zh-Hans.srt', '简中 SRT']].map(([file, label]) =>
+                  <div className="export-menu">{[['ja-zh.srt', '日中双语 SRT'], ['ja-zh.ass', '当前样式 ASS'], ['ja.srt', '日文 SRT'], ['zh-Hans.srt', '简中 SRT']].map(([file, label]) =>
                     <button key={file} disabled={busy || projectLocked} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void download(file) }}>{label}</button>)}</div>
                 </details>
               </div>
@@ -429,9 +482,11 @@ function App() {
               <section className="monitor" aria-label="原片预览">
                 <div className="panel-head"><h2><Clapperboard size={17}/> 原片预览</h2>
                   <div className="preview-actions">
-                    <button className={`tag ${overlay ? 'active' : ''}`} aria-pressed={overlay} onClick={() => setOverlay(!overlay)}>双语预览</button>
-                    <button className="icon reset-caption" aria-label="复位字幕位置" title="复位字幕位置" disabled={!overlay || !project.media}
-                      onClick={() => { resetCaptionPosition(project.id); setCaptionReset((count) => count + 1) }}><RotateCcw size={14}/></button>
+                    <button className={overlay ? 'tag active' : 'tag'} aria-pressed={overlay} onClick={() => setOverlay(!overlay)}>显示字幕</button>
+                    <button className={captionOpen ? 'tag active' : 'tag'} aria-expanded={captionOpen} aria-controls="caption-settings"
+                      onClick={() => { setCaptionOpen(!captionOpen); if (!captionOpen) setOverlay(true) }}><Type size={14}/>字幕样式</button>
+                    <button className="icon reset-caption" aria-label="复位字幕位置" title="复位字幕位置" disabled={!overlay || busy}
+                      onClick={() => changeCaption(resetPositions(caption))}><RotateCcw size={14}/></button>
                   </div>
                 </div>
                 <div className="stage" ref={stage}>
@@ -455,9 +510,10 @@ function App() {
                     }}
                     onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onClick={() => void togglePlay()}
                     onError={() => setError('视频无法载入。可以继续查看和编辑字幕。')}/> : <div className="no-video"><FileVideo size={31}/> 原片未在本地媒体库找到</div>}
-                  <CaptionOverlay key={`${project.id}:${captionReset}`} project={project.id}
-                    cue={overlay && project.media ? now : undefined}
-                    aspect={mediaShape?.id === project.id ? mediaShape.aspect : undefined}/>
+                  {overlay && project.media && <CaptionOverlay key={project.id} layout={caption} dialogue={dialogue}
+                    offset={clock - project.start} aspect={captionAspect} onMove={(id, position) => changeCaption({
+                      ...caption, layers: caption.layers.map((layer) => layer.id === id ? { ...layer, ...position } : layer),
+                    })}/>}
                 </div>
                 <div className="transport">
                   <div className="transport-group">
@@ -489,6 +545,13 @@ function App() {
                     <button className="icon" aria-label="全屏播放" disabled={!project.media} onClick={() => void stage.current?.requestFullscreen().catch(() => setError('当前浏览器无法进入全屏。'))}><Maximize2 size={16}/></button>
                   </div>
                 </div>
+                {captionOpen && <CaptionSettings id="caption-settings" key={project.id} layout={caption}
+                  duration={project.end - project.start} pending={busy || projectLocked} onChange={changeCaption}
+                  onSave={() => void saveCaption()} onPreview={(offset) => {
+                    video.current?.pause()
+                    seek(project.start + Math.min(project.end - project.start, Math.max(0, offset)))
+                    setOverlay(true)
+                  }}/>}
               </section>
               <section className="inspector" aria-label="字幕审校">
                 <div className="panel-head"><h2><AudioLines size={17}/> 字幕审校</h2><span className="check-count"><Flag size={13}/> {count} 条待复核</span></div>
@@ -502,8 +565,10 @@ function App() {
                     {view === 'gaps' ? (project.candidates.length ? project.candidates.map((gap) => <article className={`gap-row ${selected === gap.id ? 'current' : ''}`} key={gap.id}>
                       <button className="time-jump" aria-label={`回听 ${time(gap.start, true)}`} onClick={() => previewCandidate(gap)}>{time(gap.start, true)}<Play size={12}/></button>
                       {gap.kind === 'overlap' ? <p>疑似叠话</p> : <p lang="ja">{gap.ja}{gap.kind && gap.kind !== 'gap' && <small lang="zh-CN" className="gap-kind">{gap.kind === 'in-cue' ? '长句内部' : '短空档'}</small>}</p>}
-                      {gap.cue_id ? <button className="mini" onClick={() => openCandidateCue(gap)}>查看原句</button>
+                      <div className="gap-actions">{gap.cue_id ? <button className="mini" onClick={() => openCandidateCue(gap)}>查看原句</button>
                         : gap.kind !== 'overlap' && <button className="mini" disabled={busy || projectLocked} onClick={() => void accept(gap)}>加入字幕</button>}
+                        <button className="mini" disabled={busy || projectLocked} onClick={() => openReview(gap, true)}>Gemini 校对</button>
+                      </div>
                     </article>) : <div className="list-empty">暂无漏句候选</div>) :
                     visible.length ? visible.map((cue) => <button id={`cue-${cue.id}`} className={`cue ${cue.id === selected ? 'current' : ''}`} key={cue.id}
                       title="跳到原片并编辑字幕" onClick={() => focusCue(cue, true)}>
@@ -535,6 +600,7 @@ function App() {
                       </div>}
                     </div>}
                     <label className="resolved"><input type="checkbox" disabled={busy || projectLocked} checked={current.resolved} onChange={(e) => change(current.id, { resolved: e.target.checked })}/> 标为已复核</label>
+                    <button className="mini gemini-edit-button" disabled={busy || projectLocked} onClick={() => openReview(current)}>Gemini 校对</button>
                   </div>)}
                 </div>
               </section>
@@ -552,11 +618,38 @@ function App() {
         {!library.videos.length && <p className="fineprint">将原片放入项目的 data/input/videos 后重新加载工作台。</p>}
         <div className="form-row"><label>起始时间（秒）<input name="start" type="number" min="0" step="0.1" defaultValue="0" required/></label>
           <label>处理时长（秒）<input name="duration" type="number" min="10" max="1800" step="0.1" defaultValue="60" required/></label></div>
-        <label className="neon-check"><input name="neon" type="checkbox"/><span>同时用 Neon 翻译<small>提交日文、时间码和匹配的词表条目，视频留在本机。</small></span></label>
+        <label>翻译方式<select key={String(library.local_translation)} name="translation"
+          defaultValue={library.local_translation ? 'local' : 'none'}>
+          <option value="local" disabled={!library.local_translation}>
+            {library.local_translation ? '本地翻译并导出双语字幕' : '本地翻译（尚未安装模型）'}
+          </option>
+          <option value="none">仅生成日语底稿</option>
+          <option value="neon">Neon 翻译（发送日文、时间码和命中词表）</option>
+        </select></label>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="dialog-actions"><button type="button" className="secondary" onClick={() => dialog.current?.close()}>取消</button><button className="primary" disabled={busy || !newMedia}><Play size={15}/> 开始生成</button></div>
       </form>
     </dialog>
+    {review && project && <GeminiReview time={time(review.target.start, true)} mediaAvailable={Boolean(project.media)}
+      frameAvailable={Boolean(project.media && /\.(mp4|webm|m4v)$/i.test(project.name))}
+      onClose={() => setReview(undefined)}
+      onDownload={async (frame) => {
+        const response = await request(`/api/projects/${project.id}/gemini-review/packet`, 'POST', {
+          revision: project.revision, id: review.target.id, candidate: review.candidate, frame,
+        })
+        await downloadFile(response, `gemini-review-${review.target.start}.zip`)
+      }}
+      onPreview={(text) => api<ReviewPreview>(`/api/projects/${project.id}/gemini-review/import`, 'POST', {
+        revision: project.revision, id: review.target.id, candidate: review.candidate, text,
+      })}
+      onApply={async (text) => {
+        const saved = await api<{ project: Project; id: string }>(`/api/projects/${project.id}/gemini-review/import`, 'POST', {
+          revision: project.revision, id: review.target.id, candidate: review.candidate, text, apply: true,
+        })
+        load(saved.project, saved.id)
+        seek(review.target.start)
+        setStatus('已保存 Gemini 校对建议')
+      }}/>}
   </div>
 }
 

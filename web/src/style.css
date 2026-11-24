@@ -155,18 +155,53 @@ main { padding: 27px 28px 10px; min-width: 0; width: 100%; max-width: 1800px; ma
 .stage:fullscreen { width: 100%; height: 100%; aspect-ratio: auto }
 .no-video { display: grid; justify-items: center; gap: 10px; font-size: 13px; color: var(--on-dark-muted) }
 .caption-space { position: absolute; pointer-events: none }
+.caption-matte { position: absolute; inset: 0; background: #000; z-index: 20 }
 .overlay {
-  position: absolute; display: flex; flex-direction: column; align-items: center; gap: 2px;
+  position: absolute;
   width: max-content; max-width: 94%; max-height: 100%; overflow: hidden;
-  padding: 3px; border-radius: 6px; pointer-events: auto; cursor: grab;
-  touch-action: none; user-select: none; text-align: center; text-wrap: balance; overflow-wrap: anywhere;
+  line-height: 1.18; white-space: pre-wrap; paint-order: stroke fill;
+  border-radius: 4px; pointer-events: auto; cursor: grab;
+  touch-action: none; user-select: none; overflow-wrap: anywhere;
 }
 .overlay:hover, .overlay.dragging { background: var(--caption-hover) }
 .overlay.dragging { cursor: grabbing }
 .overlay:focus-visible { outline-color: var(--caption-outline); outline-offset: -2px }
-.overlay span, .overlay strong { padding: 3px 8px; border-radius: 4px; max-width: 100%; line-height: 1.33; color: var(--on-dark); background: var(--caption-ink) }
-.overlay span { font-size: clamp(11px, 1.08vw, 16px); font-weight: 600 }
-.overlay strong { font-size: clamp(11px, 1.13vw, 17px); font-weight: 720 }
+.caption-settings { padding: 12px 14px 14px; border-top: 1px solid var(--line) }
+.caption-settings .mini { display: inline-flex; align-items: center; gap: 4px; min-height: 30px }
+.caption-settings-head, .caption-settings-footer, .caption-settings-actions, .caption-layer-tabs, .caption-timing, .caption-presets {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+.caption-settings-head { justify-content: space-between }
+.caption-settings h3 { font-size: 13px; font-weight: 700; margin: 0 }
+.caption-settings small { color: var(--muted); font-size: 11px; font-weight: 500 }
+.caption-settings h3 small { margin-inline-start: 3px; font-variant-numeric: tabular-nums }
+.caption-layer-tabs { margin-block: 12px; gap: 6px }
+.caption-layer-tabs button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.caption-layer-tabs button[aria-pressed="true"] { color: var(--lavender-ink); border-color: var(--lavender-edge); background: var(--lavender-soft) }
+.caption-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 8px; margin: 0; padding: 0; border: 0 }
+.caption-fields label { display: grid; gap: 4px; min-width: 0; color: var(--ink); font-size: 12px }
+.caption-fields :is(input, select, textarea):not([type="checkbox"]) {
+  border: 1px solid var(--field-line); background: var(--neutral-soft); color: var(--ink);
+  width: 100%; min-width: 0; min-height: 34px; border-radius: 5px; padding: 5px 7px;
+}
+.caption-fields input[type="color"] { padding: 2px 5px; cursor: pointer }
+.caption-fields textarea { resize: vertical }
+.caption-fields .caption-check { display: flex; align-items: center; gap: 6px; align-self: end; min-height: 34px }
+.caption-wide { grid-column: 1 / -1 }
+.caption-timing { justify-content: space-between }
+.caption-settings-footer { margin-block-start: 12px; padding-block-start: 10px; border-top: 1px solid var(--line) }
+.caption-settings-footer .primary { margin-inline-start: auto }
+.caption-remove { color: var(--accent) }
+.caption-empty { margin: 12px 0; color: var(--muted); font-size: 12px }
+.caption-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+@container (max-width: 520px) {
+  .caption-fields { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+@container (max-width: 390px) {
+  .preview-actions .tag { padding-inline: 5px }
+  .preview-actions .tag svg { display: none }
+  .preview-actions .reset-caption { width: 26px }
+}
 .transport { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; padding: 0 12px; min-height: 59px; gap: 7px }
 .transport-group { display: flex; align-items: center; gap: 6px }
 .transport-group:last-child { justify-self: end }
@@ -317,6 +352,26 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
 .neon-check small { display: block; margin-top: 4px; color: var(--muted); font-weight: 500 }
 .fineprint, .form-error { font-size: 12px; color: var(--error-ink) }
 .dialog-actions { display: flex; gap: 8px; justify-content: end }
+.gap-actions { display: grid; gap: 4px; justify-items: end; flex: none }
+.gemini-edit-button { margin-top: 7px }
+.gemini-dialog { width: 570px; max-height: calc(100dvh - 24px); overflow-y: auto }
+.gemini-dialog h2 span { margin-left: 8px; color: var(--muted); font: 600 13px var(--numbers); font-variant-numeric: tabular-nums }
+.gemini-step { display: grid; gap: 8px; padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--line) }
+.gemini-step h3 { margin: 0; font-size: 15px }
+.gemini-step h4 { margin: 0; font-size: 13px }
+.gemini-step p, .gemini-comparison { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere }
+.gemini-step a { color: var(--accent); text-underline-offset: 2px }
+.gemini-step textarea { width: 100%; resize: vertical; min-height: 78px; padding: 7px 9px; border: 1px solid var(--field-line); border-radius: 6px; background: var(--neutral-soft); color: var(--ink); font-size: 13px }
+.gemini-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px }
+.gemini-actions .gemini-frame { display: flex; align-items: center; gap: 5px; font-weight: 500 }
+.gemini-result { display: grid; justify-items: start; gap: 9px; border: 1px solid var(--line); border-radius: 7px; padding: 10px; background: var(--ground) }
+.gemini-result h4 span { margin-left: 8px; color: var(--accent); font-weight: 550 }
+.gemini-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; width: 100% }
+.gemini-comparison dt { color: var(--muted); font-size: 11px }
+.gemini-comparison dd { margin: 0 }
+@media (max-width: 380px) {
+  .gemini-dialog { padding: 14px }
+}
 @media (min-width: 1450px) {
   .shell { grid-template-columns: 246px minmax(0, 1fr) }
   main { padding-inline: 34px }

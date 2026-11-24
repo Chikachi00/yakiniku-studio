@@ -1,0 +1,137 @@
+"""Translate a batch with Hy-MT on a private loopback llama.cpp server."""
+
+from contextlib import contextmanager
+from hashlib import file_digest
+import json
+import re
+import secrets
+import socket
+import subprocess
+from time import monotonic, sleep
+from urllib.error import URLError
+from urllib.request import ProxyHandler, Request, build_opener
+
+from glossary import matching_terms, normalized
+
+
+MODEL_FILE = "HY-MT1.5-1.8B-Q4_K_M.gguf"
+PROMPT_VERSION = 2
+JAPANESE_KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")
+HAN = re.compile(r"[\u3400-\u9fff]")
+
+
+def installed_paths(cache):
+    binary = "llama-server.exe" if hasattr(subprocess, "CREATE_NO_WINDOW") else "llama-server"
+    return cache / "local-translation" / "llama" / binary, cache / "models" / MODEL_FILE
+
+
+def model_identity(model):
+    try:
+        with model.open("rb") as file:
+            if file.read(4) != b"GGUF":
+                raise ValueError("本地翻译需要完整的 GGUF 模型。")
+            file.seek(0)
+            return file_digest(file, "sha256").hexdigest()
+    except FileNotFoundError as error:
+        raise ValueError(f"找不到本地翻译模型 {model.name}。") from error
+
+
+@contextmanager
+def server(executable, model, gpu_layers):
+    if not executable.is_file():
+        raise ValueError("找不到 llama-server。请先安装本地翻译运行程序。")
+    with socket.socket() as port_probe:
+        port_probe.bind(("127.0.0.1", 0))
+        port = port_probe.getsockname()[1]
+    key = secrets.token_urlsafe(24)
+    url = f"http://127.0.0.1:{port}"
+    client = build_opener(ProxyHandler({}))
+    command = [str(executable), "--model", str(model), "--host", "127.0.0.1", "--port", str(port),
+               "--api-key", key, "--offline", "--no-webui", "--ctx-size", "2048",
+               "--parallel", "1", "--gpu-layers", gpu_layers, "--threads", "6",
+               "--no-warmup", "--log-disable"]
+    # Never inherit the parent's stdin or log any prompts to a subprocess transcript.
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+        try:
+            deadline = monotonic() + 60
+            while monotonic() < deadline and process.poll() is None:
+                try:
+                    with client.open(url + "/health", timeout=1) as response:
+                        if json.load(response).get("status") == "ok":
+                            break
+                except (URLError, TimeoutError, ValueError):
+                    sleep(0.25)
+            else:
+                raise RuntimeError("本地翻译模型未能启动。请检查模型和 llama.cpp 版本，GPU 内存不足时可改用 CPU。")
+
+            def complete(text):
+                payload = dict(messages=[dict(role="user", content=text)], max_tokens=256,
+                               temperature=0.2, top_k=20, top_p=0.6, repeat_penalty=1.05,
+                               seed=42, stream=False)
+                request = Request(url + "/v1/chat/completions", data=json.dumps(payload).encode(),
+                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+                try:
+                    with client.open(request, timeout=45) as response:
+                        choice = json.load(response)["choices"][0]
+                        content = choice["message"]["content"]
+                        if not isinstance(content, str):
+                            return "", False
+                        return " ".join(content.split()), choice.get("finish_reason") == "length"
+                except (URLError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
+                    raise RuntimeError("本地翻译请求中断，已接受的批次可以继续。") from error
+            yield complete
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+def translate(complete, request, *, enforce_terms=False):
+    scope = sorted(request["context"] + request["cues"], key=lambda row: (row["start_ms"], row["end_ms"]))
+    positions = {row["id"]: index for index, row in enumerate(scope)}
+    result = []
+    for cue in request["cues"]:
+        index = positions[cue["id"]]
+        neighbors = scope[max(0, index - 1):index] + scope[index + 1:index + 2]
+        nearby = "\n".join(line["ja"] for line in neighbors) if len(cue["ja"]) > 8 else ""
+        terms = matching_terms(request["glossary"], [cue])
+        if enforce_terms and len(terms) == 1 and normalized(cue["ja"]).strip("。！？?!、，. ") == normalized(terms[0]["ja"]):
+            result.append(dict(id=cue["id"], zh=terms[0]["zh"], note=""))
+            continue
+        references = "\n".join(f"{term['ja']} 翻译成 {term['zh']}" for term in terms)
+        instruction = "将以下文本翻译为简体中文，只输出这条字幕的译文，不要翻译上文或额外解释："
+        prefix = "\n".join(filter(None, [f"供理解的邻近台词（无需翻译）：\n{nearby}" if nearby else "",
+                                          f"参考下面的翻译：\n{references}" if references else ""]))
+        prompt = "\n\n".join(filter(None, [prefix, instruction, cue["ja"]]))
+        zh, truncated = complete(prompt)
+        missing = sum(normalized(term["zh"]) not in normalized(zh) for term in terms)
+        if enforce_terms and missing:
+            retry, retry_truncated = complete(
+                f"参考下面的专名译法，译文应按原样写出这些简中词语。\n{references}\n\n{instruction}\n\n{cue['ja']}")
+            if retry and not retry_truncated and sum(normalized(term["zh"]) not in normalized(retry)
+                                                      for term in terms) < missing:
+                zh, truncated = retry, False
+        note = []
+        untranslated = (JAPANESE_KANA.search(zh) and normalized(zh) == normalized(cue["ja"])
+                        and not any(normalized(term["zh"]) in normalized(zh) for term in terms))
+        if not zh or untranslated or (truncated and not HAN.search(zh)):
+            zh = "〔译文待复核〕"
+            note.append("模型没有给出可用的简中译文。")
+        elif truncated:
+            note.append("译文可能被截断。")
+        if any(normalized(term["zh"]) not in normalized(zh) for term in terms):
+            note.append("译文与词表不一致。")
+        unchecked = zh
+        for term in terms:
+            unchecked = unchecked.replace(term["zh"], "")
+        if JAPANESE_KANA.search(unchecked):
+            note.append("译文含有需回听确认的日语词。")
+        if re.search(r"(.{2,16})\1{3,}", zh):
+            note.append("译文有异常重复。")
+        result.append(dict(id=cue["id"], zh=zh, note="".join(note)))
+    return dict(request_id=request["request_id"], cues=result)
