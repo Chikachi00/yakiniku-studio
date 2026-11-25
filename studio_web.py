@@ -1,6 +1,7 @@
 """Serve the local subtitle workbench. Run this on the loopback interface."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import hashlib
 from io import BytesIO
 import json
@@ -15,20 +16,31 @@ from types import SimpleNamespace
 from uuid import uuid4
 from zipfile import ZipFile
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.concurrency import run_in_threadpool
 
+import audio_media
 import caption_layout
+import dialogue_review
 import local_translation
 import manual_review
+import semantic_review
+import share_video
 import subtitle_repair
 import subtitles
 from cue_split import MIN_PART_MS, apply_split, split_hints
-from glossary import parse_glossary, read_glossary
+from glossary import cue_term_hints, glossary_tsv, merge_terms, parse_glossary, read_glossary, series_terms
 from web_jobs import JobStore, has_draft, media_snapshot, public_job
+
+
+class EpisodeSelection(BaseModel):
+    series_id: str = Field(min_length=1, max_length=32)
+    number: int = Field(ge=0, le=9999, strict=True)
+    title: str = Field(default="", max_length=120)
 
 
 class NewProject(BaseModel):
@@ -37,6 +49,7 @@ class NewProject(BaseModel):
     duration: float = Field(ge=10, le=1800, allow_inf_nan=False)
     neon: bool = False
     local_translation: bool = False
+    radio_episode: EpisodeSelection | None = None
 
 
 class Edit(BaseModel):
@@ -45,11 +58,35 @@ class Edit(BaseModel):
     zh: str = Field(max_length=4000)
     note: str = Field(max_length=4000)
     resolved: bool = False
+    speaker: str | None = Field(default=None, max_length=60)
 
 
 class Edits(BaseModel):
     revision: str
     cues: list[Edit] = Field(max_length=20000)
+
+
+class RadioEpisode(BaseModel):
+    series_id: str | None = Field(default=None, max_length=32)
+    series_title: str = Field(min_length=1, max_length=80)
+    number: int = Field(ge=0, le=9999, strict=True)
+    title: str = Field(default="", max_length=120)
+
+
+class RadioEpisodeChange(BaseModel):
+    revision: str
+    episode: RadioEpisode | None
+
+
+class GlossaryEntry(BaseModel):
+    ja: str = Field(min_length=1, max_length=120)
+    zh: str = Field(min_length=1, max_length=120)
+    aliases: list[str] = Field(default_factory=list, max_length=12)
+
+
+class GlossaryChange(BaseModel):
+    revision: str
+    terms: list[GlossaryEntry] = Field(max_length=80)
 
 
 class Candidate(BaseModel):
@@ -85,18 +122,21 @@ class ReviewImport(ReviewTarget):
     apply: bool = False
 
 
-MEDIA_TYPES = {".mp4", ".webm", ".m4v", ".mp3", ".wav"}
+LEGACY_AUDIO_TYPES = {".mp3", ".wav"}
+MEDIA_TYPES = {".mp4", ".webm", ".m4v"} | LEGACY_AUDIO_TYPES
 EXPORTS = {"ja.srt", "zh-Hans.srt", "ja-zh.srt", "ja-zh.ass"}
 
 
-def media_id(path):
-    return hashlib.sha256(path.name.encode()).hexdigest()[:16]
+def media_id(path, *, audio=False):
+    name = f"audio/{path.name}" if audio else path.name
+    return hashlib.sha256(name.encode()).hexdigest()[:16]
 
 
 def create_app(root, output=None):
     root = root.resolve()
     output = (output or root / "data/output/subtitles").resolve()
     media_dir = root / "data/input/videos"
+    audio_dir = root / "data/input/audio"
     cache = root / "data/cache"
     runtime_path = cache / "runtime.json"
     runtime = subtitles.read(runtime_path) if runtime_path.is_file() else {}
@@ -109,13 +149,47 @@ def create_app(root, output=None):
     store = JobStore(output)
     jobs = store.jobs
     pool = ThreadPoolExecutor(max_workers=1)
+    dialogue_running = set()
+    share_pool = ThreadPoolExecutor(max_workers=1)
+    share_running = set()
     lock = RLock()
+    preview_lock = RLock()
+    radio_file = output / ".radio-series.json"
     app = FastAPI(title="烤肉工坊")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
-    def media_files():
-        return {media_id(f): f for f in sorted(media_dir.glob("*"))
-                if f.is_file() and f.suffix.lower() in MEDIA_TYPES}
+    @lru_cache(maxsize=1024)
+    def probe_audio(file, size, modified, changed):
+        return audio_media.can_decode(ffmpeg, file)
+
+    @lru_cache(maxsize=64)
+    def waveform(file, size, modified, changed, track, start, duration):
+        return audio_media.waveform_peaks(ffmpeg, file, track, start, duration)
+
+    def media_files(unreadable=None):
+        files = {media_id(f): f for f in sorted(media_dir.glob("*"))
+                 if f.is_file() and f.suffix.lower() in MEDIA_TYPES}
+        for file in sorted(audio_dir.iterdir()) if audio_dir.is_dir() else ():
+            if file.name.startswith(".") or file.name.lower().endswith(".glossary.tsv") or not file.is_file():
+                continue
+            try:
+                stat = file.stat()
+            except FileNotFoundError:
+                continue
+            if probe_audio(file, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns):
+                files[media_id(file, audio=True)] = file
+            elif unreadable is not None:
+                unreadable.append(file.name)
+        return files
+
+    def is_audio(file):
+        return file.parent == audio_dir or file.suffix.lower() in LEGACY_AUDIO_TYPES
+
+    def source_media_id(source, files):
+        key = source.get("media_id")
+        if key:
+            return key if key in files else None
+        return next((media for media, file in files.items() if file.name == source["media"]), None)
 
     def project_paths():
         with lock:
@@ -161,11 +235,49 @@ def create_app(root, output=None):
         suggestion = subtitles.neon_suggestion(review.get("suggestion"))
         return suggestion if suggestion != {"ja": row["ja"], "zh": row["zh"]} else None
 
-    def summary(path):
+    def summary(path, files=None):
         source = subtitles.read(path / "source.ja.json")
-        media = next((key for key, f in media_files().items() if f.name == source["media"]), None)
-        return dict(id=path.name, media=media, name=source["media"], start=source["start_ms"],
+        files = media_files() if files is None else files
+        media = source_media_id(source, files)
+        audio_only = is_audio(files[media]) if media is not None else (
+            bool(source.get("media_id")) or Path(source["media"]).suffix.lower() in LEGACY_AUDIO_TYPES
+        )
+        return dict(id=path.name, media=media, name=source["media"],
+                    audio_only=audio_only, audio_track=source.get("audio_track", 0), start=source["start_ms"],
                     end=source["start_ms"] + source["duration_ms"], model=source["model"])
+
+    def radio_catalog():
+        return subtitles.read(radio_file) if radio_file.is_file() else {"series": {}, "episodes": {}}
+
+    def public_catalog(catalog):
+        return dict(**catalog, revision=subtitles.fingerprint(catalog))
+
+    def glossary_path(series_id):
+        if not re.fullmatch(r"[0-9a-f]{32}", series_id):
+            raise HTTPException(404, "找不到该系列。")
+        return output / ".series-glossaries" / f"{series_id}.tsv"
+
+    def read_series_terms(series_id):
+        file = glossary_path(series_id)
+        return parse_glossary(read_glossary(file)) if file.is_file() else []
+
+    def effective_terms(file, series_id=None):
+        local = file.with_suffix(".glossary.tsv") if file is not None else None
+        terms = parse_glossary(read_glossary(local)) if local is not None and local.is_file() else []
+        return merge_terms(terms, read_series_terms(series_id)) if series_id else terms
+
+    def term_hints(path, merged, info=None):
+        episode = radio_catalog()["episodes"].get(path.name)
+        if not episode:
+            return {}
+        files = media_files()
+        media = (info or summary(path, files))["media"]
+        try:
+            terms = effective_terms(files.get(media), episode["series_id"])
+        except (OSError, ValueError):
+            # Optional hints must not block opening or saving the subtitle project.
+            return {}
+        return cue_term_hints(merged, terms)
 
     def review_candidates(path, merged):
         report = path / "gap-review/candidates.json"
@@ -183,28 +295,364 @@ def create_app(root, output=None):
                                kind=candidate.get("kind", "gap"), cue_id=parent["id"] if parent else None))
         return result
 
+    def dialogue_scan(path):
+        state = path / "dialogue-review/status.json"
+        if not state.is_file():
+            return {"state": "idle"}
+        result = subtitles.read(state)
+        if result["state"] == "running" and path.name not in dialogue_running:
+            return {"state": "error", "error": "分析已中断，可以重试。"}
+        return result
+
+    def dialogue_findings(path, merged):
+        evidence = path / "dialogue-review/evidence.json"
+        legacy = path / "independent-asr.json"
+        sources = []
+        if legacy.is_file():
+            sources.append({"segments": [dict(ja=row["ja"], start_ms=round(row["start"] * 1000),
+                                              end_ms=round(row["end"] * 1000)) for row in subtitles.read(legacy)]})
+        if evidence.is_file():
+            sources.append(subtitles.read(evidence))
+        if not sources:
+            return []
+        by_kind = {}
+        for data in sources:
+            for hit in dialogue_review.hits(merged, data):
+                by_kind.setdefault((hit["kind"], hit["cue_id"]), hit)
+        hits = list(by_kind.values())
+        for overlap in sources[-1].get("overlaps", []):
+            first, last = overlap["start_ms"], overlap["end_ms"]
+            match = max(merged, key=lambda cue: min(last, cue["end_ms"]) - max(first, cue["start_ms"]), default=None)
+            if match is not None and first < match["end_ms"] and match["start_ms"] < last:
+                hits.append(dict(id=f"dialogue-overlap-{first}-{last}", start=first, end=last, ja="",
+                                 kind="overlap", cue_id=match["id"]))
+        return sorted(hits, key=lambda hit: hit["start"])
+
+    def run_dialogue(path, file, source, snapshot, model):
+        directory = path / "dialogue-review"
+        result = {"state": "done"}
+        try:
+            with TemporaryDirectory(dir=directory) as temp:
+                draft = Path(temp) / "evidence.json"
+                args = [python, "-X", "utf8", str(Path(__file__).with_name("dialogue_review.py")), str(file),
+                        "--track", str(source.get("audio_track", 0)), "--start", str(source["start_ms"]),
+                        "--duration", str(source["duration_ms"]), "--ffmpeg", ffmpeg, "--model", str(model),
+                        "--out", str(draft)]
+                overlap = cache / "models/pyannote-segmentation-3.0/model.int8.onnx"
+                if overlap.is_file():
+                    args.extend(("--overlap", str(overlap)))
+                env = os.environ.copy()
+                env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(cache / "asr-libs"), env.get("PYTHONPATH")]))
+                env["HF_HUB_OFFLINE"] = "1"
+                if cuda_recheck:
+                    gpu_env = dict(env, PATH=str(cache / "cuda-runtime") + os.pathsep + env.get("PATH", ""))
+                    run = subprocess.run([*args, "--device", "cuda"], env=gpu_env, capture_output=True, timeout=1200)
+                if not cuda_recheck or run.returncode:
+                    subprocess.run([*args, "--device", "cpu"], env=env, capture_output=True, check=True, timeout=1200)
+                if media_snapshot(file) != snapshot:
+                    raise ValueError("分析期间音频源文件已修改，请重新分析。")
+                with lock:
+                    draft.replace(directory / "evidence.json")
+        except ValueError as error:
+            result = {"state": "error", "error": str(error)}
+        except (OSError, subprocess.SubprocessError):
+            result = {"state": "error", "error": "对白分析失败，请检查本地模型和音频后重试。"}
+        finally:
+            with lock:
+                try:
+                    subtitles.save(directory / "status.json", result)
+                finally:
+                    dialogue_running.discard(path.name)
+
+    @app.post("/api/projects/{project}/dialogue-review", status_code=202)
+    def start_dialogue(project: str):
+        with lock:
+            path = get_project(project)
+            files = media_files()
+            info = summary(path, files)
+            file = files.get(info["media"])
+            if file is None or not info["audio_only"]:
+                raise HTTPException(422, "请选择可播放的音频工程。")
+            if dialogue_running or any(job["state"] == "running" for job in jobs.values()):
+                raise HTTPException(409, "已有转写或对白分析任务在运行。")
+            source = subtitles.read(path / "source.ja.json")
+            if not 0 < source["duration_ms"] <= 1_800_000:
+                raise HTTPException(422, "请选择最长 30 分钟的音频工程。")
+            if "media_size" in source and file.stat().st_size != source["media_size"]:
+                raise HTTPException(409, "音频文件已变动，请恢复原文件后重试。")
+            model = cache / "models/kotoba-whisper-v2.0-faster"
+            if not model.is_dir():
+                raise HTTPException(422, "未安装本地 Kotoba 复识模型。")
+            status = {"state": "running"}
+            subtitles.save(path / "dialogue-review/status.json", status)
+            dialogue_running.add(project)
+            pool.submit(run_dialogue, path, file, source, media_snapshot(file), model)
+            return status
+
+    @app.get("/api/projects/{project}/dialogue-review")
+    def get_dialogue(project: str):
+        with lock:
+            path = get_project(project)
+            merged = subtitles.merged_cues(*load_editing(path), require_chinese=False)
+            return {"scan": dialogue_scan(path), "findings": dialogue_findings(path, merged)}
+
     @app.get("/api/library")
     def library():
+        unreadable = []
+        files = media_files(unreadable)
         with lock:
-            projects = [summary(path) for path in project_paths().values()]
+            projects = [summary(path, files) for path in project_paths().values()]
             unfinished = [public_job(job) for job in store.recoverable()]
+            radio = public_catalog(radio_catalog())
         projects.sort(key=lambda row: (row["id"] != "aqours-year2-02m00s-v2", row["id"]))
-        return dict(projects=projects, jobs=unfinished,
+        return dict(projects=projects, jobs=unfinished, radio=radio,
                     local_translation=llama_server.is_file() and translation_model.is_file(),
-                    videos=[dict(id=key, name=f.name) for key, f in media_files().items()])
+                    videos=[dict(id=key, name=f.name, audio_only=is_audio(f)) for key, f in files.items()],
+                    unreadable_audio=unreadable)
+
+    @app.put("/api/projects/{project}/radio-episode")
+    def save_radio_episode(project: str, body: RadioEpisodeChange):
+        with lock:
+            if not summary(get_project(project))["audio_only"]:
+                raise HTTPException(422, "请选择音频工程来设置广播剧分集。")
+            catalog = radio_catalog()
+            if subtitles.fingerprint(catalog) != body.revision:
+                raise HTTPException(409, "系列已更新。请核对最新的系列名称和集数后重新保存。")
+            episode = body.episode
+            series = catalog["series"]
+            if episode is None:
+                catalog["episodes"].pop(project, None)
+            else:
+                title = " ".join(episode.series_title.split())
+                if not title:
+                    raise HTTPException(422, "请输入系列名称。")
+                series_id = episode.series_id
+                if series_id is not None and series_id not in series:
+                    raise HTTPException(422, "找不到所选系列，请重新选择。")
+                if any(key != series_id and name.casefold() == title.casefold() for key, name in series.items()):
+                    raise HTTPException(422, "已存在同名系列，请选择已有系列。")
+                series_id = series_id or uuid4().hex
+                series[series_id] = title
+                catalog["episodes"][project] = dict(series_id=series_id, number=episode.number,
+                                                     title=" ".join(episode.title.split()))
+            subtitles.save(radio_file, catalog)
+            return public_catalog(catalog)
+
+    @app.get("/api/radio-series/{series_id}/glossary")
+    def get_series_glossary(series_id: str):
+        with lock:
+            series = radio_catalog()["series"]
+            if series_id not in series:
+                raise HTTPException(404, "找不到该系列。")
+            terms = read_series_terms(series_id)
+            return {"terms": terms, "revision": subtitles.fingerprint(terms)}
+
+    @app.put("/api/radio-series/{series_id}/glossary")
+    def update_series_glossary(series_id: str, body: GlossaryChange):
+        with lock:
+            previous = get_series_glossary(series_id)
+            if body.revision != previous["revision"]:
+                raise HTTPException(409, "系列词表已更新，请重新加载后再编辑。")
+            try:
+                terms = series_terms([entry.model_dump() for entry in body.terms])
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            subtitles.write(glossary_path(series_id), glossary_tsv(terms))
+            return {"terms": terms, "revision": subtitles.fingerprint(terms)}
+
+    @app.get("/api/projects/{project}/term-hints")
+    def get_term_hints(project: str):
+        with lock:
+            path = get_project(project)
+            merged = subtitles.merged_cues(*load_editing(path), require_chinese=False)
+            return term_hints(path, merged)
+
+    def share_context(project):
+        path = get_project(project)
+        files = media_files()
+        info = summary(path, files)
+        if not info["audio_only"]:
+            raise HTTPException(422, "请选择音频工程来制作分享视频。")
+        return path, path / "share-video", subtitles.read(path / "source.ja.json"), files.get(info["media"])
+
+    def share_job(directory):
+        latest = directory / "latest.json"
+        if not latest.is_file():
+            return None
+        job = subtitles.read(latest)
+        if job["state"] == "running" and job["id"] not in share_running:
+            return dict(job, state="error", error="导出已中断，可以重新导出。")
+        return job
+
+    def share_title(project, source):
+        catalog = radio_catalog()
+        episode = catalog["episodes"].get(project)
+        if episode:
+            return episode["title"] or Path(source["media"]).stem, (
+                f"{catalog['series'][episode['series_id']]} · 第 {episode['number']} 集"
+            )
+        return Path(source["media"]).stem, ""
+
+    def share_options(settings, source, directory):
+        try:
+            share_video.check_settings(settings, source, directory)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+
+    def share_peaks(file, source, settings):
+        stat = file.stat()
+        return waveform(file, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, source.get("audio_track", 0),
+                        settings.start_ms, settings.end_ms - settings.start_ms)
+
+    @app.get("/api/projects/{project}/share-video")
+    def get_share(project: str):
+        with lock:
+            _, directory, source, _ = share_context(project)
+            file = directory / "settings.json"
+            start = source["start_ms"]
+            settings = subtitles.read(file) if file.is_file() else dict(
+                start_ms=start, end_ms=start + min(source["duration_ms"], 60_000),
+                title=share_title(project, source)[0][:100], cover=None, captions="bilingual", speakers=True,
+            )
+            return {"settings": settings, "job": share_job(directory)}
+
+    @app.put("/api/projects/{project}/share-video")
+    def save_share(project: str, settings: share_video.Settings):
+        with lock:
+            _, directory, source, _ = share_context(project)
+            share_options(settings, source, directory)
+            subtitles.save(directory / "settings.json", settings.model_dump())
+        return settings
+
+    @app.post("/api/projects/{project}/share-video/cover", status_code=201)
+    async def upload_share_cover(project: str, request: Request):
+        _, directory, _, _ = await run_in_threadpool(share_context, project)
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > share_video.MAX_COVER_BYTES:
+                raise HTTPException(413, "封面文件最多 12 MB。")
+            content.extend(chunk)
+        try:
+            key = await run_in_threadpool(share_video.save_cover, directory / "covers", bytes(content))
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        return {"cover": key}
+
+    @app.post("/api/projects/{project}/share-video/preview")
+    def share_preview(project: str, body: share_video.Preview):
+        with lock:
+            path, directory, source, file = share_context(project)
+            settings = body.settings
+            share_options(settings, source, directory)
+            if file is None:
+                raise HTTPException(404, "找不到工程使用的音频。")
+            rows = subtitles.merged_cues(*load_editing(path), require_chinese=False)
+            title, series = share_title(project, source)
+        try:
+            peaks = share_peaks(file, source, settings)
+            base = share_video.base_image(settings, directory, title, series, peaks)
+            at = min(max(body.at_ms - settings.start_ms, 0), settings.end_ms - settings.start_ms - 1)
+            text = next((item["text"] for item in share_video.caption_rows(rows, settings)
+                         if item["start_ms"] <= at < item["end_ms"]), "")
+            return Response(share_video.jpeg(share_video.frame(base, text)), media_type="image/jpeg",
+                            headers={"Cache-Control": "no-store"})
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        except (OSError, subprocess.SubprocessError) as error:
+            raise HTTPException(422, "无法读取选段音频来生成预览。") from error
+
+    def encode_share(directory, job, file, source, snapshot, settings, rows, title, series):
+        result = job
+        try:
+            if media_snapshot(file) != snapshot:
+                raise ValueError("音频源文件已修改，请重新选择素材。")
+            peaks = share_peaks(file, source, settings)
+            base = share_video.base_image(settings, directory, title, series, peaks)
+            captions = share_video.caption_rows(rows, settings)
+            destination = directory / "renders" / job["id"]
+            with TemporaryDirectory(prefix="render-", dir=directory) as temp:
+                video = share_video.render(ffmpeg, file, source.get("audio_track", 0), settings, captions, base, Path(temp))
+                if media_snapshot(file) != snapshot:
+                    raise ValueError("音频源文件在导出期间已修改，请重新导出。")
+                ready = Path(temp) / "result"
+                ready.mkdir()
+                video.replace(ready / "video.mp4")
+                if captions:
+                    subtitles.write(ready / "captions.srt", subtitles.srt(captions, lambda row: row["text"]))
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                ready.rename(destination)
+            result = dict(job, state="done", has_captions=bool(captions))
+        except ValueError as error:
+            result = dict(job, state="error", error=str(error))
+        except (OSError, subprocess.SubprocessError):
+            result = dict(job, state="error", error="视频编码失败。请检查本地素材及 FFmpeg 的 H.264 编码支持。")
+        finally:
+            with lock:
+                try:
+                    subtitles.save(directory / "latest.json", result)
+                finally:
+                    share_running.discard(job["id"])
+
+    @app.post("/api/projects/{project}/share-video/render", status_code=202)
+    def start_share(project: str, settings: share_video.Settings):
+        with lock:
+            path, directory, source, file = share_context(project)
+            share_options(settings, source, directory)
+            if file is None:
+                raise HTTPException(404, "找不到工程使用的音频。")
+            if share_running:
+                raise HTTPException(409, "已有视频正在导出，请稍后重试。")
+            rows = subtitles.merged_cues(*load_editing(path), require_chinese=False)
+            title, series = share_title(project, source)
+            snapshot = media_snapshot(file)
+            job = dict(id=uuid4().hex[:12], state="running", has_captions=False)
+            subtitles.save(directory / "settings.json", settings.model_dump())
+            subtitles.save(directory / "latest.json", job)
+            share_running.add(job["id"])
+            share_pool.submit(encode_share, directory, job, file, source, snapshot, settings, rows, title, series)
+            return job
+
+    @app.get("/api/projects/{project}/share-video/status")
+    def share_status(project: str):
+        with lock:
+            return share_job(get_project(project) / "share-video")
+
+    @app.get("/api/projects/{project}/share-video/results/{key}/{name}")
+    def share_result(project: str, key: str, name: str, download: bool = False):
+        if not re.fullmatch(r"[0-9a-f]{12}", key) or name not in {"video.mp4", "captions.srt"}:
+            raise HTTPException(404)
+        directory = get_project(project) / "share-video"
+        result = directory / "renders" / key / name
+        if not result.is_file():
+            raise HTTPException(404, "找不到导出文件。")
+        return FileResponse(result, media_type="video/mp4" if name.endswith(".mp4") else "text/plain",
+                            filename=name if download else None)
 
     @app.get("/api/media/{key}")
-    def media(key: str):
+    def media(key: str, track: int = Query(default=0, ge=0)):
         file = media_files().get(key)
         if file is None:
             raise HTTPException(404, "未找到原片。")
+        if file.parent == audio_dir or (track and is_audio(file)):
+            try:
+                stat = file.stat()
+                version = f"{key}-{stat.st_size}-{stat.st_mtime_ns}-{stat.st_ctime_ns}"
+                if track:
+                    version += f"-track{track}"
+                preview = cache / "audio-previews" / f"{version}.m4a"
+                with preview_lock:
+                    audio_media.prepare_preview(ffmpeg, file, preview, track=track)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise HTTPException(422, "无法生成音频预览，请检查音频文件和 FFmpeg。") from error
+            return FileResponse(preview, media_type="audio/mp4")
         return FileResponse(file)
 
     @app.get("/api/poster/{project}")
     def poster(project: str):
-        info = summary(get_project(project))
-        file = media_files().get(info["media"])
-        if file is None or file.suffix.lower() in {".mp3", ".wav"}:
+        files = media_files()
+        info = summary(get_project(project), files)
+        file = files.get(info["media"])
+        if file is None or info["audio_only"]:
             raise HTTPException(404)
         try:
             shot = subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-threads", "2",
@@ -214,6 +662,21 @@ def create_app(root, output=None):
         except (OSError, subprocess.SubprocessError) as error:
             raise HTTPException(422, "无法读取预览画面。") from error
         return Response(shot.stdout, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.get("/api/projects/{project}/waveform")
+    def project_waveform(project: str):
+        source = subtitles.read(get_project(project) / "source.ja.json")
+        files = media_files()
+        file = files.get(source_media_id(source, files))
+        if file is None or not is_audio(file):
+            raise HTTPException(404, "找不到工程的音频素材。")
+        try:
+            stat = file.stat()
+            peaks = waveform(file, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
+                             source.get("audio_track", 0), source["start_ms"], source["duration_ms"])
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise HTTPException(422, "无法读取音频波形。") from error
+        return {"peaks": peaks}
 
     @app.get("/api/projects/{project}")
     def details(project: str):
@@ -229,14 +692,18 @@ def create_app(root, output=None):
             note_by_id = {item["id"]: item.get("note", "") for item in edits["cues"] + edits.get("insertions", [])}
             resolved = set(edits.get("web_resolved", []))
             style_file = path / "caption-layout.json"
-            return dict(**summary(path), revision=subtitles.fingerprint(edits),
+            info = summary(path)
+            return dict(**info, revision=subtitles.fingerprint(edits),
                         caption_layout=subtitles.read(style_file) if style_file.is_file() else None, cues=[
                 dict(id=row["id"], start=row["start_ms"], end=row["end_ms"],
-                     ja=row["ja"], zh=row["zh"], note=note_by_id[row["id"]],
+                     ja=row["ja"], zh=row["zh"], note=note_by_id[row["id"]], speaker=row.get("speaker", ""),
                      flag=flags.get(row["id"], ""), resolved=row["id"] in resolved,
                      suggestion=correction_for(row, reviews.get(row["id"])))
                 for row in merged
-            ], candidates=review_candidates(path, merged))
+            ], candidates=review_candidates(path, merged),
+                dialogue=dialogue_findings(path, merged) if info["audio_only"] else [],
+                dialogue_scan=dialogue_scan(path) if info["audio_only"] else {"state": "idle"},
+                term_hints=term_hints(path, merged, info), semantic=semantic_review.findings(merged))
 
     @app.put("/api/projects/{project}/caption-layout")
     def save_caption_layout(project: str, body: dict):
@@ -269,14 +736,21 @@ def create_app(root, output=None):
                 row["ja_edit" if "ja_edit" in row else "ja"] = " ".join(change.ja.splitlines()).strip()
                 row["zh"] = " ".join(change.zh.splitlines()).strip()
                 row["note"] = change.note.strip()
+                if change.speaker is not None:
+                    speaker = " ".join(change.speaker.split())
+                    if speaker:
+                        row["speaker"] = speaker
+                    else:
+                        row.pop("speaker", None)
                 if change.resolved:
                     resolved.add(change.id)
                 else:
                     resolved.discard(change.id)
             edits["web_resolved"] = sorted(resolved)
-            subtitles.merged_cues(rows, edits, require_chinese=False)
+            merged = subtitles.merged_cues(rows, edits, require_chinese=False)
             save_editing(path, edits)
-            return {"revision": subtitles.fingerprint(edits)}
+            return {"revision": subtitles.fingerprint(edits), "dialogue": dialogue_findings(path, merged),
+                    "term_hints": term_hints(path, merged), "semantic": semantic_review.findings(merged)}
 
     @app.get("/api/projects/{project}/split-hints/{cue_id}")
     def hints(project: str, cue_id: str):
@@ -388,9 +862,12 @@ def create_app(root, output=None):
     def gemini_packet(project: str, body: ReviewPacket):
         with lock:
             _, source, _, _, scene, _ = review_context(project, body)
-            media = next((path for path in media_files().values() if path.name == source["media"]), None)
+            files = media_files()
+            media = files.get(source_media_id(source, files))
             if media is None or ("media_size" in source and media.stat().st_size != source["media_size"]):
                 raise HTTPException(409, "请在本地媒体库放回这份工程所用的原片。")
+            if body.frame and is_audio(media):
+                raise HTTPException(422, "这个工程使用音轨，校对包可以附带音频。")
         start = scene["clip_start_ms"] / 1000
         duration = (scene["clip_end_ms"] - scene["clip_start_ms"]) / 1000
         payload = BytesIO()
@@ -548,7 +1025,8 @@ def create_app(root, output=None):
             recheck_args.extend(["--overlap-model", str(overlap_model)])
         steps = [
             ("正在转写日语", ["transcribe", str(file), "--start", str(body.start), "--duration", str(body.duration),
-                             "--model", local_model("faster-whisper-small", "small")]),
+                             *(["--media-id", body.media] if file.parent == audio_dir else []),
+                             "--model", local_model("faster-whisper-small", "small"), *glossary_args]),
             ("正在用 GPU 复识漏句" if cuda_recheck else "正在复识漏句", recheck_args),
         ]
         if body.neon:
@@ -605,6 +1083,13 @@ def create_app(root, output=None):
                     if args[0] == "neon-export":
                         merge_retried_translation(folder)
                 with lock:
+                    if args[0] == "transcribe" and body.radio_episode:
+                        catalog = radio_catalog()
+                        if job["project"] not in catalog["episodes"]:
+                            episode = body.radio_episode.model_dump()
+                            episode["title"] = " ".join(episode["title"].split())
+                            catalog["episodes"][job["project"]] = episode
+                            subtitles.save(radio_file, catalog)
                     job = store.save(job, completed=index + 1, available=True)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             with lock:
@@ -627,21 +1112,22 @@ def create_app(root, output=None):
         if body.local_translation and not (llama_server.is_file() and translation_model.is_file()):
             raise HTTPException(422, "本地翻译模型或运行程序尚未安装。")
         with lock:
-            if any(job["state"] == "running" for job in jobs.values()):
-                raise HTTPException(409, "已有一个视频正在处理。")
+            if dialogue_running or any(job["state"] == "running" for job in jobs.values()):
+                raise HTTPException(409, "已有一个素材正在处理。")
+            episode = body.radio_episode
+            if episode and (not is_audio(file) or episode.series_id not in radio_catalog()["series"]):
+                raise HTTPException(422, "请选择可用于这个音频工程的系列。")
             key = uuid4().hex[:12]
             job = dict(id=key, project=f"web-{key}", media_name=file.name, request=body.model_dump(),
                        input=media_snapshot(file), state="running", label="正在准备音轨", error="",
                        step=0, completed=0, total=4 if body.neon or body.local_translation else 2, available=False,
                        local_repair=body.local_translation)
-            glossary_path = file.with_suffix(".glossary.tsv")
-            if glossary_path.is_file():
-                try:
-                    glossary = read_glossary(glossary_path)
-                    if parse_glossary(glossary):
-                        job["glossary"] = glossary
-                except (OSError, ValueError) as error:
-                    raise HTTPException(422, f"无法读取同名词表。{error}") from error
+            try:
+                glossary = glossary_tsv(effective_terms(file, episode.series_id if episode else None))
+                if glossary:
+                    job["glossary"] = glossary
+            except (OSError, ValueError) as error:
+                raise HTTPException(422, f"无法使用词表。{error}") from error
             store.save(job)
             pool.submit(run_pipeline, key, file)
             return public_job(job)
@@ -652,8 +1138,9 @@ def create_app(root, output=None):
             job = jobs.get(key)
             if job is None:
                 raise HTTPException(404, "未找到处理任务。")
-            if job["state"] not in {"interrupted", "error"} or any(j["state"] == "running" for j in jobs.values()):
-                raise HTTPException(409, "当前无法继续该任务，可能已有视频正在处理。")
+            if (job["state"] not in {"interrupted", "error"} or dialogue_running
+                    or any(j["state"] == "running" for j in jobs.values())):
+                raise HTTPException(409, "当前无法继续该任务，可能已有素材正在处理。")
             file = media_files().get(job["request"]["media"])
             if file is None:
                 raise HTTPException(404, "请把原片放回本地媒体库。")

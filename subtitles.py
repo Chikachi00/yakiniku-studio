@@ -141,6 +141,8 @@ def transcribe(a):
     source = dict(schema=1, media=a.video.name, media_size=a.video.stat().st_size,
                   audio_track=a.track, start_ms=offset, duration_ms=round(info.duration*1000),
                   model=Path(a.model).name, language="ja", prompt=prompt, cues=rows)
+    if getattr(a, "media_id", None):
+        source["media_id"] = a.media_id
     save(a.out / "source.ja.json", source)
     write(a.out / "source.ja.srt", srt(rows, lambda r: r["ja"]))
     save(a.out / "translation.json", dict(source_hash=fingerprint(source), cues=[
@@ -195,9 +197,11 @@ def translate(a):
 def merged_cues(rows, edits, *, require_chinese=True):
     merged = []
     for r, edit in zip(rows, edits["cues"]):
-        merged.append(dict(r, ja=edit["ja_edit"].strip() or r["ja"], zh=edit["zh"].strip(),
-                           start_ms=edit.get("start_ms", r["start_ms"]),
-                           end_ms=edit.get("end_ms", r["end_ms"])))
+        cue = dict(r, ja=edit["ja_edit"].strip() or r["ja"], zh=edit["zh"].strip(),
+                   start_ms=edit.get("start_ms", r["start_ms"]), end_ms=edit.get("end_ms", r["end_ms"]))
+        if edit.get("speaker"):
+            cue["speaker"] = edit["speaker"]
+        merged.append(cue)
     merged.extend(edits.get("insertions", []))
     merged.sort(key=lambda r: r["start_ms"])
     validate(merged)
@@ -619,6 +623,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     st = sub.add_parser("transcribe")
     st.add_argument("video", type=Path)
+    st.add_argument("--media-id", help=argparse.SUPPRESS)
     st.add_argument("--model", default="small")
     st.add_argument("--ffmpeg", default=os.environ.get("FFMPEG", "ffmpeg"))
     st.add_argument("--track", type=int, default=0)

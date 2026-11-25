@@ -34,18 +34,81 @@ def read_glossary(path):
     return content.decode("utf-8-sig")
 
 
+def glossary_tsv(terms):
+    rows = []
+    for term in terms:
+        ja, zh, aliases = term["ja"].strip(), term["zh"].strip(), [alias.strip() for alias in term["aliases"]]
+        if not ja or not zh:
+            raise ValueError("请填写日文术语和简中译名。")
+        if any(any(ord(char) < 32 or char in "\u2028\u2029" for char in value) for value in (ja, zh, *aliases)):
+            raise ValueError("词条不能包含换行或制表符。")
+        if any("|" in alias for alias in aliases):
+            raise ValueError("每个别名必须单独填写。")
+        rows.append(f"{ja}\t{zh}" + ("\t" + "|".join(aliases) if aliases else ""))
+    content = "\n".join(rows)
+    if len(content.encode()) > 24_000:
+        raise ValueError("词表不能超过 24 KB。")
+    parse_glossary(content)
+    return content
+
+
+def merge_terms(local, series):
+    """Prefer per-media terminology and preserve compatible series aliases."""
+    terms = {normalized(term["ja"]): dict(term, aliases=list(term["aliases"])) for term in local}
+    used = {form: normalized(name) for form, name in reversed(term_forms(local))}
+    for term in series:
+        key = normalized(term["ja"])
+        names = spelling_forms(term["ja"])
+        if key not in terms and any(used.get(form, key) != key for form in names):
+            continue
+        current = terms.setdefault(key, dict(term, aliases=[]))
+        for form in names:
+            used.setdefault(form, key)
+        for alias in term["aliases"]:
+            forms = spelling_forms(alias)
+            if len(current["aliases"]) < 12 and not any(form in used for form in forms):
+                current["aliases"].append(alias)
+                for form in forms:
+                    used[form] = key
+    if len(terms) > 80:
+        raise ValueError("合并后的词表最多支持 80 个术语。")
+    return list(terms.values())
+
+
+def series_terms(entries):
+    terms = parse_glossary(glossary_tsv(entries))
+    owners = {}
+    for form, name in term_forms(terms):
+        if owners.setdefault(form, name) != name:
+            raise ValueError(f"「{form}」同时指向多个术语，请核对日文或别名。")
+    return terms
+
+
+def cue_term_hints(rows, terms):
+    hints = {}
+    for cue in rows:
+        matched = matching_terms(terms, [cue])
+        if matched:
+            corrected, changes = local_correction(cue["ja"], matched)
+            hints[cue["id"]] = dict(source=cue["ja"], suggested=corrected if changes else "",
+                                    terms=[{"ja": term["ja"], "zh": term["zh"]} for term in matched])
+    return hints
+
+
 def normalized(text):
     return unicodedata.normalize("NFKC", text).casefold()
+
+
+def spelling_forms(text):
+    form = normalized(text)
+    return (form, form[1:]) if form.startswith("#") and len(form) > 1 else (form,)
 
 
 def term_forms(terms):
     forms = []
     for term in terms:
         for text in (term["ja"], *term["aliases"]):
-            form = normalized(text)
-            forms.append((form, term["ja"]))
-            if form.startswith("#") and len(form) > 1:
-                forms.append((form[1:], term["ja"]))
+            forms.extend((form, term["ja"]) for form in spelling_forms(text))
     return sorted(forms, key=lambda item: -len(item[0]))
 
 

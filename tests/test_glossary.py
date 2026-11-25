@@ -1,6 +1,6 @@
 import unittest
 
-from glossary import local_correction, matching_terms, parse_glossary, recognition_prompt
+from glossary import cue_term_hints, glossary_tsv, local_correction, matching_terms, merge_terms, parse_glossary, recognition_prompt, series_terms
 from subtitles import review_row
 
 
@@ -43,3 +43,26 @@ class GlossaryTests(unittest.TestCase):
         result = review_row(cue, "", reply, "", terms)
         self.assertEqual((result["start_ms"], result["end_ms"], result["ja"]), (500, 1500, cue["ja"]))
         self.assertEqual(result["suggestion"], dict(ja="4th Live東京ドーム公演会場", zh=reply["zh"]))
+
+    def test_merge_prefers_local_term_and_removes_conflicting_series_alias(self):
+        local = parse_glossary("フリース\t本集译名\tFleece\n4th Live\t第四场\tフォース")
+        shared = parse_glossary("フリース\t摇粒绒\tフリース地\n暖房\t暖气\t弾棒|Fleece\n#フォース\t别的")
+        merged = merge_terms(local, shared)
+        self.assertEqual([term["ja"] for term in merged], ["フリース", "4th Live", "暖房"])
+        self.assertEqual(merged[0]["zh"], "本集译名")
+        self.assertEqual(merged[0]["aliases"], ["Fleece", "フリース地"])
+        self.assertEqual(merged[2]["aliases"], ["弾棒"])
+        self.assertEqual(parse_glossary(glossary_tsv(merged)), merged)
+
+    def test_series_rejects_ambiguous_aliases_and_empty_terms(self):
+        for rows in ([{"ja": " ", "zh": "暖气", "aliases": []}],
+                     parse_glossary("暖房\t暖气\tだんぼう\n弾棒\t弹弓\tだんぼう")):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                series_terms(rows)
+
+    def test_hints_leave_the_existing_translation_intact(self):
+        rows = [{"id": "u1", "ja": "弾棒を着けるし", "zh": "人工译文"}]
+        terms = parse_glossary("暖房\t开暖气\t弾棒")
+        self.assertEqual(cue_term_hints(rows, terms)["u1"], {"source": "弾棒を着けるし", "suggested": "暖房を着けるし",
+                                                              "terms": [{"ja": "暖房", "zh": "开暖气"}]})
+        self.assertEqual(rows[0]["zh"], "人工译文")

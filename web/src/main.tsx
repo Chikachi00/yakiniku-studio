@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { AudioLines, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, Maximize2, Pause, Play, Plus, RotateCcw, Save, Scissors, Search, SkipBack, SkipForward, Type, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
@@ -11,18 +11,31 @@ import { SplitEditor } from './SplitEditor'
 import type { SplitInfo, SplitPayload } from './SplitEditor'
 import { GeminiReview } from './GeminiReview'
 import type { ReviewPreview } from './GeminiReview'
+import { WaveformTrack } from './WaveformTrack'
+import { EpisodeEditor } from './EpisodeEditor'
+import type { EpisodeDraft, RadioCatalog } from './EpisodeEditor'
+import { ShareVideo } from './ShareVideo'
+import { SeriesGlossary } from './SeriesGlossary'
 
-type Video = { id: string; name: string }
-type Summary = { id: string; media: string | null; name: string; start: number; end: number; model: string }
+type Media = { id: string; name: string; audio_only: boolean }
+type Summary = { id: string; media: string | null; name: string; start: number; end: number; model: string; audio_only: boolean; audio_track: number }
 type Correction = { ja: string; zh: string }
-type Cue = Correction & { id: string; start: number; end: number; note: string; flag: string; resolved: boolean; suggestion?: Correction | null }
-type Gap = Pick<Cue, 'id' | 'start' | 'end' | 'ja'> & { kind?: 'gap' | 'short-gap' | 'in-cue' | 'overlap'; cue_id?: string | null }
-type Project = Summary & { revision: string; cues: Cue[]; candidates: Gap[]; caption_layout?: CaptionLayout | null }
-type Library = { projects: Summary[]; videos: Video[]; jobs: Job[]; local_translation?: boolean }
+type Cue = Correction & { id: string; start: number; end: number; note: string; speaker: string; flag: string; resolved: boolean; suggestion?: Correction | null }
+type Gap = Pick<Cue, 'id' | 'start' | 'end' | 'ja'> & { kind?: 'gap' | 'short-gap' | 'in-cue' | 'overlap' | 'turn' | 'disagreement'; cue_id?: string | null; reference?: string }
+type DialogueScan = { state: 'idle' | 'running' | 'done' | 'error'; error?: string }
+type TermHints = Record<string, { source: string; suggested: string; terms: { ja: string; zh: string }[] }>
+type SemanticHints = Record<string, { kind: string; detail: string; related?: string }[]>
+type Project = Summary & { revision: string; cues: Cue[]; candidates: Gap[]; dialogue?: Gap[]; dialogue_scan?: DialogueScan; caption_layout?: CaptionLayout | null; term_hints?: TermHints; semantic?: SemanticHints }
+type Library = { projects: Summary[]; videos: Media[]; jobs: Job[]; local_translation?: boolean; unreadable_audio?: string[]; radio?: RadioCatalog }
 type Job = { id: string; project: string; media_name: string; state: 'running' | 'done' | 'error' | 'interrupted';
   label: string; step: number; completed: number; total: number; available: boolean; error?: string }
 type View = 'all' | 'flagged' | 'gaps'
 const RECONNECTING = '暂时连不上工作台，正在重新连接任务。'
+const EMPTY_RADIO: RadioCatalog = { revision: '', series: {}, episodes: {} }
+const findingLabel = (kind?: Gap['kind']) => ({
+  gap: '漏句候选', 'short-gap': '短空档', 'in-cue': '句中候选', overlap: '疑似叠话',
+  turn: '疑似接话', disagreement: '转写分歧',
+})[kind || 'gap']
 
 const time = (ms: number, fractions = false) => {
   const seconds = Math.floor(Math.max(0, ms) / 1000)
@@ -35,7 +48,7 @@ const time = (ms: number, fractions = false) => {
 
 const titleOf = (value: string) => value.replace(/\.[\w]+$/, '').split(' - ')[0].replace('漫步Aqours', '漫步 Aqours')
 const libraryTitle = (value: string) => titleOf(value).replace(/^悠闲漫步 Aqours\s*/, 'Aqours ')
-const flagged = (cue: Cue) => !cue.zh.trim() || (!cue.resolved && Boolean(cue.flag))
+const flagged = (cue: Cue, semantic?: SemanticHints) => !cue.zh.trim() || (!cue.resolved && Boolean(cue.flag || semantic?.[cue.id]?.length))
 const versionOf = (item: Summary) => item.id.endsWith('-neon-review') ? 'Neon 校对' : item.id.endsWith('-v2') ? '审校版'
   : item.id.includes('validation') ? '验证片段' : '初稿'
 
@@ -68,6 +81,10 @@ async function downloadFile(response: Response, name: string) {
 
 function App() {
   const [library, setLibrary] = useState<Library>({ projects: [], videos: [], jobs: [] })
+  const [seriesFilter, setSeriesFilter] = useState('')
+  const [episodeOpen, setEpisodeOpen] = useState(false)
+  const [glossaryOpen, setGlossaryOpen] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
   const [project, setProject] = useState<Project>()
   const [selected, setSelected] = useState('')
   const [clock, setClock] = useState(0)
@@ -91,6 +108,7 @@ function App() {
   const [error, setError] = useState('')
   const [job, setJob] = useState<Job>()
   const [newMedia, setNewMedia] = useState('')
+  const [newSeries, setNewSeries] = useState('')
   const video = useRef<HTMLVideoElement>(null)
   const volumeControl = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLDivElement>(null)
@@ -101,6 +119,9 @@ function App() {
 
   function load(data: Project, selectedId?: string) {
     setProject(data)
+    setEpisodeOpen(false)
+    setGlossaryOpen(false)
+    setShareOpen(false)
     setCaptionDraft((current) => current?.project === data.id ? current : {
       project: data.id, layout: readLayout(data.id, data.caption_layout),
     })
@@ -183,6 +204,29 @@ function App() {
     return () => window.removeEventListener('beforeunload', prevent)
   }, [dirty.length])
 
+  const analysisProject = project?.id
+  const analysisRunning = project?.dialogue_scan?.state === 'running'
+  useEffect(() => {
+    if (!analysisProject || !analysisRunning) return
+    let active = true
+    let timer = 0
+    const poll = async () => {
+      try {
+        const next = await api<{ scan: DialogueScan; findings: Gap[] }>(`/api/projects/${analysisProject}/dialogue-review`)
+        if (!active) return
+        if (next.scan.state !== 'running') {
+          setProject((value) => value?.id === analysisProject ? { ...value, dialogue: next.findings, dialogue_scan: next.scan } : value)
+          return
+        }
+      } catch {
+        if (!active) return
+      }
+      timer = window.setTimeout(poll, 1100)
+    }
+    timer = window.setTimeout(poll, 700)
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [analysisProject, analysisRunning])
+
   useEffect(() => {
     if (!touchVolumeOpen) return
     const closeOutside = (event: PointerEvent) => {
@@ -245,10 +289,10 @@ function App() {
     if (!project || !dirty.length) return true
     setError('')
     try {
-      const next = await api<{ revision: string }>(`/api/projects/${project.id}`, 'PUT', {
+      const next = await api<Pick<Project, 'revision' | 'dialogue' | 'term_hints' | 'semantic'>>(`/api/projects/${project.id}`, 'PUT', {
         revision: project.revision, cues: project.cues.filter((c) => dirty.includes(c.id)),
       })
-      setProject((curr) => curr && { ...curr, revision: next.revision })
+      setProject((curr) => curr?.id === project.id ? { ...curr, ...next } : curr)
       setDirty([])
       setStatus('已保存')
       return true
@@ -329,13 +373,38 @@ function App() {
     void previewWindow(Math.max(project.start, gap.start - 350), Math.min(project.end, gap.end + 500))
   }
 
+  function reviewAt(gap: Gap) {
+    setView('gaps')
+    setEditing(false)
+    setSplitInfo(undefined)
+    previewCandidate(gap)
+    requestAnimationFrame(() => document.getElementById(`finding-${gap.id}`)?.scrollIntoView({ block: 'nearest' }))
+  }
+
+  async function analyzeDialogue() {
+    if (!project || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      if (!await save()) return
+      const current = project.id
+      const scan = await api<DialogueScan>(`/api/projects/${current}/dialogue-review`, 'POST')
+      setProject((value) => value?.id === current ? { ...value, dialogue_scan: scan } : value)
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
   function openCandidateCue(gap: Gap) {
     const cue = project?.cues.find((row) => row.id === gap.cue_id)
-    if (!cue) return
+    if (cue) openCueForReview(cue, gap.start)
+  }
+
+  function openCueForReview(cue: Cue, start = cue.start) {
+    video.current?.pause()
     setView('all')
     setQuery('')
     focusCue(cue, true)
-    seek(gap.start)
+    if (start !== cue.start) seek(start)
     requestAnimationFrame(() => document.getElementById(`cue-${cue.id}`)?.scrollIntoView({ block: 'nearest' }))
   }
 
@@ -386,8 +455,11 @@ function App() {
         media: newMedia, start: Number(values.get('start')), duration: Number(values.get('duration')),
         neon: values.get('translation') === 'neon',
         local_translation: values.get('translation') === 'local',
+        radio_episode: newSeries ? { series_id: newSeries, number: Number(values.get('episode-number')),
+          title: String(values.get('episode-title') || '') } : null,
       })
       setJob(next)
+      setNewSeries('')
       dialog.current?.close()
     } catch (e) { setError((e as Error).message) }
     finally { setBusy(false) }
@@ -404,17 +476,65 @@ function App() {
     finally { setBusy(false) }
   }
 
+  const radio = library.radio ?? EMPTY_RADIO
+  const episode = project ? radio.episodes[project.id] : undefined
+  const seriesOptions = useMemo(() => Object.entries(radio.series).sort((a, b) => a[1].localeCompare(b[1], 'zh-CN')), [radio.series])
+  const libraryProjects = useMemo(() => {
+    if (!seriesFilter) return library.projects
+    if (seriesFilter === 'unassigned') return library.projects.filter((item) => item.audio_only && !radio.episodes[item.id])
+    return library.projects.filter((item) => radio.episodes[item.id]?.series_id === seriesFilter)
+      .sort((a, b) => radio.episodes[a.id].number - radio.episodes[b.id].number || a.start - b.start)
+  }, [library.projects, radio.episodes, seriesFilter])
+
+  async function saveEpisode(value: EpisodeDraft | null) {
+    if (!project) return
+    setBusy(true)
+    try {
+      const updated = await api<RadioCatalog>(`/api/projects/${project.id}/radio-episode`, 'PUT', {
+        revision: radio.revision, episode: value,
+      })
+      setLibrary((current) => ({ ...current, radio: updated }))
+      if (seriesFilter) setSeriesFilter(updated.episodes[project.id]?.series_id || 'unassigned')
+      setEpisodeOpen(false)
+      setGlossaryOpen(false)
+      setStatus(value ? '分集已保存' : '已取消分集归属')
+      void refreshTermHints(project.id)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) setLibrary(await api<Library>('/api/library'))
+      throw error
+    } finally { setBusy(false) }
+  }
+
   const current = project?.cues.find((cue) => cue.id === selected)
+  const semanticHints = current && !current.resolved ? project?.semantic?.[current.id] ?? [] : []
+  const termHint = current && project?.term_hints?.[current.id]
+  const visibleTermHint = termHint?.source === current?.ja ? termHint : undefined
+  const newAudio = library.videos.some((media) => media.id === newMedia && media.audio_only)
+
+  async function refreshTermHints(id: string) {
+    try {
+      const hints = await api<TermHints>(`/api/projects/${id}/term-hints`)
+      setProject((value) => value?.id === id ? { ...value, term_hints: hints } : value)
+    } catch (e) { setError((e as Error).message) }
+  }
+  const findings = useMemo(() => {
+    const gaps = project?.candidates ?? []
+    if (!project?.audio_only || !project.dialogue?.length) return gaps
+    return [...gaps, ...project.dialogue.filter((item) => item.kind !== 'overlap' || !gaps.some(
+      (gap) => gap.kind === 'overlap' && gap.start < item.end && item.start < gap.end,
+    ))].sort((a, b) => a.start - b.start)
+  }, [project?.audio_only, project?.candidates, project?.dialogue])
   const suggestion = current && !current.resolved ? current.suggestion : null
   const projectLocked = Boolean(project && job?.project === project.id && job.state === 'running')
   const running = job?.state === 'running' || library.jobs.some((item) => item.id !== job?.id && item.state === 'running')
   const dialogue = project?.cues.filter((cue) => clock >= cue.start && clock < cue.end) ?? []
   const caption = captionDraft?.project === project?.id && captionDraft ? captionDraft.layout : defaultLayout()
   const captionAspect = mediaShape?.id === project?.id && mediaShape ? mediaShape.aspect : caption.aspect
-  const count = project?.cues.filter(flagged).length || 0
+  const count = project?.cues.filter((cue) => flagged(cue, project.semantic)).length || 0
   const text = query.trim().toLowerCase()
-  const visible = project?.cues.filter((cue) => (view !== 'flagged' || flagged(cue)) &&
-    (!text || `${cue.ja} ${cue.zh} ${time(cue.start)}`.toLowerCase().includes(text))) || []
+  const visible = project?.cues.filter((cue) => (view !== 'flagged' || flagged(cue, project.semantic)) &&
+    (!text || `${cue.speaker || ''} ${cue.ja} ${cue.zh} ${time(cue.start)}`.toLowerCase().includes(text))) || []
+  const speakers = useMemo(() => [...new Set(project?.cues.map((cue) => cue.speaker?.trim()).filter(Boolean))], [project?.cues])
   const moveCue = (offset: number) => {
     if (!project) return
     const index = project.cues.findIndex((cue) => cue.id === selected)
@@ -443,13 +563,25 @@ function App() {
           <option value="">未完成任务（{library.jobs.length}）</option>
           {library.jobs.map((item) => <option key={item.id} value={item.id}>{titleOf(item.media_name)} · {item.label}</option>)}
         </select>}
+        {(seriesOptions.length > 0 || library.projects.some((item) => item.audio_only)) &&
+          <select className="job-picker" aria-label="筛选广播剧系列" value={seriesFilter} onChange={(event) => setSeriesFilter(event.target.value)}>
+            <option value="">全部工程</option>
+            <option value="unassigned">未分集音频</option>
+            {seriesOptions.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+          </select>}
         <nav aria-label="字幕工程">
-          {library.projects.map((item) => <button key={item.id} className={`project-button ${project?.id === item.id ? 'chosen' : ''}`}
-            onClick={() => void open(item.id)} aria-current={project?.id === item.id ? 'page' : undefined}>
-            <span className="folder-icon"><Film size={17}/></span>
-            <span className="project-copy"><strong title={titleOf(item.name)}>{libraryTitle(item.name)}</strong>
-              <small><span>{time(item.start)} 至 {time(item.end)}</span><span>{versionOf(item)}</span></small></span>
-          </button>)}
+          {libraryProjects.map((item) => {
+            const part = radio.episodes[item.id]
+            const title = part?.title || libraryTitle(item.name)
+            return <button key={item.id} className={`project-button ${project?.id === item.id ? 'chosen' : ''}`}
+              onClick={() => void open(item.id)} aria-current={project?.id === item.id ? 'page' : undefined}>
+              <span className="folder-icon">{item.audio_only ? <AudioLines size={17}/> : <Film size={17}/>}</span>
+              <span className="project-copy"><strong title={title}>{title}</strong>
+                <small>{part ? <span>第 {part.number} 集</span> : <span>{time(item.start)} 至 {time(item.end)}</span>}
+                  <span>{versionOf(item)}</span></small></span>
+            </button>
+          })}
+          {seriesFilter && !libraryProjects.length && <p className="library-empty">暂无符合条件的工程</p>}
         </nav>
         <div className="sidebar-bottom"><FolderOpen size={16}/><span>媒体库</span><strong>{library.videos.length} 个文件</strong></div>
       </aside>
@@ -467,10 +599,22 @@ function App() {
           {!loading && <button className="primary" onClick={() => dialog.current?.showModal()}><Plus size={16}/> 新建工程</button>}</section> :
           <>
             <div className="head">
-              <div className="heading"><h1>{titleOf(project.name)}</h1>
+              <div className="heading"><h1>{episode?.title || titleOf(project.name)}</h1>
+                {episode && <p className="episode-line"><span>{radio.series[episode.series_id]}</span> <span>第 {episode.number} 集</span></p>}
                 <div className="meta"><span>{time(project.start)} 至 {time(project.end)}</span><span className="dot"/><span>日语 / 简体中文</span><span className="dot"/><span>{project.cues.length} 条字幕</span></div>
               </div>
               <div className="actions">
+                {project.audio_only && <button className="secondary" type="button" aria-expanded={episodeOpen} disabled={busy || projectLocked}
+                  onClick={() => { setGlossaryOpen(false); setEpisodeOpen((current) => !current) }}>分集设置</button>}
+                {episode && <button className="secondary" type="button" aria-expanded={glossaryOpen} disabled={busy || projectLocked}
+                  onClick={() => { setEpisodeOpen(false); setGlossaryOpen((current) => !current) }}>系列词表</button>}
+                {project.audio_only && project.media && <button className="secondary" type="button" aria-expanded={shareOpen}
+                  disabled={busy || projectLocked} onClick={async () => {
+                    if (shareOpen) { setShareOpen(false); return }
+                    setBusy(true)
+                    try { if (await save()) setShareOpen(true) }
+                    finally { setBusy(false) }
+                  }}>分享视频</button>}
                 <button className="secondary" disabled={!dirty.length || busy || projectLocked} onClick={async () => { setBusy(true); await save(); setBusy(false) }}><Save size={16}/><span>保存</span></button>
                 <details className="export"><summary className="primary"><Download size={16}/> 导出字幕 <ChevronDown size={14}/></summary>
                   <div className="export-menu">{[['ja-zh.srt', '日中双语 SRT'], ['ja-zh.ass', '当前样式 ASS'], ['ja.srt', '日文 SRT'], ['zh-Hans.srt', '简中 SRT']].map(([file, label]) =>
@@ -478,9 +622,20 @@ function App() {
                 </details>
               </div>
             </div>
+            {episodeOpen && <EpisodeEditor key={project.id} series={radio.series} episode={episode}
+              close={() => setEpisodeOpen(false)} save={saveEpisode}/>}
+            {glossaryOpen && episode && <SeriesGlossary key={episode.series_id} series={episode.series_id}
+              title={radio.series[episode.series_id]} onSaved={() => void refreshTermHints(project.id)}/>}
+            {shareOpen && <ShareVideo key={project.id} projectId={project.id} start={project.start} end={project.end}
+              clock={clock} revision={project.revision} format={time} listen={(first, last) => void previewWindow(first, last)}
+              saveSubtitles={async () => {
+                setBusy(true)
+                try { return await save() }
+                finally { setBusy(false) }
+              }}/>}
             <div className="workgrid" aria-busy={loading}>
               <section className="monitor" aria-label="原片预览">
-                <div className="panel-head"><h2><Clapperboard size={17}/> 原片预览</h2>
+                <div className="panel-head"><h2>{project.audio_only ? <AudioLines size={17}/> : <Clapperboard size={17}/>} {project.audio_only ? '音频预览' : '原片预览'}</h2>
                   <div className="preview-actions">
                     <button className={overlay ? 'tag active' : 'tag'} aria-pressed={overlay} onClick={() => setOverlay(!overlay)}>显示字幕</button>
                     <button className={captionOpen ? 'tag active' : 'tag'} aria-expanded={captionOpen} aria-controls="caption-settings"
@@ -490,8 +645,9 @@ function App() {
                   </div>
                 </div>
                 <div className="stage" ref={stage}>
-                  {project.media ? <video key={project.id} ref={video} src={`/api/media/${project.media}`}
-                    poster={`/api/poster/${project.id}`} preload="metadata" muted={muted} playsInline
+                  {project.media ? <video key={`media-${project.id}`} ref={video}
+                    src={`/api/media/${project.media}${project.audio_only && project.audio_track ? `?track=${project.audio_track}` : ''}`}
+                    poster={project.audio_only ? undefined : `/api/poster/${project.id}`} preload="metadata" muted={muted} playsInline
                     onLoadedMetadata={(e) => {
                       const element = e.currentTarget
                       element.currentTime = pendingSeek.current
@@ -509,8 +665,8 @@ function App() {
                       }
                     }}
                     onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onClick={() => void togglePlay()}
-                    onError={() => setError('视频无法载入。可以继续查看和编辑字幕。')}/> : <div className="no-video"><FileVideo size={31}/> 原片未在本地媒体库找到</div>}
-                  {overlay && project.media && <CaptionOverlay key={project.id} layout={caption} dialogue={dialogue}
+                    onError={() => setError('素材无法播放。请检查本地文件后重新加载。')}/> : <div className="no-video"><FileVideo size={31}/> 原片未在本地媒体库找到</div>}
+                  {overlay && project.media && <CaptionOverlay key={`captions-${project.id}`} layout={caption} dialogue={dialogue}
                     offset={clock - project.start} aspect={captionAspect} onMove={(id, position) => changeCaption({
                       ...caption, layers: caption.layers.map((layer) => layer.id === id ? { ...layer, ...position } : layer),
                     })}/>}
@@ -557,23 +713,32 @@ function App() {
                 <div className="panel-head"><h2><AudioLines size={17}/> 字幕审校</h2><span className="check-count"><Flag size={13}/> {count} 条待复核</span></div>
                 <div className="inspector-body">
                   <div className="tabs" role="group" aria-label="字幕过滤">
-                    {([['all', '全部字幕'], ['flagged', '待复核'], ['gaps', '漏句候选']] as const).map(([key, label]) =>
-                      <button key={key} className={view === key ? 'on' : ''} aria-pressed={view === key} onClick={() => { setView(key); setEditing(false); setSplitInfo(undefined); list.current?.scrollTo(0, 0) }}>{label}{key === 'gaps' && project.candidates.length > 0 && <span>{project.candidates.length}</span>}</button>)}
+                    {([['all', '全部字幕'], ['flagged', '待复核'], ['gaps', project.audio_only ? '对白疑点' : '漏句候选']] as const).map(([key, label]) =>
+                      <button key={key} className={view === key ? 'on' : ''} aria-pressed={view === key} onClick={() => { setView(key); setEditing(false); setSplitInfo(undefined); list.current?.scrollTo(0, 0) }}>{label}{key === 'gaps' && findings.length > 0 && <span>{findings.length}</span>}</button>)}
                   </div>
-                  {view !== 'gaps' && <label className="search"><Search size={15}/><input aria-label="搜索字幕" placeholder="搜索日文、中文或时间" value={query} onChange={(e) => setQuery(e.target.value)}/>{query && <button type="button" className="icon" aria-label="清除搜索" onClick={() => setQuery('')}><X size={15}/></button>}</label>}
+                  {project.audio_only && view === 'gaps' && <div className="dialogue-tools">
+                    <button type="button" className="mini" disabled={busy || projectLocked || running || analysisRunning || !project.media}
+                      onClick={() => void analyzeDialogue()}>{analysisRunning ? '正在分析对白' : project.dialogue_scan?.state === 'done' ? '重新分析对白' : '分析对白'}</button>
+                    {project.dialogue_scan?.state === 'error' && <span role="alert">{project.dialogue_scan.error}</span>}
+                  </div>}
+                  {view !== 'gaps' && <label className="search"><Search size={15}/><input aria-label="搜索字幕" placeholder={project.audio_only ? '搜索角色、字幕或时间' : '搜索日文、中文或时间'} value={query} onChange={(e) => setQuery(e.target.value)}/>{query && <button type="button" className="icon" aria-label="清除搜索" onClick={() => setQuery('')}><X size={15}/></button>}</label>}
                   <div className="cue-list" ref={list}>
-                    {view === 'gaps' ? (project.candidates.length ? project.candidates.map((gap) => <article className={`gap-row ${selected === gap.id ? 'current' : ''}`} key={gap.id}>
+                    {view === 'gaps' ? (findings.length ? findings.map((gap) => <article id={`finding-${gap.id}`} className={`gap-row ${selected === gap.id ? 'current' : ''}`} key={gap.id}>
                       <button className="time-jump" aria-label={`回听 ${time(gap.start, true)}`} onClick={() => previewCandidate(gap)}>{time(gap.start, true)}<Play size={12}/></button>
-                      {gap.kind === 'overlap' ? <p>疑似叠话</p> : <p lang="ja">{gap.ja}{gap.kind && gap.kind !== 'gap' && <small lang="zh-CN" className="gap-kind">{gap.kind === 'in-cue' ? '长句内部' : '短空档'}</small>}</p>}
+                      {gap.kind === 'overlap' ? <p>疑似叠话</p>
+                        : <p><span lang="ja">{gap.ja}</span>{gap.reference && <> ／ <span lang="ja">{gap.reference}</span></>}
+                          {gap.kind && gap.kind !== 'gap' && <small className="gap-kind">{findingLabel(gap.kind)}</small>}</p>}
                       <div className="gap-actions">{gap.cue_id ? <button className="mini" onClick={() => openCandidateCue(gap)}>查看原句</button>
                         : gap.kind !== 'overlap' && <button className="mini" disabled={busy || projectLocked} onClick={() => void accept(gap)}>加入字幕</button>}
-                        <button className="mini" disabled={busy || projectLocked} onClick={() => openReview(gap, true)}>Gemini 校对</button>
+                        {!project.dialogue?.some((item) => item.id === gap.id) &&
+                          <button className="mini" disabled={busy || projectLocked} onClick={() => openReview(gap, true)}>Gemini 校对</button>}
                       </div>
-                    </article>) : <div className="list-empty">暂无漏句候选</div>) :
+                    </article>) : <div className="list-empty">{project.audio_only ? '暂无对白疑点' : '暂无漏句候选'}</div>) :
                     visible.length ? visible.map((cue) => <button id={`cue-${cue.id}`} className={`cue ${cue.id === selected ? 'current' : ''}`} key={cue.id}
                       title="跳到原片并编辑字幕" onClick={() => focusCue(cue, true)}>
-                      <span className="cue-time">{time(cue.start)}{flagged(cue) && <Flag size={12} aria-label="待复核"/>}</span>
-                      <span className="cue-text"><span lang="ja">{cue.ja}</span><strong>{cue.zh || '待填中文'}</strong></span>
+                      <span className="cue-time">{time(cue.start)}{flagged(cue, project.semantic) && <Flag size={12} aria-label="待复核"/>}</span>
+                      <span className="cue-text">{project.audio_only && cue.speaker && <span className="cue-speaker">{cue.speaker}</span>}
+                        <span lang="ja">{cue.ja}</span><strong>{cue.zh || '待填中文'}</strong></span>
                       {cue.id === selected && <Play size={12} className="cue-play" fill="currentColor"/>}
                     </button>) : <div className="list-empty">未找到符合条件的字幕</div>}
                   </div>
@@ -583,14 +748,36 @@ function App() {
                     onApply={(payload) => void commitSplit(current, payload)}
                     onClose={() => setSplitInfo(undefined)}/> : <div className="editor" aria-label="编辑字幕">
                     <div className="edit-head"><strong>编辑字幕</strong><span>{time(current.start, true)}</span>
+                      {project.audio_only && project.media && !current.flag && !current.note && !semanticHints.length &&
+                        <button className="mini" onClick={() => void previewWindow(current.start, current.end)}><Play size={12}/> 回听原句</button>}
                       <button className="mini" disabled={busy || projectLocked || current.end - current.start < 200}
                         onClick={() => void beginSplit(current)}><Scissors size={13}/> 拆分字幕</button>
                       <button className="icon" aria-label="收起编辑" onClick={() => setEditing(false)}><X size={15}/></button></div>
                     <label>日文<textarea aria-label="日文" rows={2} lang="ja" disabled={busy || projectLocked} value={current.ja} onChange={(e) => change(current.id, { ja: e.target.value })}/></label>
                     <label>简中<textarea aria-label="简中" rows={2} disabled={busy || projectLocked} value={current.zh} onChange={(e) => change(current.id, { zh: e.target.value })}/></label>
-                    {(current.flag || current.note) && <div className="cue-review">
+                    {visibleTermHint && <div className="cue-term-hints" aria-label="系列词表提示">
+                      <dl>{visibleTermHint.terms.map((term) => <div key={term.ja}><dt lang="ja">{term.ja}</dt><dd>{term.zh}</dd></div>)}</dl>
+                      {visibleTermHint.suggested && <button type="button" className="mini" disabled={busy || projectLocked}
+                        onClick={() => change(current.id, { ja: visibleTermHint.suggested })}>采用词表日文</button>}
+                    </div>}
+                    {project.audio_only && <label className="speaker-field">角色
+                      <input type="text" list="project-speakers" maxLength={60} placeholder="输入角色名" disabled={busy || projectLocked}
+                        value={current.speaker || ''} onChange={(e) => change(current.id, { speaker: e.target.value })}/>
+                      <datalist id="project-speakers">{speakers.map((speaker) => <option key={speaker} value={speaker}/>)}</datalist>
+                    </label>}
+                    {(current.flag || current.note || semanticHints.length > 0) && <div className="cue-review">
                       <div className="cue-review-summary">
-                        <p className="cue-note"><Flag size={13}/>{current.flag || current.note}</p>
+                        <div>
+                          {(current.flag || current.note) && <p className="cue-note"><Flag size={13}/>{current.flag || current.note}</p>}
+                          {semanticHints.map((issue) => {
+                            const neighbor = issue.related && project.cues.find((cue) => cue.id === issue.related)
+                            return <div key={`${issue.kind}-${issue.related ?? ''}`}>
+                              <p className="cue-note"><Flag size={13}/>{issue.detail}</p>
+                              {neighbor && <button type="button" className="mini"
+                                onClick={() => openCueForReview(neighbor)}>查看 {time(neighbor.start)} 相邻句</button>}
+                            </div>
+                          })}
+                        </div>
                         {project.media && <button className="mini" onClick={() => void previewWindow(current.start, current.end)}><Play size={12}/> 回听原句</button>}
                       </div>
                       {suggestion && <div className="cue-suggestion">
@@ -604,7 +791,7 @@ function App() {
                   </div>)}
                 </div>
               </section>
-              <Timeline project={project} selected={selected} clock={clock} seek={seek} focus={focusCue}/>
+              <Timeline project={project} selected={selected} clock={clock} seek={seek} focus={focusCue} findings={findings} review={reviewAt}/>
             </div>
             <footer className="workspace-foot"><span>{status ? <Check size={14}/> : <span className="footdot"/>}{status || (dirty.length ? `${dirty.length} 条未保存修改` : '本地文件')}</span><span>{project.model}</span></footer>
           </>}
@@ -613,11 +800,24 @@ function App() {
     <dialog ref={dialog} aria-labelledby="new-title">
       <form onSubmit={(event) => void start(event)}>
         <div className="dialog-title"><h2 id="new-title">新建字幕工程</h2><button type="button" aria-label="关闭" className="icon" onClick={() => dialog.current?.close()}><X size={20}/></button></div>
-        <label>本地原片<select required value={newMedia} onChange={(e) => setNewMedia(e.target.value)}>
-          <option value="" disabled>从本地媒体库选择</option>{library.videos.map((item) => <option key={item.id} value={item.id}>{titleOf(item.name)}</option>)}</select></label>
-        {!library.videos.length && <p className="fineprint">将原片放入项目的 data/input/videos 后重新加载工作台。</p>}
+        <label>本地素材<select required value={newMedia} onChange={(e) => { setNewMedia(e.target.value); setNewSeries('') }}>
+          <option value="" disabled>从本地媒体库选择</option>{library.videos.map((item) => <option key={item.id} value={item.id}>{item.audio_only ? `音频 · ${item.name}` : titleOf(item.name)}</option>)}</select></label>
+        <p className="fineprint">将音频放入 data/input/audio，或将视频放入 data/input/videos，然后重新加载。</p>
+        {Boolean(library.unreadable_audio?.length) && <details className="fineprint">
+          <summary>{library.unreadable_audio?.length} 个文件未能解码</summary>
+          <ul>{library.unreadable_audio?.map((file) => <li key={file}>{file}</li>)}</ul>
+        </details>}
         <div className="form-row"><label>起始时间（秒）<input name="start" type="number" min="0" step="0.1" defaultValue="0" required/></label>
           <label>处理时长（秒）<input name="duration" type="number" min="10" max="1800" step="0.1" defaultValue="60" required/></label></div>
+        {newAudio && seriesOptions.length > 0 && <>
+          <label>所属系列（选填）<select aria-label="所属系列（选填）" value={newSeries} onChange={(e) => setNewSeries(e.target.value)}>
+            <option value="">独立音频工程</option>{seriesOptions.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+          </select></label>
+          {newSeries && <div className="form-row new-episode-fields">
+            <label>集号<input type="number" name="episode-number" min={0} max={9999} step={1} defaultValue={1} required/></label>
+            <label>分集标题（选填）<input name="episode-title" type="text" maxLength={120}/></label>
+          </div>}
+        </>}
         <label>翻译方式<select key={String(library.local_translation)} name="translation"
           defaultValue={library.local_translation ? 'local' : 'none'}>
           <option value="local" disabled={!library.local_translation}>
@@ -631,7 +831,7 @@ function App() {
       </form>
     </dialog>
     {review && project && <GeminiReview time={time(review.target.start, true)} mediaAvailable={Boolean(project.media)}
-      frameAvailable={Boolean(project.media && /\.(mp4|webm|m4v)$/i.test(project.name))}
+      frameAvailable={Boolean(project.media && !project.audio_only && /\.(mp4|webm|m4v)$/i.test(project.name))}
       onClose={() => setReview(undefined)}
       onDownload={async (frame) => {
         const response = await request(`/api/projects/${project.id}/gemini-review/packet`, 'POST', {
@@ -653,10 +853,12 @@ function App() {
   </div>
 }
 
-function Timeline({ project, clock, seek, selected, focus }: { project: Project; clock: number; selected: string; seek: (ms: number) => void; focus: (cue: Gap, edit?: boolean) => void }) {
+function Timeline({ project, clock, seek, selected, focus, findings, review }: { project: Project; clock: number; selected: string; seek: (ms: number) => void; focus: (cue: Gap, edit?: boolean) => void; findings: Gap[]; review: (hit: Gap) => void }) {
   const duration = Math.max(1, project.end - project.start)
   const percentage = (ms: number) => Math.min(100, Math.max(0, (ms - project.start) / duration * 100))
   const marker = percentage(clock)
+  const audio = project.audio_only && Boolean(project.media)
+  const active = audio ? project.cues.find((cue) => cue.id === selected) : undefined
   const tracks = [{ label: '日文', kind: 'ja' }, { label: '简中', kind: 'zh' }] as const
   return <section className="timeline" aria-label="字幕时间轴">
     <div className="panel-head"><h2><Film size={17}/> 时间轴</h2><span className="timeline-range">{time(project.start)} 至 {time(project.end)}</span></div>
@@ -664,12 +866,26 @@ function Timeline({ project, clock, seek, selected, focus }: { project: Project;
       <div className="axis-name">原片时间</div>
       <div className="axis">
         {Array.from({ length: 6 }, (_, i) => <span key={i} style={{ left: `${i * 20}%` }}>{time(project.start + duration * i / 5)}</span>)}
-        <input type="range" min={project.start} max={project.end} step={50} value={Math.min(project.end, Math.max(project.start, clock))} aria-label="跳转原片时间" aria-valuetext={time(clock, true)} onChange={(e) => seek(Number(e.target.value))}/>
+        {!audio && <input type="range" min={project.start} max={project.end} step={50} value={Math.min(project.end, Math.max(project.start, clock))} aria-label="跳转原片时间" aria-valuetext={time(clock, true)} onChange={(e) => seek(Number(e.target.value))}/>}
       </div>
+      {audio && <WaveformTrack key={project.id} projectId={project.id} start={project.start} end={project.end} clock={clock}
+        clockLabel={time(clock, true)} marker={marker} seek={seek}
+        selection={active && { left: percentage(active.start), width: percentage(active.end) - percentage(active.start) }}/>}
+      {audio && findings.length > 0 && <div className="track">
+        <span>疑点</span>
+        <div className="lane dialogue-lane">
+          {findings.map((hit) => <button type="button" key={hit.id}
+            className={`dialogue-marker ${hit.kind || 'gap'} ${hit.id === selected ? 'selected' : ''}`}
+            style={{ left: `${percentage(hit.start)}%`, width: `${percentage(hit.end) - percentage(hit.start)}%` }}
+            title={`${findingLabel(hit.kind)} ${time(hit.start, true)}`} aria-label={`回听${findingLabel(hit.kind)} ${time(hit.start, true)}`}
+            tabIndex={-1} onClick={() => review(hit)}/>)}
+          <div className="playhead" style={{ left: `${marker}%` }} aria-hidden="true"/>
+        </div>
+      </div>}
       {tracks.map((track) => <div className="track" key={track.kind}>
         <span>{track.label}</span>
         <div className={`lane ${track.kind}`}>
-          {project.cues.filter((cue) => cue[track.kind]).map((cue) => <button key={cue.id} className={`clip ${selected === cue.id ? 'selected' : ''} ${flagged(cue) ? 'flagged' : ''}`}
+          {project.cues.filter((cue) => cue[track.kind]).map((cue) => <button key={cue.id} className={`clip ${selected === cue.id ? 'selected' : ''} ${flagged(cue, project.semantic) ? 'flagged' : ''}`}
             style={{ left: `${percentage(cue.start)}%`, width: `${percentage(cue.end) - percentage(cue.start)}%` }} title={`${time(cue.start)} ${cue[track.kind]}`}
             aria-label={`${track.label}字幕 ${time(cue.start)}`} tabIndex={-1} onClick={() => focus(cue, true)}/>)}
           <div className="playhead" style={{ left: `${marker}%` }} />

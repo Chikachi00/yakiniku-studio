@@ -73,9 +73,12 @@ def apply_split(rows, edits, cue_id, at, left, right, new_id):
     current["ja_edit" if "ja_edit" in current else "ja"] = left["ja"]
     current["zh"] = left["zh"]
     current["end_ms"] = at
-    edits.setdefault("insertions", []).append(dict(
+    second = dict(
         id=new_id, start_ms=at, end_ms=cue["end_ms"], ja=right["ja"], zh=right["zh"],
         note="", split_from=original,
-    ))
+    )
+    if cue.get("speaker"):
+        second["speaker"] = cue["speaker"]
+    edits.setdefault("insertions", []).append(second)
     edits["web_resolved"] = [item for item in edits.get("web_resolved", []) if item != cue_id]
     subtitles.merged_cues(rows, edits, require_chinese=False)
