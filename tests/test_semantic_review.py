@@ -48,3 +48,43 @@ class SemanticReviewTests(unittest.TestCase):
                      "我喜欢这种容易理解的台词！在这种无聊的游戏里被决定胜负，真是无趣至极！", 1500, 2500)]
         self.assertEqual({key: issues[0].get("related") for key, issues in findings(draft).items()},
                          {"a": "b", "b": "a"})
+
+    def test_neighbor_hint_pinpoints_ungrounded_borrower(self):
+        # Clean line carries 97% and ARuFa in Japanese; the next line copied it.
+        draft = [
+            cue("u0073", "確かに最近のアクセスの97%はARuFaが叩き出してるからねぇ",
+                "确实，最近的访问中，有97%的访问量是由 ARuFa 带来的。", 0, 5000),
+            cue("u0074", "ひとまかすなところは確かにやったんやさかい",
+                "确实，最近的97%的访问量都是ARuFa带来的，没错吧", 5000, 8000),
+        ]
+        self.assertEqual({key: issues[0].get("related") for key, issues in findings(draft).items()},
+                         {"u0074": "u0073"})
+
+        # Clean line carries 夢 and 資格 in Japanese; the next line borrowed that ending.
+        dream = [
+            cue("u0085", "いつだって諦めない人にはこの夢を見る資格があるのですから",
+                "无论何时，那些不放弃梦想的人，都有资格拥有这个梦想。", 0, 5000),
+            cue("u0086", "そうだ、俺たちは初めてネット上に血を出したあの気持ち",
+                "对吧，那些第一次在网络上流血的人，确实有资格拥有这样的梦想", 5500, 10000),
+        ]
+        self.assertEqual({key: issues[0].get("related") for key, issues in findings(dream).items()},
+                         {"u0086": "u0085"})
+
+        # Ellipsis-separated borrowed clause points to the line missing 予算.
+        budget = [
+            cue("u0066", "今からマリアナ開口ロケなんて間に合うわけねだろ!",
+                "唉，对叔叔来说，我的新想法显然是无法理解的吧……预算也太不合理了……", 0, 3000),
+            cue("u0067", "予算もあらへんしな…",
+                "预算也太不合理了……", 3200, 5000),
+        ]
+        self.assertEqual({key: issues[0].get("related") for key, issues in findings(budget).items()},
+                         {"u0066": "u0067"})
+
+        # Exclamation marks inside proper-noun titles should not split and cause false positives.
+        titles = [
+            cue("a", "もちろん皆さんも知ってる通り、ラブライブ！シリーズの一員であって、",
+                "大家也都知道，我们都是《Love Live!》系列的一员。", 0, 4000),
+            cue("b", "私は『ラブライブ！サンシャイン!!』のAqoursとしてやってるのですが、",
+                "我在《Love Live! Sunshine!!》的 Aqours 活动，", 4000, 8000),
+        ]
+        self.assertEqual(findings(titles), {})

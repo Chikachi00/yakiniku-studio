@@ -74,6 +74,23 @@ class LocalTranslationTests(unittest.TestCase):
                                              enforce_terms=True)["cues"][0]
         self.assertEqual(result, {"id": "a", "zh": "有薯条！", "note": ""})
 
+    def test_local_prompt_excludes_adjacent_context_lines(self):
+        prompts = []
+        request = dict(
+            request_id="request",
+            cues=[dict(id="b", ja="さ、さすがに手を出すのはやばいっしょ…", start_ms=1000, end_ms=2000)],
+            context=[
+                dict(id="a", ja="ながちゃん!", start_ms=0, end_ms=900),
+                dict(id="c", ja="まあ、おじさんには僕の新しい発想は理解できませんよね…", start_ms=2100, end_ms=4000),
+            ],
+            glossary=[],
+        )
+        local_translation.translate(lambda prompt: (prompts.append(prompt) or "别轻易动手。", False), request)
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("さ、さすがに手を出すのはやばいっしょ…", prompts[0])
+        self.assertNotIn("新しい発想", prompts[0])
+        self.assertNotIn("ながちゃん", prompts[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,7 @@ from glossary import matching_terms, normalized
 
 
 MODEL_FILE = "HY-MT1.5-1.8B-Q4_K_M.gguf"
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 JAPANESE_KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")
 HAN = re.compile(r"[\u3400-\u9fff]")
 
@@ -92,21 +92,16 @@ def server(executable, model, gpu_layers):
 
 
 def translate(complete, request, *, enforce_terms=False):
-    scope = sorted(request["context"] + request["cues"], key=lambda row: (row["start_ms"], row["end_ms"]))
-    positions = {row["id"]: index for index, row in enumerate(scope)}
     result = []
     for cue in request["cues"]:
-        index = positions[cue["id"]]
-        neighbors = scope[max(0, index - 1):index] + scope[index + 1:index + 2]
-        nearby = "\n".join(line["ja"] for line in neighbors) if len(cue["ja"]) > 8 else ""
         terms = matching_terms(request["glossary"], [cue])
         if enforce_terms and len(terms) == 1 and normalized(cue["ja"]).strip("。！？?!、，. ") == normalized(terms[0]["ja"]):
             result.append(dict(id=cue["id"], zh=terms[0]["zh"], note=""))
             continue
         references = "\n".join(f"{term['ja']} 翻译成 {term['zh']}" for term in terms)
-        instruction = "将以下文本翻译为简体中文，只输出这条字幕的译文，不要翻译上文或额外解释："
-        prefix = "\n".join(filter(None, [f"供理解的邻近台词（无需翻译）：\n{nearby}" if nearby else "",
-                                          f"参考下面的翻译：\n{references}" if references else ""]))
+        # Translating one cue at a time prevents the 1.8B local model from copying adjacent lines.
+        instruction = "将以下文本翻译为简体中文，只输出这条字幕的译文，不要额外解释："
+        prefix = f"参考下面的翻译：\n{references}" if references else ""
         prompt = "\n\n".join(filter(None, [prefix, instruction, cue["ja"]]))
         zh, truncated = complete(prompt)
         missing = sum(normalized(term["zh"]) not in normalized(zh) for term in terms)
