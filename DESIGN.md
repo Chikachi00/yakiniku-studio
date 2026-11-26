@@ -1,19 +1,241 @@
-# 字幕工作台
+# 烤肉工坊架构与界面设计说明
 
-暖纸色背景、深梅色顶栏和实拍原片构成编辑界面。借用手工场刊的暖纸底与紧凑文字节奏，并让字幕时间轴按真实时间分轨。进度、待复核和当前句都携带项目数据或用户操作结果。
+本文档说明烤肉工坊（Yakiniku Studio）的**系统架构、核心模块边界、数据文件契约、HTTP API 结构、视觉设计系统以及双工作台交互与响应式规范**。
 
-## 版式
+---
 
-桌面用三栏组织任务。左栏切换字幕工程，中间播放原片，右侧同步显示与编辑日中字幕。时间轴横跨视频和字幕。窄屏按选工程、看原片、跳时间、改字幕的顺序排列。
+## 1. 系统总体架构
 
-## 颜色与文字
+工作台采用**单机前后端分离 + 文件系统持久化 + 子进程隔离推理**架构：前端构建产物（`web/dist/`）由本地 FastAPI 服务直接托管；所有重计算（转写、空档复识、本地翻译、FFmpeg 压制、漫画 OCR 与嵌字）均运行在后台线程或受控子进程中，确保界面响应流畅且支持故障恢复。
 
-- 暖纸背景 `#f6f2e9`，编辑表面 `#fffcf6`，深梅顶栏 `#342335`。
-- 主操作使用 `#842b37`。紫粉着色标示当前字幕，琥珀着色标示待复核。
-- DM Sans 用于拉丁文与数字，系统中文和日文字体负责 CJK。时间用等宽数字对齐。
+```mermaid
+flowchart LR
+    subgraph UI["前端 SPA (React 19 + TS + Vite)"]
+        SubUI["字幕工作台\nmain.tsx / WaveformTrack /\nCaptionOverlay / ShareVideo"]
+        MangaUI["漫画工作台\nMangaWorkbench /\nMangaRegionDrawing / MangaStylePanel"]
+    end
 
-## 交互
+    subgraph API["本地 FastAPI 服务 (127.0.0.1:8765)"]
+        SubAPI["studio_web.py\n字幕 / 媒体 / 词表 / 分享视频 API"]
+        MangaAPI["manga_web.py\n漫画库 / 页面 / 框编辑 / 样式 API"]
+        JobMgr["web_jobs.py\n任务注册与断电恢复"]
+    end
 
-点击句子跳到原片并展开编辑。点击时间轴移动播放头。录入更改后用保存写入工程的网页修订稿。漏句候选可先回听，再加入字幕。导出菜单保留原始文件格式。
+    subgraph Core["Python 核心流水线"]
+        ASR["subtitles.py / audio_media.py\n分块转写 & 接缝去重"]
+        Recheck["dialogue_review.py / overlap_review.py\nKotoba 复识 & pyannote 叠话"]
+        Trans["batch_translation.py / local_translation.py\nHy-MT 分批落盘 & 断点续跑"]
+        Review["semantic_review.py / subtitle_repair.py\nmanual_review.py / cue_split.py"]
+        Export["caption_layout.py / share_video.py\nASS 样式 & 720p MP4 渲染"]
+        MangaCore["manga.py\n气泡检测 / OCR / 翻译 / 保守嵌字"]
+    end
 
-双语预览字幕支持拖动和方向键定位。活动范围是原片画面，横竖黑边不计入。浏览器按工程保存预览位置，播放器上的复位按钮将它移回默认位置。
+    subgraph Runtime["本地引擎与模型 (data/cache/)"]
+        FFmpeg["FFmpeg (libx264 / AAC)"]
+        Whisper["faster-whisper & Kotoba"]
+        Llama["llama-server + HY-MT1.5-1.8B"]
+        OCR["Tesseract.js (manga_ocr) + pyannote ONNX"]
+    end
+
+    FS[("本地文件系统\ndata/input/ · data/cache/ · data/output/")]
+
+    SubUI <--> SubAPI
+    MangaUI <--> MangaAPI
+    SubAPI --> JobMgr
+    MangaAPI --> JobMgr
+    SubAPI --> ASR & Recheck & Trans & Review & Export
+    MangaAPI --> MangaCore
+    MangaCore --> Review & Trans
+    ASR & Recheck --> Whisper & OCR
+    Trans --> Llama
+    Export & ASR --> FFmpeg
+    MangaCore --> OCR
+    Core <--> FS
+```
+
+### 1.1 后端模块职责划分
+
+| 模块 | 职责说明 |
+| --- | --- |
+| `studio_web.py` | 主 FastAPI 应用入口，托管前端静态资源，提供字幕工程库、流式媒体播放、波形提取、编辑保存、导出、分集/词表、分享视频及异步任务调度 API |
+| `manga_web.py` | 挂载到主应用的漫画子路由，管理漫画 PDF 上传、后台构建任务、页面图/掩码图读取、框坐标与阅读顺序更新、样式预览、整册重嵌与 PDF/ZIP 导出 |
+| `web_jobs.py` | 轻量级 `JobStore`：持久化异步任务状态并在服务重启时将残留 `running` 回收为 `interrupted`，支持网页端一键续跑 |
+| `subtitles.py` | 字幕 CLI 与核心转写/导出引擎，含 >30 分钟素材 5 分钟分块转写、`dedupe_chunk_cues()` 接缝去重与单调重编号、SRT/ASS 生成及 Neon 审校 |
+| `audio_media.py` | 基于 FFmpeg 实测解码的音频/视频探测、时长读取、试听 M4A 缓存与音频波形峰值采样 |
+| `local_translation.py` | 管理 `llama-server.exe` 本地环回进程与 Hy-MT1.5-1.8B 推理协议、GPU/CPU 回退及高频口语误译守护规则 |
+| `batch_translation.py` | 分批翻译调度器与检查点状态机（`requests/` → `accepted/` → `translated/`），支持本地模型、手动回填与 Gemini API 三种模式 |
+| `dialogue_review.py` | 音频工程「对白疑点」独立分析（Kotoba 复识分歧、疑似接话/叠话），输出只读参考标记，不覆盖译稿 |
+| `overlap_review.py` | 基于 `sherpa-onnx` pyannote 3.0 ONNX 模型的本地同时说话（叠话）片段检测 |
+| `semantic_review.py` | 日中语义与质量审校引擎（繁简归一化、数值/小数/单位/角色数量匹配、反问与否定反转、截断检测），同时服务字幕与漫画 |
+| `subtitle_repair.py` | 自动漏句补入决策（比对 Kotoba 与 faster-whisper 文本/时间/语音活动，过滤重叠与相邻重复）与词表安全替换 |
+| `cue_split.py` | 基于词级时间戳生成拆分候选点并执行字幕一分为二（同步重算相邻边界） |
+| `glossary.py` | 解析 `.glossary.tsv` 与系列词表 JSON，执行按优先级合并、命中检索与完整话题标签优先匹配 |
+| `caption_layout.py` | 最多 8 层的字幕与自定义文字样式模型（`caption-layout.json`）及 ASS 样式脚本序列化 |
+| `share_video.py` | 将音频字幕与 `caption-layout.json` 渲染为 `1280×720`、`25fps` H.264/AAC MP4；对 >`2000ms` 静态尾段自动 `<=2.0s` 切片并配合 `-vf fps=25` 避免 FFmpeg 尾帧截断 |
+| `manual_review.py` | 免 API Key 的 Gemini 校对材料包打包（`audio.wav` + `frame.jpg` + `prompt.txt`）与返回 JSON 的工程/字幕 ID 一致性校验 |
+| `gemini_api.py` / `gemini_audio.py` | Gemini Developer API 封装与 60 秒以内短音频片段原声复核 |
+| `manga.py` | 漫画汉化全链路引擎（PDF 拆页、参考图配准、气泡与文字区域检测、Tesseract OCR、清字掩码生成、Hy-MT 翻译、安全区与字迹偏离检查、本机字体排版渲染、PDF/ZIP 打包） |
+
+### 1.2 前端组件结构（`web/src/`）
+
+| 组件 | 职责 |
+| --- | --- |
+| `main.tsx` | 顶层应用壳、顶栏工作台切换（字幕 ↔ `#manga`）、字幕工作台三栏编排、任务轮询与续跑控制 |
+| `WaveformTrack.tsx` | 音频波形画布渲染、播放头拖动、字幕条与对白疑点标记叠加定位 |
+| `CaptionOverlay.tsx` | 播放器画面有效区域（排除黑边）内的多图层实时预览、拖拽与方向键微调 |
+| `CaptionSettings.tsx` | 8 层字幕样式编辑器与「观前说明」快捷模板，状态持久化至后端 `caption-layout.json` |
+| `SplitEditor.tsx` | 词级时间码拆分弹窗与拆分点前后局部试听 |
+| `EpisodeEditor.tsx` / `SeriesGlossary.tsx` | 音频系列/分集设置与系列词表行内编辑面板 |
+| `ShareVideo.tsx` | 分享视频片段/整集切换、封面上传、16:9 实时预览 Scrub 条与异步压制下载 |
+| `GeminiReview.tsx` | 免 API Key Gemini 校对材料包导出、JSON 粘贴预览与选择性采纳 |
+| `MangaWorkbench.tsx` | 漫画工作台主视图：工程/PDF 导入、翻页与对比视图、气泡检视器、溯源信息与逐框校对 |
+| `MangaRegionDrawing.tsx` | 原图交互画框层：补框、拆成两框、重画框坐标采集与清字掩码覆盖预览 |
+| `MangaStylePanel.tsx` | 漫画整册嵌字样式面板：本机字体选择、字号/字色/描边控制与当前气泡实时预览 |
+
+---
+
+## 2. 核心数据流与文件契约
+
+项目以**透明、可人工检查的本地文件**作为唯一事实源（不依赖外部数据库）：
+
+### 2.1 字幕工程目录（`data/output/subtitles/<project>/`）
+
+```text
+<project>/
+├── source.ja.json          # 不可变日语转写源稿（含单调 ID u0001..uNNNN、起止毫秒、词级时间戳、来源媒体）
+├── source.ja.srt           # 源稿 SRT 副本
+├── translation.json        # 初版译稿（ja_edit / zh / note / insertions）
+├── web-edits/              # 网页端人工保存的修订稿与导出产物，与源稿隔离
+├── caption-layout.json     # 最多 8 层字幕样式、位置百分比与观前说明配置
+├── gap-review/             # 空档/短空档复识候选与叠话标记（candidates.json / candidates.ja.srt）
+├── dialogue-review/        # 音频「对白疑点」独立分析缓存
+├── local-translation/      # Hy-MT 分批翻译检查点（requests/ -> accepted/ -> translated/）
+└── share-video/            # 分享视频配置、上传封面与最新导出 MP4 / 零起点 SRT
+```
+
+关键工程约束：
+- **字幕 ID 贯通全链路**：`u0001` 等 ID 绑定源稿、修订稿、审校建议、拆分来源与语义告警，避免时间微调导致关联错位。
+- **长素材接缝处理**：>30 分钟素材按 5 分钟分块转写后，由 `dedupe_chunk_cues()` 按 `(start_ms, end_ms)` 排序、移除被包含/重叠的重复段、利用词级时间戳裁掉跨缝重复前缀，并重排单调 ID。
+- **断点续跑契约**：`batch_translation.py` 仅将通过完整性校验（无漏译、无重复/外来 ID、无空译文）的批次原子写入 `accepted/`；重跑时直接跳过已有 `accepted/` 批次，原文件 `mtime` 保持不变。
+
+### 2.2 漫画工程目录（`data/output/manga/<project>/`）
+
+```text
+<project>/
+├── pages.json              # 全册结构（页面尺寸、style 整册字体配置、各页 regions 坐标/阅读顺序/OCR 溯源/审校状态）
+├── render-status.json      # 渲染状态汇总（嵌字数、超安全区数、拦截数、漏框数）
+├── pages/<page>/
+│   ├── original.png        # 原始日文页
+│   ├── clean.png           # 清字修复后的底图
+│   └── translated.png      # 最终嵌字成品页
+└── exports/                # 整册 PDF 与可重新解压续校的 ZIP
+```
+
+关键安全兜底逻辑：
+- 保留 OCR 溯源字段（`ja_raw_ocr`、`ja_primary_ocr`、`ja_recheck`）与初始译文（`zh_initial`），便于审校时追溯误译源头。
+- 自动嵌字前依次校验：OCR 置信度 → `semantic_review.py` 语义与数值校验 → 文本框安全区溢出检查 → 嵌字区域与原字迹偏离度检查；任一高风险触发均**回退保留原图**并写入 `needs_review`，重译保存后会立即重跑校验并清理已解除的旧告警。
+
+---
+
+## 3. HTTP API 设计概览
+
+所有接口挂在 `http://127.0.0.1:8765/api/` 下，遵循「短操作同步返回 JSON，耗时任务返回 `202 Accepted` + 任务状态轮询」约定：
+
+| 分组 | 核心端点 | 说明 |
+| --- | --- | --- |
+| **字幕库与任务** | `GET /api/library`、`POST /api/jobs`、`POST /api/jobs/{key}/retry`、`GET /api/jobs/{key}` | 列出素材/工程/任务；创建或续跑异步转写与翻译任务 |
+| **工程编辑与导出** | `GET/PUT /api/projects/{p}`、`PUT /api/projects/{p}/caption-layout`、`POST /api/projects/{p}/export/{name}` | 读取工程（含语义/术语提示）、保存网页修订、保存 8 层样式、导出 SRT/ASS |
+| **音频辅助能力** | `GET /api/projects/{p}/waveform`、`POST/GET /api/projects/{p}/dialogue-review`、`GET /api/projects/{p}/split-hints/{id}`、`POST /api/projects/{p}/split` | 波形峰值、对白疑点异步扫描、词级拆分候选与执行拆分 |
+| **系列与词表** | `PUT /api/projects/{p}/radio-episode`、`GET/PUT /api/radio-series/{s}/glossary`、`GET /api/projects/{p}/term-hints` | 分集归属、系列词表读写、按句术语命中建议 |
+| **分享视频** | `GET/PUT /api/projects/{p}/share-video`、`POST .../cover`、`POST .../preview`、`POST .../render`、`GET .../status` | 配置读写、封面上传、单帧预览图生成、异步 MP4 压制与下载 |
+| **Gemini 校对包** | `POST /api/projects/{p}/gemini-review/packet`、`POST .../import` | 打包单句/候选音频帧材料，校验并预览导入结果 |
+| **漫画工作台** | `GET /api/manga/library`、`POST /api/manga/upload`、`POST /api/manga/projects`、`GET /api/manga/jobs/{id}` | 漫画库枚举、PDF 上传与异步构建任务 |
+| **漫画逐页编辑与样式** | `GET /api/manga/projects/{p}`、`PUT .../pages/{i}/layout`、`PUT .../regions/{r}`、`POST .../render`、`POST .../style-preview`、`PUT .../style`、`GET .../export/{kind}` | 页面/原图/成品/掩码读取、画框与顺序更新、单框保存重嵌、气泡样式实时预览、整册重嵌与 PDF/ZIP 下载 |
+
+---
+
+## 4. 视觉设计系统（暖纸手工场刊风）
+
+界面借鉴**手工印刷场刊的暖纸底与克制墨色**，将高饱和颜色留给审校状态与主操作，在长时间高密度校对时降低视觉疲劳。设计令牌全部定义于 [web/src/style.css](web/src/style.css)。
+
+### 4.1 色彩令牌
+
+| 角色 | CSS 变量 | 色值 | 用途 |
+| --- | --- | --- | --- |
+| **全局底色 / 暖纸面** | `--ground` / `--paper` | `#f6f2e9` / `#fffcf6` | 工作区背景与卡片编辑表面 |
+| **侧栏外壳 / 分隔线** | `--light-shell` / `--line` | `#eee7de` / `#e5dcd1` | 左侧工程列表与面板边框 |
+| **深梅顶栏 / 品牌徽标** | `--plum` / `--brand-tile` | `#342335` / `#e7b49d` | 顶部全局导航栏与切换激活态 |
+| **主操作绛红** | `--accent` / `--accent-hover` | `#842b37` / `#6e1c2c` | 主按钮、选中边框、播放器高亮 |
+| **当前句紫粉体系** | `--lavender-soft` / `--lavender-ink` | `#f7e8ed` / `#6b344e` | 当前工程、选中字幕与术语提示 |
+| **待复核琥珀体系** | `--review-bg` / `--review-ink` / `--review-edge` | `#f6ebd5` / `#79501e` / `#c48944` | 待复核字幕、漏句标记与疑点气泡 |
+| **错误与拦截告警** | `--error-bg` / `--error-ink` | `#f9e4e1` / `#7f2c35` | 报错提示与漫画被拦截高风险气泡 |
+| **完成 / 在线状态** | `--online` / 漫画完成态 | `#b8cf96` / `#3f7a4c` | 本地服务在线指示与已确认气泡 |
+| **双语时间轴轨道** | `--track-ja` / `--track-zh` / `--track-selection` | `#dfc9d9` / `#edc6b1` / `#9b4b69` | 日语轨、简中轨与当前选中区间 |
+| **播放器暗底** | `--video-ground` | `#261e29` | 视频播放区与 16:9 分享视频预览框 |
+
+### 4.2 排版与可访问性
+
+- **字体栈**：
+  - 界面与数字（`--type-ui` / `--numbers`）：`"DM Sans Variable", "Microsoft YaHei UI", "PingFang SC", sans-serif`，时间码与页码采用清晰等宽数字节奏。
+  - 日文文本（`:lang(ja)` / `--type-ja`）：优先 `"Yu Gothic UI", "Meiryo"`，避免日文假名与汉字在中文字体下笔画变形。
+- **焦点与状态表达**：
+  - 所有交互控件统一 `2px solid var(--focus)`（`#a34057`）且 `outline-offset: 3px` 的 `:focus-visible` 轮廓。
+  - 关键状态**不单靠颜色区分**：漫画气泡同时配合线型（待复核虚线 `dashed`、未启用点线 `dotted`、选中 3px 实线 + 暖白外晕）与左上角编号徽章；字幕待复核配有明确图标与文本原因。
+
+---
+
+## 5. 双工作台版式与核心交互设计
+
+### 5.1 全局顶栏
+
+- 固定 `62px` 深梅顶栏，左侧为品牌徽标与面包屑，中间为「字幕工作台 / 漫画工作台」胶囊切换器（同步 `#manga` URL Hash），右侧显示本地服务在线状态。
+- 跨工作台切换前自动检测未保存草稿（如 `mangaDraftPending`），防止误切丢稿。
+
+### 5.2 字幕工作台版式与交互
+
+- **桌面三栏结构**：左侧 `224px` 工程与系列导航栏 + 右侧最大 `1800px` 主工作区（上方工程标题与功能抽屉，中部「原片/波形监控 + 右侧字幕检视器」双栏，底部横跨双栏的真实时间分轨轴）。
+- **核心交互原则**：
+  - **点即跳**：点击任意字幕行、漏句候选、对白疑点或时间轴/波形位置，播放头立即跳转并同步高亮当前句。
+  - **所见即所得样式**：预览字幕层仅在原片有效画面框内（自动剔除上下/左右黑边）接受拖拽与方向键定位，且与 `ShareVideo` 及导出的 ASS 使用同一份 `caption-layout.json` 数据源。
+  - **非模态内嵌抽屉**：分集设置、系列词表、字幕样式与分享视频以可折叠卡片面板嵌入页顶，不打断下方原片与字幕列表的对照查阅。
+
+### 5.3 漫画工作台版式与交互
+
+- **工作流布局**：顶部工具条（页码跳转、原图/成品对比或单图视图切换、显示框/隐藏框、嵌字样式开关）+ 下方「左画布舞台（`1.55fr`）+ 右粘性检视器（`0.95fr`，`position: sticky`）」。
+- **画布双模切换**：
+  - 常规校对模式：原图与嵌字成品双栏并排（`.manga-compare`），点击任意气泡框双向联动右侧编辑器。
+  - 画框模式（补框 / 拆成两框 / 重画框）：自动切为单栏原图（`.manga-compare.drawing`），开启十字准星绘制层（`touch-action: none`）；勾选「显示清字范围」时以半透明琥珀橙掩码层（`.manga-mask-layer`）直接覆盖在原图上核对去字边界。
+- **气泡视觉状态编码**：
+
+| 状态 | 边框样式 | 语义 |
+| --- | --- | --- |
+| 默认 | 2px 半透明紫红实线 | 常规已识别气泡 |
+| 选中（`selected`） | 3px 绛红实线 + 暖白外描边 | 当前编辑中的气泡 |
+| 待复核（`review`） | 2px 琥珀虚线 + 淡琥珀底 | OCR/语义审校存疑，需人工确认 |
+| 拦截（`blocked`） | 2px 告警红实线 + 淡红底 | 超安全区、偏离原字迹或高风险错译，已回退保留原图 |
+| 已完成（`done`） | 2px 青绿实线 | 人工确认通过 |
+| 未启用（`disabled`） | 2px 灰褐色点线 | 仅保留原图不嵌字 |
+
+- **嵌字样式面板**：左栏为字体、字号上限、字色、描边色及「载入推荐样式」操作，右栏实时展示当前气泡的真实后端渲染裁剪图，确认后一键「应用到整册」。
+
+---
+
+## 6. 响应式断点设计
+
+界面按工作密度提供四档响应式降级（定义于 [web/src/style.css](web/src/style.css)）：
+
+| 断点 | 布局调整 |
+| --- | --- |
+| **`<= 1150px`** | 侧栏收缩至 `192px`；字幕主工作区收紧列宽比（`1.3fr / 1fr`）；漫画工作台转为上下单栏且检视器取消 `sticky` |
+| **`<= 900px`** | 侧栏进一步收至 `160px`；字幕区与分享视频面板转为单列纵向排布（原片 → 时间轴 → 字幕检视器）；工程头部操作区换行堆叠 |
+| **`<= 720px`** | 漫画原图/成品对比与嵌字样式面板转为单列，表单输入与按钮最小高度提升至 `44px` 以适配触控 |
+| **`<= 570px`** | 左侧工程栏折叠为顶部紧凑条，工程列表改为横向滚动卡片；时间轴轨标签缩窄至 `45px`，保证窄屏下仍可跳转与编辑 |
+
+---
+
+## 相关文档
+
+- [README.md](README.md) — 日常使用指南
+- [PRODUCT.md](PRODUCT.md) — 产品定位、功能全景与演进路线
+- [DEVELOPMENT.md](DEVELOPMENT.md) — 环境安装、本地模型配置、CLI 与测试
+- [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md) — 开发迭代与验收日志
