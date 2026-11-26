@@ -1,0 +1,7 @@
+{
+  "name": "yakiniku-manga-ocr",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": { "tesseract.js": "6.0.1" }
+}

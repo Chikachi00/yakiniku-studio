@@ -51,6 +51,18 @@ npm.cmd --prefix web run build
 
 手动出稿时可以先在 `recheck-gaps` 加 `--confirm-model` 指定独立的 faster-whisper 模型，再在 `batch-translate` 加 `--repair` 应用确认的候选。两步可传入同一份 `--glossary`。重试使用原运行参数与同一份词表。
 
+## 漫画汉化原型
+
+Windows 本机已装好依赖时，把 PNG、JPG 或 WebP 放入 `data/input/manga`，在项目目录执行：
+
+```powershell
+.\manga.ps1 build .\data\input\manga --out .\data\output\manga\my-chapter
+```
+
+输出目录保留 `original.png`、`clean.png`、`translated.png` 和可编辑的 `pages.json`。可以修改 `ja` 和 `zh`，将已确认的文字层 `enabled` 设为 `true`，再运行 `.\manga.ps1 render --out .\data\output\manga\my-chapter`。OCR 置信度低时保留原字，文字超出安全区时保留原气泡并写入 `render-status.json`。当前检测适用于闭合、浅底的气泡，样张为自制验收素材。
+
+在另一台机器安装 `requirements-manga.txt` 和 `npm ci --prefix manga_ocr` 所需的依赖，把官方 `jpn.traineddata` 与 `jpn_vert.traineddata` 放进 `data/cache/manga/tessdata`。翻译复用已配置的本地 Hy-MT 模型和 llama.cpp。也可以分别通过 `--tessdata`、`--cache` 或 `--font` 指定位置。 [Tesseract 日语语言包](https://github.com/tesseract-ocr/tessdata_fast/tree/4.1.0)
+
 ## 查看本地样片
 
 如果本机已有《悠闲漫步 Aqours 二年级篇》的样片和产物，可手动加载 `data/output/subtitles/aqours-year2-02m00s/ja-zh.ass`，跳到 02:00。日文在上、中文在下，两行放在画面顶部，避开底部已有的硬字幕。这一版覆盖 02:00–07:00。
