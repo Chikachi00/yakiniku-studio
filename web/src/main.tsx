@@ -841,7 +841,7 @@ function App() {
         </select></label>}
         <div className="form-row" hidden={entireAudio} style={entireAudio ? { display: 'none' } : undefined}>
           <label>起始时间（秒）<input name="start" type="number" min="0" step="0.1" defaultValue="0" required disabled={entireAudio}/></label>
-          <label>处理时长（秒）<input name="duration" type="number" min="10" max={newAudio ? 7200 : 1800} step="0.1" defaultValue="60" required disabled={entireAudio}/></label>
+          <label>处理时长（秒）<input name="duration" type="number" min="10" max={7200} step="0.1" defaultValue="60" required disabled={entireAudio}/></label>
         </div>
         {newAudio && seriesOptions.length > 0 && <>
           <label>所属系列（选填）<select aria-label="所属系列（选填）" value={newSeries} onChange={(e) => setNewSeries(e.target.value)}>

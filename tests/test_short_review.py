@@ -1,6 +1,6 @@
 import unittest
 
-from subtitles import plausible_short_text, short_review_windows, speech_in_window
+from subtitles import dedupe_chunk_cues, plausible_short_text, short_review_windows, speech_in_window
 
 
 class ShortReviewTests(unittest.TestCase):
@@ -27,3 +27,24 @@ class ShortReviewTests(unittest.TestCase):
     def test_half_second_hallucinated_phrase_is_rejected_but_acknowledgment_fits(self):
         self.assertFalse(plausible_short_text("ありがとうございました", 460))
         self.assertTrue(plausible_short_text("うん。", 460))
+
+    def test_dedupe_chunk_cues_trims_seam_overlap_and_renumbers_monotonically(self):
+        # Reproduce the 5:00 chunk seam overlap from 43.5m real audio
+        raw = [
+            dict(id="u0101", start_ms=296270, end_ms=297710, ja="これやばいよ!", words=[]),
+            dict(id="u0102", start_ms=297910, end_ms=299770, ja="わもだんおやつ!", words=[]),
+            dict(id="u0103", start_ms=297000, end_ms=303660, ja="やばいよ わもだんおやつ 今川焼き 食べたい", words=[
+                dict(text="やばいよ", start_ms=297000, end_ms=297700),
+                dict(text="わもだんおやつ", start_ms=297900, end_ms=299750),
+                dict(text="今川焼き", start_ms=300100, end_ms=301800),
+                dict(text="食べたい", start_ms=301900, end_ms=303660),
+            ]),
+        ]
+        cleaned = dedupe_chunk_cues(raw)
+        # u0102 (297910..299770) is completely contained inside u0103 (297710..303660) and deduplicated cleanly.
+        self.assertEqual([c["id"] for c in cleaned], ["u0001", "u0002"])
+        self.assertLessEqual(cleaned[0]["end_ms"], cleaned[1]["start_ms"])
+        self.assertEqual(cleaned[1]["start_ms"], 297710)
+        self.assertEqual(cleaned[1]["end_ms"], 303660)
+        self.assertNotIn("やばいよ", cleaned[1]["ja"])
+        self.assertIn("今川焼き", cleaned[1]["ja"])

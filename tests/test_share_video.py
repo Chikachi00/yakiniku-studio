@@ -121,6 +121,31 @@ class ShareVideoTests(unittest.TestCase):
             # Custom styled frame visibly differs from bare base image.
             self.assertNotEqual(frame_a, share_video.jpeg(base))
 
+    def test_render_slices_long_static_tails_and_uses_fps_filter(self):
+        from unittest.mock import patch
+
+        source = sample_source(start_ms=0, duration_ms=45_000)
+        rows = [dict(start_ms=0, end_ms=9_000, ja="テスト", zh="测试字幕", speaker="")]
+        settings = sample_settings(scope="full", captions="bilingual")
+        timeline, active = share_video.build_timeline(rows, source, settings)
+        captured = {}
+
+        def fake_run(cmd, **_kwargs):
+            captured["cmd"] = cmd
+            out_path = Path(cmd[-1])
+            captured["ffconcat"] = (out_path.parent / "frames.ffconcat").read_text(encoding="utf-8")
+            out_path.write_bytes(b"fake-mp4")
+
+        with TemporaryDirectory() as tmp:
+            base = share_video.base_image(settings, Path(tmp), "标题", "", [200, 800], has_layers=True)
+            with patch.object(share_video.subprocess, "run", side_effect=fake_run):
+                share_video.render("ffmpeg", Path(tmp) / "a.m4a", 0, source, settings, timeline, active, base, Path(tmp))
+        self.assertIn("-vf", captured["cmd"])
+        self.assertIn(f"fps={share_video.FPS}", captured["cmd"])
+        durations = [float(line.split()[1]) for line in captured["ffconcat"].splitlines() if line.startswith("duration ")]
+        self.assertTrue(all(d <= 2.001 for d in durations))
+        self.assertAlmostEqual(sum(durations), 45.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -111,6 +111,40 @@ def gemini_audio_review(a):
     print(destination)
 
 
+def dedupe_chunk_cues(rows):
+    """Sort chunked cues, remove or trim 5-minute seam overlaps, and assign monotonic IDs."""
+    ordered = sorted(rows, key=lambda row: (row["start_ms"], row["end_ms"]))
+    kept = []
+    for raw in ordered:
+        row = dict(raw)
+        if kept and row["start_ms"] < kept[-1]["end_ms"]:
+            prev = kept[-1]
+            overlap = min(prev["end_ms"], row["end_ms"]) - row["start_ms"]
+            dur = max(1, row["end_ms"] - row["start_ms"])
+            if row["end_ms"] <= prev["end_ms"]:
+                continue
+            if overlap >= dur * 0.55 and (row["ja"] in prev["ja"] or prev["ja"] in row["ja"]):
+                continue
+            cut_ms = prev["end_ms"]
+            words = [
+                dict(w, start_ms=max(cut_ms, w["start_ms"]))
+                for w in row.get("words", [])
+                if w["end_ms"] > cut_ms and w["end_ms"] > max(cut_ms, w["start_ms"])
+            ]
+            if words:
+                trimmed_ja = "".join(w["text"] for w in words).strip()
+                if trimmed_ja:
+                    row["ja"] = trimmed_ja
+                row["words"] = words
+            row["start_ms"] = cut_ms
+            if row["end_ms"] <= row["start_ms"] or not row["ja"].strip():
+                continue
+        kept.append(row)
+    for index, row in enumerate(kept, 1):
+        row["id"] = f"u{index:04}"
+    return kept
+
+
 def transcribe(a):
     from faster_whisper import WhisperModel
     # The output directory identifies a specific ASR run. Protect the source and edits.
@@ -151,7 +185,7 @@ def transcribe(a):
                              words=[dict(text=w.word, start_ms=block_offset+round(w.start*1000),
                                          end_ms=block_offset+round(w.end*1000)) for w in seg.words or []]))
     if long_audio:
-        rows.sort(key=lambda row: row["start_ms"])
+        rows = dedupe_chunk_cues(rows)
     validate(rows)
     source = dict(schema=1, media=a.video.name, media_size=a.video.stat().st_size,
                   audio_track=a.track, start_ms=offset, duration_ms=duration_ms,

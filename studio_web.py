@@ -39,7 +39,7 @@ from web_jobs import JobStore, has_draft, media_snapshot, public_job
 
 
 MAX_AUDIO_SECONDS = share_video.MAX_FULL_MS // 1000
-MAX_VIDEO_SECONDS = 1800
+MAX_VIDEO_SECONDS = MAX_AUDIO_SECONDS
 LOCAL_DRAFT_READY = 3
 
 
@@ -351,11 +351,12 @@ def create_app(root, output=None):
                 env = os.environ.copy()
                 env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(cache / "asr-libs"), env.get("PYTHONPATH")]))
                 env["HF_HUB_OFFLINE"] = "1"
+                timeout = max(1200, round(source["duration_ms"] / 1000) + 600)
                 if cuda_recheck:
                     gpu_env = dict(env, PATH=str(cache / "cuda-runtime") + os.pathsep + env.get("PATH", ""))
-                    run = subprocess.run([*args, "--device", "cuda"], env=gpu_env, capture_output=True, timeout=1200)
+                    run = subprocess.run([*args, "--device", "cuda"], env=gpu_env, capture_output=True, timeout=timeout)
                 if not cuda_recheck or run.returncode:
-                    subprocess.run([*args, "--device", "cpu"], env=env, capture_output=True, check=True, timeout=1200)
+                    subprocess.run([*args, "--device", "cpu"], env=env, capture_output=True, check=True, timeout=timeout)
                 if media_snapshot(file) != snapshot:
                     raise ValueError("分析期间音频源文件已修改，请重新分析。")
                 with lock:
@@ -383,8 +384,8 @@ def create_app(root, output=None):
             if dialogue_running or any(job["state"] == "running" for job in jobs.values()):
                 raise HTTPException(409, "已有转写或对白分析任务在运行。")
             source = subtitles.read(path / "source.ja.json")
-            if not 0 < source["duration_ms"] <= 1_800_000:
-                raise HTTPException(422, "请选择最长 30 分钟的音频工程。")
+            if not 0 < source["duration_ms"] <= MAX_AUDIO_SECONDS * 1000:
+                raise HTTPException(422, "请选择最长 2 小时的音频工程。")
             if "media_size" in source and file.stat().st_size != source["media_size"]:
                 raise HTTPException(409, "音频文件已变动，请恢复原文件后重试。")
             model = cache / "models/kotoba-whisper-v2.0-faster"
@@ -1157,7 +1158,7 @@ def create_app(root, output=None):
                 raise HTTPException(422, "完整音频需在 1 秒至 2 小时内。")
             body = body.model_copy(update={"start": 0, "duration": duration})
         elif body.duration < 10 or (not audio and body.duration > MAX_VIDEO_SECONDS):
-            raise HTTPException(422, "音频选段支持 10 秒至 2 小时。" if audio else "视频选段支持 10 秒至 30 分钟。")
+            raise HTTPException(422, "选段支持 10 秒至 2 小时。")
         if body.neon and body.local_translation:
             raise HTTPException(422, "只能选择一种翻译方式。")
         if body.local_translation and not (llama_server.is_file() and translation_model.is_file()):

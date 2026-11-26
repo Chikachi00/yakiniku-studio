@@ -210,6 +210,21 @@ class LocalTranslationTests(unittest.TestCase):
         self.assertEqual(cbc_sub["zh"], "请尽快计算生化指标和血型。")
         self.assertEqual(local_translation.PROMPT_VERSION, 4)
 
+    def test_spoken_countdown_and_kekkou_rules_guard_common_mistranslations(self):
+        cues = [
+            dict(id="c1", ja="せーの"),
+            dict(id="c2", ja="結構あるよねいろいろね"),
+        ]
+        res = local_translation.translate(
+            lambda prompt: ("结束" if "せーの" in prompt else "结构很不错呢，各种各样的都有。", False),
+            dict(request_id="sub", cues=cues, context=[], glossary=[]),
+            kind="subtitle",
+        )["cues"]
+        self.assertIn("预备", res[0]["zh"])
+        self.assertNotIn("结束", res[0]["zh"])
+        self.assertIn("相当", res[1]["zh"])
+        self.assertNotIn("结构", res[1]["zh"])
+
 
 if __name__ == "__main__":
     unittest.main()

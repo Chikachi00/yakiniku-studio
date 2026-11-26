@@ -23,6 +23,10 @@ COMMON_WORDS = (
     (re.compile(r"プリン(?![タトスセ体])"), "プリン", "布丁", re.compile(r"布丁|布甸"), re.compile(r"果[酱醬]|普林"), re.compile(r"ジャム")),
     (re.compile(r"(?:ご飯|飯|メシ)(?:に|へ)?行[こくき]"), "ご飯に行く", "吃饭", re.compile(r"吃饭|用餐|吃顿饭|去吃东西"),
      re.compile(r"吃面包"), re.compile(r"パン")),
+    (re.compile(r"せーの"), "せーの", "预备", re.compile(r"预备|一、?二|一起|齐声"),
+     re.compile(r"集合信号(?:已发出)?|结束"), re.compile(r"終わ|終了|集合")),
+    (re.compile(r"結構(?![式図的])"), "結構", "相当", re.compile(r"相当|挺|蛮|还算|不少|足够|颇"),
+     re.compile(r"结构"), re.compile(r"構造")),
 )
 MANGA_COMMON_WORDS = (
     (re.compile(

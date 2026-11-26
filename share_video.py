@@ -483,12 +483,18 @@ def render(ffmpeg, media, track, source, settings, timeline, active_layers, base
         timeline = [(0, duration, ("", False, ()))]
     paths = {}
     entries = ["ffconcat version 1.0"]
+    max_slice_ms = 2000
     for start, end, state in timeline:
         if state not in paths:
             name = f"frame-{len(paths):05}.jpg"
             (directory / name).write_bytes(jpeg(compose_frame(base, state, active_layers)))
             paths[state] = name
-        entries.extend((f"file '{paths[state]}'", f"duration {(end - start) / 1000:.3f}"))
+        # Slice long static spans (e.g. ending music tails) so FFmpeg concat emits frames all the way to duration.
+        remaining = end - start
+        while remaining > 0:
+            step = min(remaining, max_slice_ms)
+            entries.extend((f"file '{paths[state]}'", f"duration {step / 1000:.3f}"))
+            remaining -= step
     entries.append(f"file '{paths[timeline[-1][2]]}'")
     subtitles.write(directory / "frames.ffconcat", "\n".join(entries) + "\n")
     output = directory / "video.mp4"
@@ -496,7 +502,7 @@ def render(ffmpeg, media, track, source, settings, timeline, active_layers, base
     command = [ffmpeg, "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "1",
                "-i", str(directory / "frames.ffconcat"), "-ss", f"{range_start / 1000:.3f}",
                "-protocol_whitelist", "file", "-i", str(media), "-map", "0:v:0", "-map", f"1:a:{track}",
-               "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage",
+               "-vf", f"fps={FPS}", "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage",
                "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ac", "2",
                "-af", "apad", "-t", f"{subt:.3f}", "-movflags", "+faststart", str(output)]
     timeout = max(480, int(subt * 2) + 120)
