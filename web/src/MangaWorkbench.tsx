@@ -68,6 +68,9 @@ type MangaRegion = {
   ja_raw_ocr?: string
   ja_ocr?: string
   ja_initial?: string
+  ja_primary_ocr?: string
+  ja_recheck?: string
+  zh_initial?: string
   reviewed?: boolean
   reviewed_at?: string
   manual_mask?: 'dark' | 'light'
@@ -839,8 +842,14 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
                 {blockedMap.has(selectedRegion.id) && <p className="form-error">{blockedMap.get(selectedRegion.id)}</p>}
                 {draftPending && <small role="status">有未保存的修改</small>}
                 <div className="manga-provenance">
-                  <span>{selectedRegion.split_from ? '拆分前 OCR' : '原始 OCR'}：{(selectedRegion.ja_initial ?? selectedRegion.ja_ocr ?? selectedRegion.ja) || '—'}</span>
+                  <span>{selectedRegion.split_from ? '拆分前 OCR' : '原始 OCR'}：{(selectedRegion.ja_primary_ocr ?? selectedRegion.ja_initial ?? selectedRegion.ja_ocr ?? selectedRegion.ja) || '—'}</span>
+                  {selectedRegion.ja_recheck && selectedRegion.ja_recheck !== selectedRegion.ja_primary_ocr && (
+                    <span>二次识别：{selectedRegion.ja_recheck}</span>
+                  )}
                   {selectedRegion.ja_raw_ocr && <span>清洗前：{selectedRegion.ja_raw_ocr}</span>}
+                  {selectedRegion.zh_initial && selectedRegion.zh_initial !== selectedRegion.zh && (
+                    <span>初译：{selectedRegion.zh_initial}</span>
+                  )}
                   {(selectedRegion.initial_needs_review || selectedRegion.needs_review) && (
                     <span>初始提示：{selectedRegion.initial_needs_review || selectedRegion.needs_review}</span>
                   )}

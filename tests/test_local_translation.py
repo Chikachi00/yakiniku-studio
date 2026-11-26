@@ -143,6 +143,73 @@ class LocalTranslationTests(unittest.TestCase):
                 self.assertEqual(result["zh"], expected)
                 self.assertEqual(result["note"], "")
 
+    def test_manga_round3_rules_and_contextual_retry_stay_scoped(self):
+        # Sleepy vs sleeping, and humanity vs trust apply only in manga mode
+        sleepy_cue = dict(id="m1", ja="眠そうだな斉藤…")
+        manga_res = local_translation.translate(
+            lambda _prompt: ("看起来像是在睡觉呢，齐藤……", False),
+            dict(request_id="m", cues=[sleepy_cue], context=[], glossary=[]),
+            kind="manga",
+        )["cues"][0]
+        self.assertIn("困", manga_res["zh"])
+        self.assertEqual(manga_res["note"], "")
+
+        sub_res = local_translation.translate(
+            lambda _prompt: ("看起来像是在睡觉呢", False),
+            dict(request_id="s", cues=[sleepy_cue], context=[], glossary=[]),
+            kind="subtitle",
+        )["cues"][0]
+        self.assertEqual(sub_res["zh"], "看起来像是在睡觉呢")
+        self.assertEqual(local_translation.PROMPT_VERSION, 4)
+
+        heart_cue = dict(id="m2", ja="オレはこのままでは人の心を失くしてしまう")
+        heart_res = local_translation.translate(
+            lambda _prompt: ("这样下去我会失去人们的信任。", False),
+            dict(request_id="m", cues=[heart_cue], context=[], glossary=[]),
+            kind="manga",
+        )["cues"][0]
+        self.assertIn("人性", heart_res["zh"])
+        self.assertNotIn("信任", heart_res["zh"])
+
+        prompts = []
+        ctx_res = local_translation.translate_manga_with_context(
+            lambda p: (prompts.append(p) or "因为刚才一直在值夜班。", False),
+            dict(id="m3", ja="うんさっきまで当直だったから"),
+            prev_ja="眠そうだな斉藤…", next_ja="お疲れさま",
+        )
+        self.assertEqual(ctx_res["zh"], "因为刚才一直在值夜班。")
+        self.assertIn("前一句：眠そうだな斉藤…", prompts[0])
+        self.assertIn("后一句：お疲れさま", prompts[0])
+
+        # Past-until-now shift tense and medical "血算" (CBC) apply only in manga mode
+        shift_cue = dict(id="m4", ja="うんさっきまで当直だったから")
+        shift_manga = local_translation.translate(
+            lambda _prompt: ("因为直到现在还在值夜班呢", False),
+            dict(request_id="m", cues=[shift_cue], context=[], glossary=[]),
+            kind="manga",
+        )["cues"][0]
+        self.assertIn("刚才", shift_manga["zh"])
+        self.assertNotIn("直到现在还在", shift_manga["zh"])
+        self.assertEqual(shift_manga["note"], "")
+
+        cbc_cue = dict(id="m5", ja="血算生化と血型を大至急")
+        cbc_manga = local_translation.translate(
+            lambda _prompt: ("请尽快计算生化指标和血型。", False),
+            dict(request_id="m", cues=[cbc_cue], context=[], glossary=[]),
+            kind="manga",
+        )["cues"][0]
+        self.assertIn("血常规", cbc_manga["zh"])
+        self.assertNotIn("计算", cbc_manga["zh"])
+        self.assertEqual(cbc_manga["note"], "")
+
+        cbc_sub = local_translation.translate(
+            lambda _prompt: ("请尽快计算生化指标和血型。", False),
+            dict(request_id="s", cues=[cbc_cue], context=[], glossary=[]),
+            kind="subtitle",
+        )["cues"][0]
+        self.assertEqual(cbc_sub["zh"], "请尽快计算生化指标和血型。")
+        self.assertEqual(local_translation.PROMPT_VERSION, 4)
+
 
 if __name__ == "__main__":
     unittest.main()

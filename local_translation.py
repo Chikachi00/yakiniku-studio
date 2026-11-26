@@ -38,6 +38,15 @@ MANGA_COMMON_WORDS = (
     (re.compile(r"ギャレー"), "ギャレー", "备餐间", re.compile(r"备餐间|准备间|配餐间|厨房"), re.compile(r"盖子"), re.compile(r"蓋|ふた")),
     (re.compile(r"通報"), "通報", "举报", re.compile(r"举报|通报|报警"), re.compile(r"通知大家"), re.compile(r"みんな|全員")),
     (re.compile(r"ムッツリ"), "ムッツリ", "闷骚", re.compile(r"闷骚"), re.compile(r"笨蛋|蠢货"), re.compile(r"バカ|馬鹿|アホ")),
+    (re.compile(r"眠そう"), "眠そう", "困", re.compile(r"困|犯困|想睡|瞌睡|困倦"),
+     re.compile(r"在睡觉|睡觉|睡着"), re.compile(r"寝て|眠って|睡眠")),
+    (re.compile(r"人の心を失"), "人の心を失くす", "失去人性", re.compile(r"人性|良心|良知|人心"),
+     re.compile(r"(?:人们的|他人的|大家的|别人的)?信任"), re.compile(r"信頼|信用")),
+    (re.compile(r"さっきまで.*?(?:だった|ていた|てた)"), "さっきまで～だった", "刚才一直在",
+     re.compile(r"刚才|刚刚|刚下|刚值完|刚结束|方才|刚才为止"),
+     re.compile(r"(?:直到|到)现在还在?|现在还在"), re.compile(r"今も|まだ")),
+    (re.compile(r"血算"), "血算", "血常规", re.compile(r"血常规|血球计数|全血细胞计数"),
+     re.compile(r"计算"), re.compile(r"計算|算出")),
 )
 
 
@@ -169,3 +178,55 @@ def translate(complete, request, *, enforce_terms=False, kind="subtitle"):
             note.append("译文有异常重复。")
         result.append(dict(id=cue["id"], zh=zh, note="".join(note)))
     return dict(request_id=request["request_id"], cues=result)
+
+
+def translate_manga_with_context(complete, cue, *, prev_ja="", next_ja="", glossary=(), enforce_terms=False):
+    """Re-translate one suspect manga cue using adjacent bubbles as read-only context."""
+    instruction = "将以下漫画台词翻译为简体中文，只输出这一条台词的译文，严禁翻译参考上下文，不要额外解释："
+    rules = COMMON_WORDS + MANGA_COMMON_WORDS
+    terms = matching_terms(list(glossary), [cue])
+    source = normalized(cue["ja"])
+    terms_source = "\n".join(normalized(text) for term in terms for text in (term["ja"], *term["aliases"]))
+    common = [rule for rule in rules if rule[0].search(source) and not rule[0].search(terms_source)]
+    references = "\n".join([f"{term['ja']} 翻译成 {term['zh']}" for term in terms]
+                           + [f"{rule[1]} 翻译成 {rule[2]}" for rule in common])
+    context_lines = []
+    if prev_ja.strip():
+        context_lines.append(f"前一句：{prev_ja.strip()}")
+    if next_ja.strip():
+        context_lines.append(f"后一句：{next_ja.strip()}")
+    sections = []
+    if context_lines:
+        sections.append("前后对白（仅供理解语境，不要翻译）：\n" + "\n".join(context_lines))
+    if references:
+        sections.append(f"参考下面的翻译：\n{references}")
+    sections.extend([instruction, cue["ja"]])
+    zh, truncated = complete("\n\n".join(sections))
+    note = []
+    for _pattern, ja_word, zh_word, accepted, confusion, exception in common:
+        if not accepted.search(zh) and not exception.search(source):
+            zh = confusion.sub(zh_word, zh)
+        if not accepted.search(zh):
+            note.append(f"「{ja_word}」的译法待复核。")
+    if reversal := reversed_possibility(cue["ja"], zh):
+        start, correction = reversal
+        before = zh.strip()[:start].rstrip()
+        separator = "，" if before and not before.endswith(("，", ",", "。", "！", "？", "!", "?", "；", ";")) else ""
+        zh = before + separator + correction
+    untranslated = (JAPANESE_KANA.search(zh) and normalized(zh) == normalized(cue["ja"])
+                    and not any(normalized(term["zh"]) in normalized(zh) for term in terms))
+    if not zh or untranslated or (truncated and not HAN.search(zh)):
+        zh = "〔译文待复核〕"
+        note.append("模型没有给出可用的简中译文。")
+    elif truncated:
+        note.append("译文可能被截断。")
+    if enforce_terms and any(normalized(term["zh"]) not in normalized(zh) for term in terms):
+        note.append("译文与词表不一致。")
+    unchecked = zh
+    for term in terms:
+        unchecked = unchecked.replace(term["zh"], "")
+    if JAPANESE_KANA.search(unchecked):
+        note.append("译文含有需回听确认的日语词。")
+    if re.search(r"(.{2,16})\1{3,}", zh):
+        note.append("译文有异常重复。")
+    return dict(id=cue["id"], zh=zh, note="".join(note))

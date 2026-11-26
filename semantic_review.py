@@ -188,3 +188,298 @@ def findings(cues):
                                 detail="疑似串句。两句日语不同，简中却有一段意思重合。"))
         previous = cue, ja_text, zh_parts
     return dict(results)
+
+
+_ZH_DIGITS = "零一二三四五六七八九"
+_ZH_DIGIT_VAL = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_ZH_NUM_CHARS = "零〇一二两兩三四五六七八九十百千万廿"
+JA_MANGA_NEGATION = re.compile(
+    r"(?:(?:たく|てい|でい|て|で|じゃ|では)(?:ない|なかった)|(?:事|こと)ない|ません|なかった|ないのよ|ないよ|ないぞ|ないわ|ないね|ないんだ)[。….!！\s]*$"
+)
+JA_MANGA_DOUBLE_NEG = re.compile(
+    r"ないわけ(?:が|は)?ない|なくはない|ないこともない|ないでもない|ざるを得ない|"
+    r"なければなら|なきゃなら|なくてはいけ|ないと(?:だめ|ダメ)|しかない"
+)
+JA_MANGA_QUESTION = re.compile(r"(?:じゃないか|ではないか|じゃね[えぇー]か|ないか|ないのか|ないの[?？]|[?？])$")
+ZH_ANY_NEGATION = re.compile(
+    r"[不没未无别非莫岂勿休]|懒得|少来|哪会|怎会|怎么会|怎么可能|难道|才怪|谈不上|算不上|并非|未必|毫无|绝无|从未|从没"
+)
+JA_DECLARATIVE_END = re.compile(
+    r"(?:(?:だった|だ|んだ|てる|ている|た|ない)から|なんだぞ|んだよ|のよ|だぞ|だよ)[。….!！\s]*$"
+)
+JA_PAST_UNTIL_NOW = re.compile(r"さっきまで.*?(?:だった|ていた|てた|た(?:から|んだ|の|よ|ね|[。….!！\s]|$))")
+ZH_STILL_ONGOING = re.compile(r"(?:直到|到)现在还在?|现在还在")
+JA_PUNCT_STRIP = re.compile(r"[\s。、，．！？!?…・:：\-—「」『』（）()]+")
+JA_COUNTER_AFTER_NUM = re.compile(r"^[歳才分時間日年月円人回階秒個本枚冊万千百%％]")
+
+_JA_UNIT_MAP = (
+    (re.compile(r"^歳|^才"), "age", 1),
+    (re.compile(r"^時間半"), "duration_min", 60),  # handled with +30
+    (re.compile(r"^時間"), "duration_min", 60),
+    (re.compile(r"^分(?:間|程)?"), "duration_min", 1),
+    (re.compile(r"^秒(?:間)?"), "duration_sec", 1),
+    (re.compile(r"^日(?:間)?"), "day", 1),
+    (re.compile(r"^(?:ヶ|か|カ|箇)月"), "month", 1),
+    (re.compile(r"^年(?:間)?"), "year", 1),
+    (re.compile(r"^円"), "money", 1),
+    (re.compile(r"^人"), "person", 1),
+    (re.compile(r"^点"), "point", 1),
+    (re.compile(r"^[%％]"), "percent", 1),
+    (re.compile(r"^[回階個本枚冊]"), "count", 1),
+)
+_ZH_UNIT_MAP = (
+    (re.compile(r"^(?:多|余|来|几)?岁"), "age", 1),
+    (re.compile(r"^(?:个)?半(?:小时|钟头)"), "duration_min", 60),  # handled with +30
+    (re.compile(r"^(?:多|余|来|几)?(?:个)?(?:小时|钟头)"), "duration_min", 60),
+    (re.compile(r"^(?:多|余|来|几)?分钟"), "duration_min", 1),
+    (re.compile(r"^(?:多|余|来|几)?分(?!钟)"), "fen", 1),  # can mean either duration_min or point
+    (re.compile(r"^(?:多|余|来|几)?秒(?:钟)?"), "duration_sec", 1),
+    (re.compile(r"^(?:多|余|来|几)?(?:日元|日圆|圆|元|块钱|块)"), "money", 1),
+    (re.compile(r"^(?:多|余|来|几)?[天日]"), "day", 1),
+    (re.compile(r"^(?:多|余|来|几)?(?:个)?月"), "month", 1),
+    (re.compile(r"^(?:多|余|来|几)?年"), "year", 1),
+    (re.compile(r"^(?:多|余|来|几)?(?:个|名|位)?人|^(?:多|余|来|几)?(?:名|位)"), "person", 1),
+    (re.compile(r"^(?:多|余|来|几)?点"), "point", 1),
+    (re.compile(r"^[%％]"), "percent", 1),
+    (re.compile(r"^(?:多|余|来|几)?[次回层楼个根支张枚册本]"), "count", 1),
+)
+
+
+def _parse_zh_number(token):
+    """Parse an Arabic or Chinese numeral token into an integer, or return None."""
+    if token.isdigit():
+        return int(token)
+    if token == "廿":
+        return 20
+    total = 0
+    section = 0
+    current = 0
+    seen_digit = False
+    for ch in token:
+        if ch in _ZH_DIGIT_VAL:
+            current = _ZH_DIGIT_VAL[ch]
+            seen_digit = True
+        elif ch == "廿":
+            section += 20
+            current = 0
+            seen_digit = True
+        elif ch in ("十", "百", "千"):
+            unit = {"十": 10, "百": 100, "千": 1000}[ch]
+            if not seen_digit:
+                current = 1
+            section += current * unit
+            current = 0
+            seen_digit = False
+        elif ch == "万":
+            section = (section + current) * 10000
+            total += section
+            section = 0
+            current = 0
+            seen_digit = False
+        else:
+            return None
+    return total + section + current
+
+
+def _extract_ja_quantities(text):
+    """Extract standalone (unit_group, canonical_value, raw_str) quantities from Japanese text."""
+    out = []
+    # Handle 半時間 -> 30 min
+    for match in re.finditer(r"半時間", text):
+        out.append(("duration_min", 30, match.group(0), match.start()))
+    for match in re.finditer(r"(?<![0-9])([0-9]+)(?![0-9])", text):
+        raw = match.group(1)
+        val = int(raw)
+        after = text[match.end():].lstrip()
+        unit_group, scale, extra = "none", 1, 0
+        for pat, ugroup, mult in _JA_UNIT_MAP:
+            m = pat.match(after)
+            if m:
+                unit_group, scale = ugroup, mult
+                if m.group(0) == "時間半":
+                    extra = 30
+                break
+        if unit_group == "none" and len(raw) < 2:
+            continue
+        out.append((unit_group, val * scale + extra, raw, match.start()))
+    out.sort(key=lambda item: item[3])
+    return [(u, v, r) for u, v, r, _ in out]
+
+
+def _extract_zh_quantities(text):
+    """Extract standalone (unit_group, canonical_value, raw_str) quantities from Chinese text."""
+    out = []
+    # Match standalone half-hour expressions: 半小时 / 半个小时 / 半钟头 (not preceded by a number like 一个半小时)
+    for match in re.finditer(rf"(?<![0-9{_ZH_NUM_CHARS}个])半(?:个)?(?:小时|钟头)", text):
+        out.append(("duration_min", 30, match.group(0), match.start()))
+    # Match standalone Arabic or Chinese numbers (never substrings of longer numbers)
+    num_pat = re.compile(rf"(?<![0-9])([0-9]+)(?![0-9])|(?<![{_ZH_NUM_CHARS}])([{_ZH_NUM_CHARS}]+)(?![{_ZH_NUM_CHARS}])")
+    for match in num_pat.finditer(text):
+        raw = match.group(1) or match.group(2)
+        val = _parse_zh_number(raw)
+        if val is None:
+            continue
+        before = text[:match.start()]
+        after = text[match.end():].lstrip()
+        # Avoid false unit matches on common idioms like "一会/一下/一定/一起/一直/一般/一样/一切/一点点/一贯/一律"
+        if not raw.isdigit() and raw == "一" and re.match(r"^(?:会|下|定|起|直|般|样|切|律|贯|向|边|面|方面|开始|旦|再|度)", after):
+            continue
+        unit_group, scale, extra = "none", 1, 0
+        if before.endswith("百分之"):
+            unit_group = "percent"
+        else:
+            for pat, ugroup, mult in _ZH_UNIT_MAP:
+                m = pat.match(after)
+                if m:
+                    unit_group, scale = ugroup, mult
+                    if "半" in m.group(0):
+                        extra = 30
+                    # Disambiguate "分" (minute vs point): "点" is always point; "分" after 钟 is always duration_min
+                    break
+        out.append((unit_group, val * scale + extra, raw, match.start()))
+    out.sort(key=lambda item: item[3])
+    return [(u, v, r) for u, v, r, _ in out]
+
+
+def _check_quantity_alignment(ja_norm, zh_norm):
+    """Verify numbers, unit bindings, equivalent time conversions, and same-unit ordering."""
+    ja_q = _extract_ja_quantities(ja_norm)
+    if not ja_q:
+        return None
+    zh_q = _extract_zh_quantities(zh_norm)
+
+    # Track remaining ZH quantities by unit group (for multiset consumption)
+    zh_by_unit = defaultdict(list)
+    zh_bare = []
+    for idx, (u, v, raw) in enumerate(zh_q):
+        if u == "none":
+            zh_bare.append((idx, v, raw))
+        else:
+            zh_by_unit[u].append((idx, v, raw))
+
+    used_zh = set()
+    missing = []
+    swapped = []
+    matched_by_ja_unit = defaultdict(list)
+
+    # 1. Check unit-bound Japanese quantities first so swapped units (20岁/30分 vs 30岁/20分) are caught immediately.
+    for u, v, raw in ja_q:
+        if u == "none":
+            continue
+        # Bare Chinese "分" (tagged "fen") can translate either "分" (duration_min) or "点" (point),
+        # whereas "分钟" ("duration_min") is strictly duration and never matches "点".
+        candidates = [(i, val) for i, val, _ in zh_by_unit.get(u, ()) if i not in used_zh]
+        if u in ("duration_min", "point"):
+            candidates += [(i, val) for i, val, _ in zh_by_unit.get("fen", ()) if i not in used_zh]
+        match_idx = next((i for i, val in candidates if val == v), None)
+        if match_idx is not None:
+            used_zh.add(match_idx)
+            matched_by_ja_unit[u].append((match_idx, v))
+            continue
+        # If ZH has a DIFFERENT number explicitly bound to this exact unit, it's a mismatch/swap (do NOT fall back to bare!)
+        if any(val != v for _, val in candidates):
+            swapped.append(raw)
+            continue
+        # Fallback: ZH wrote the exact standalone value without a recognized unit (e.g. "20的男性" or "总计42")
+        bare_idx = next((i for i, val, _ in zh_bare if i not in used_zh and val == v), None)
+        if bare_idx is not None:
+            used_zh.add(bare_idx)
+            matched_by_ja_unit[u].append((bare_idx, v))
+            continue
+        missing.append(raw)
+
+    # 2. Check bare multi-digit Japanese quantities against remaining standalone ZH values
+    for u, v, raw in ja_q:
+        if u != "none":
+            continue
+        all_remaining = [(i, val) for i, (zu, val, _) in enumerate(zh_q) if i not in used_zh]
+        match_idx = next((i for i, val in all_remaining if val == v), None)
+        if match_idx is not None:
+            used_zh.add(match_idx)
+        else:
+            missing.append(raw)
+
+    if swapped:
+        return ("number_mismatch", f"疑似数字与单位错位：原文含 {'、'.join(dict.fromkeys(swapped))}，简中对应单位的数值不一致。")
+    if missing:
+        return ("number_mismatch", f"疑似数字漏译或错位：原文含 {'、'.join(dict.fromkeys(missing))}，简中未对应体现。")
+
+    # 3. Check same-unit value ordering (e.g. "42点...12点" translated as "12点...42点" or "12分...42分")
+    for u, pairs in matched_by_ja_unit.items():
+        if len(pairs) >= 2 and len({val for _, val in pairs}) >= 2:
+            ja_order = [val for _, val in pairs]
+            zh_order = [val for _, val in sorted(pairs, key=lambda item: item[0])]
+            if ja_order != zh_order:
+                return ("number_mismatch", "疑似同单位数值顺序颠倒，请核对原文与译文的对应关系。")
+    return None
+
+
+def looks_cross_column_garble(ja):
+    """Detect horizontal OCR strings that likely read across vertical Japanese columns."""
+    text = normalized(ja)
+    if len(text) < 8:
+        return False
+    # Multi-digit number wedged directly inside CJK characters without a valid counter following it
+    for match in re.finditer(r"([\u30a1-\u30fa\u4e00-\u9fff])([0-9]{2,})([\u3041-\u3096\u30a1-\u30fa\u4e00-\u9fff])", text):
+        if not JA_COUNTER_AFTER_NUM.match(match.group(3)):
+            return True
+    tokens = text.split()
+    if len(tokens) >= 6:
+        short_ratio = sum(len(t) <= 2 for t in tokens) / len(tokens)
+        has_digits = any(any(ch.isdigit() for ch in t) for t in tokens)
+        if short_ratio >= 0.75 and has_digits:
+            return True
+    return False
+
+
+def borrows_from_neighbor(zh, neighbor_zh):
+    """Return True if zh shares a suspiciously similar clause with an adjacent translation."""
+    first_clauses = clauses(normalized(zh))
+    other_clauses = clauses(normalized(neighbor_zh))
+    return any(resembles(a, b) for a in first_clauses for b in other_clauses)
+
+
+def manga_semantic_issues(ja, zh):
+    """Return a list of (kind, detail) semantic warnings for one translated manga bubble."""
+    ja_norm, zh_norm = normalized(ja), normalized(zh)
+    if not ja_norm or not zh_norm or "待复核" in zh_norm:
+        return []
+    issues = []
+
+    # 1. Existing polarity/rhetorical checks
+    hint = polarity(ja_norm, zh_norm)
+    if hint:
+        issues.append(hint)
+
+    # 2. Standalone number, unit-binding, time-equivalence, and order check
+    qty_issue = _check_quantity_alignment(ja_norm, zh_norm)
+    if qty_issue:
+        issues.append(qty_issue)
+
+    # 3. Negation preservation check
+    if (not hint and JA_MANGA_NEGATION.search(ja_norm)
+            and not JA_MANGA_QUESTION.search(ja_norm)
+            and not JA_MANGA_DOUBLE_NEG.search(ja_norm)
+            and not ZH_ANY_NEGATION.search(zh_norm)):
+        issues.append(("negation_mismatch", "疑似漏掉否定：日文含否定表达，简中未体现否定含义。"))
+
+    # 4. Declarative statement turned into a question
+    if (JA_DECLARATIVE_END.search(ja_norm)
+            and "?" not in ja_norm and "？" not in ja_norm
+            and (zh_norm.endswith(("?", "？")) or re.search(r"吗[。！!\s]*$", zh_norm))):
+        issues.append(("mood_mismatch", "疑似语气反转：日文为陈述句，简中译成了疑问句。"))
+
+    # 5. "Until just now (past)" reversed into "still ongoing now"
+    if (JA_PAST_UNTIL_NOW.search(ja_norm)
+            and not re.search(r"今も|まだ", ja_norm)
+            and ZH_STILL_ONGOING.search(zh_norm)):
+        issues.append(("tense_mismatch", "疑似时态反转：日文「さっきまで＋过去式」表示到刚才为止，简中写成了现在仍在进行。"))
+
+    # 6. Short non-sentence token over-expanded into a long hallucinated sentence
+    ja_core = JA_PUNCT_STRIP.sub("", ja_norm)
+    zh_hanzi = len(CJK_CHAR.findall(zh_norm))
+    has_hiragana = bool(re.search(r"[\u3041-\u3096]", ja_core))
+    if 1 <= len(ja_core) <= 5 and not has_hiragana and zh_hanzi >= max(12, int(len(ja_core) * 3.5)):
+        issues.append(("over_expansion", "译文较短原文明显扩写，疑似脑补，请核对原图。"))
+
+    return issues

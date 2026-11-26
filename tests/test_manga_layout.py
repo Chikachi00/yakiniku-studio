@@ -147,6 +147,7 @@ class MangaLayoutTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import patch
         from PIL import Image
+        from PIL import Image
         import local_translation
 
         if not manga.DEFAULT_FONT.is_file():
@@ -238,3 +239,145 @@ class MangaLayoutTests(unittest.TestCase):
             })
             with self.assertRaisesRegex(ValueError, "掩码尺寸"):
                 manga.render(root, manga.DEFAULT_FONT)
+
+    def test_reconcile_ocr_recovers_columns_ruby_dots_and_flags_missing_tcy_digits(self):
+        # 1. Trailing-dot recovery extends dropped column and keeps provenance
+        item = {"id": "001-001", "direction": "vertical", "ja": "正直言って医者になりたいって思った事", "confidence": 92}
+        manga.reconcile_ocr(
+            item,
+            clean_whole={"text": "正直言って医者になりたいって思った事ないのよ", "confidence": 90},
+            had_trailing_dots=True, last_col_trimmed=True,
+        )
+        self.assertEqual(item["ja"], "正直言って医者になりたいって思った事ないのよ…")
+        self.assertEqual(item["ja_primary_ocr"], "正直言って医者になりたいって思った事")
+        self.assertEqual(item["ja_initial"], "正直言って医者になりたいって思った事")
+        self.assertFalse(item.get("needs_review"))
+
+        # 2. Column-by-column recovery replaces low-confidence garbled reading
+        item2 = {"id": "001-002", "direction": "vertical", "ja": "さっきまで当直たったかヵから", "confidence": 77}
+        manga.reconcile_ocr(
+            item2,
+            col_results=[("うん", 96, False), ("さっきまで当直", 94, False), ("だったから", 94, False)],
+        )
+        self.assertEqual(item2["ja"], "うんさっきまで当直だったから")
+        self.assertGreaterEqual(item2["confidence"], 94)
+
+        # 3. Ruby strip lowers confidence on short shout and prevents hallucinated auto-embed
+        item3 = {"id": "001-003", "direction": "vertical", "ja": "えいだいで永大出忠", "confidence": 79}
+        manga.reconcile_ocr(item3, clean_whole={"text": "永大出", "confidence": 46}, had_ruby=True)
+        self.assertEqual(item3["ja"], "永大出")
+        self.assertEqual(item3["confidence"], 46)
+        self.assertEqual(item3["ja_primary_ocr"], "えいだいで永大出忠")
+
+        # 4. Missing tate-chu-yoko digits flag needs_review with exact digits
+        item4 = {"id": "001-004", "direction": "vertical", "ja": "患者はの歳の男性 3分前に転倒", "confidence": 85}
+        manga.reconcile_ocr(item4, tcy_results=[("20", 91), ("30", 91), ("に", 96)])
+        self.assertEqual(item4["ocr_missing_numbers"], ["20", "30"])
+        self.assertIn("20、30", item4["needs_review"])
+
+        # 5. Cross-direction garble switches horizontal to vertical
+        item5 = {"id": "001-005", "direction": "horizontal", "ja": "バ30男患イ分性者ク程!!はで前 20 転に歳倒の", "confidence": 82}
+        manga.reconcile_ocr(item5, cross_vert={"text": "患者は20歳の男性 30分前にバイクで転倒", "confidence": 88})
+        self.assertEqual(item5["direction"], "vertical")
+        self.assertIn("患者は20歳", item5["ja"])
+
+    def test_vertical_grid_direction_and_ruby_detection_helpers(self):
+        # 4 tall columns x 6 rows where h/w ~ 1.25 and col_gap > row_gap must be vertical
+        grid = np.zeros((300, 240), dtype=np.uint8)
+        for col in range(4):
+            x0 = 10 + col * 60
+            for row in range(6):
+                y0 = 8 + row * 48
+                grid[y0:y0 + 38, x0:x0 + 40] = 255
+        self.assertEqual(manga.text_direction(grid), "vertical")
+
+        # Ruby column immediately right of main column is detected and stripped
+        ruby_img = np.zeros((180, 90), dtype=np.uint8)
+        # Main column at x=[10:50], 4 full-size glyphs
+        for r in range(4):
+            ruby_img[10 + r * 42:46 + r * 42, 10:50] = 255
+        # Small furigana column at x=[58:72], 4 small glyphs
+        for r in range(4):
+            ruby_img[14 + r * 26:28 + r * 26, 58:72] = 255
+        cols, _gh = manga.split_vertical_columns(ruby_img)
+        self.assertEqual(manga.detect_ruby_columns(cols), {0})
+
+    def test_contextual_retry_clears_stale_translation_warning_but_keeps_ocr_review(self):
+        from contextlib import contextmanager
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from PIL import Image
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_dir = root / "in"
+            out_dir = root / "out"
+            tess_dir = root / "tess"
+            img_dir.mkdir()
+            tess_dir.mkdir()
+            (tess_dir / "jpn.traineddata").write_bytes(b"x")
+            (tess_dir / "jpn_vert.traineddata").write_bytes(b"x")
+            # Simple blank page; mock detect, OCR, and local_translation.server
+            Image.new("RGB", (400, 400), "#ffffff").save(img_dir / "01.png")
+            fake_crop = np.full((60, 60), 255, dtype=np.uint8)
+            fake_mask = np.zeros((100, 100), dtype=np.uint8)
+            fake_entries = [
+                ({"box": [10, 10, 110, 110], "text_box": [20, 20, 100, 100], "direction": "horizontal"}, fake_crop, fake_mask),
+                ({"box": [150, 10, 250, 110], "text_box": [160, 20, 240, 100], "direction": "horizontal"}, fake_crop, fake_mask),
+            ]
+            ocr_out = json.dumps([
+                {"id": "001-001", "text": "今日は晴れです", "confidence": 95},
+                {"id": "001-002", "text": "明日は雨です", "confidence": 95},
+            ])
+            calls = {"n": 0}
+
+            @contextmanager
+            def fake_server(_bin, _mod, _gpu):
+                def complete(prompt):
+                    calls["n"] += 1
+                    if "前後对白" in prompt or "前后对白" in prompt:
+                        return ("今天天气很好。" if prompt.rstrip().endswith("今日は晴れです") else "明天会下雨。"), False
+                    # First pass returns truncated warning on both
+                    return ("今天天气" if prompt.rstrip().endswith("今日は晴れです") else "明天会"), True
+                yield complete
+
+            def fake_detect(_rgb, _ref=None):
+                return [(dict(d), c, m) for d, c, m in fake_entries]
+
+            orig_reconcile = manga.reconcile_ocr
+
+            def mark_second_ocr_issue(item, **kwargs):
+                res = orig_reconcile(item, **kwargs)
+                if item["id"] == "001-002":
+                    item["needs_review"] = "检测到竖排横写数字（20）在 OCR 中缺失或错位，请核对原图。"
+                return res
+
+            args = SimpleNamespace(
+                input=img_dir, out=out_dir, cache=root, tessdata=tess_dir, node="node",
+                gpu_layers="0", glossary=None, direction="horizontal",
+                reference=None, review_layout=None, font=manga.DEFAULT_FONT,
+            )
+            with patch.object(manga, "detect", side_effect=fake_detect), \
+                 patch.object(manga, "_extract_bubble_ink", return_value=(fake_crop, fake_mask)), \
+                 patch.object(manga.subprocess, "check_output", return_value=ocr_out), \
+                 patch.object(manga.local_translation, "server", side_effect=fake_server):
+                # Inject OCR warning on 001-002 right before translation by wrapping detect? Simpler:
+                # have fake_entries[1] carry a pre-existing OCR review from reconcile_ocr or direct field.
+                fake_entries[1][0]["needs_review"] = "检测到竖排横写数字（20）在 OCR 中缺失或错位，请核对原图。"
+                proj = manga.build(args)
+            r1, r2 = proj["pages"][0]["regions"]
+            # 001-001: truncated warning cleared, enabled=True, zh_initial preserved
+            self.assertEqual(r1["zh"], "今天天气很好。")
+            self.assertEqual(r1["zh_initial"], "今天天气")
+            self.assertEqual(r1["note"], "")
+            self.assertEqual(r1["needs_review"], "")
+            self.assertTrue(r1["enabled"])
+            # 001-002: retry succeeded on translation, but genuine OCR review MUST stay and block embedding
+            self.assertEqual(r2["zh"], "明天会下雨。")
+            self.assertEqual(r2["zh_initial"], "明天会")
+            self.assertEqual(r2["note"], "")
+            self.assertIn("20", r2["needs_review"])
+            self.assertFalse(r2["enabled"])

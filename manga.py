@@ -3,6 +3,7 @@
 import argparse
 from contextlib import nullcontext
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from functools import lru_cache
 import hashlib
 from io import BytesIO
@@ -19,6 +20,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 import local_translation
+import semantic_review
 import subtitles
 from glossary import local_correction, parse_glossary, read_glossary
 
@@ -96,6 +98,11 @@ def text_direction(ink):
     if (len(columns) >= 3 and h >= glyph_h * 2.2 and h >= col_w * 2.2
             and across >= max(12, down * 1.5) and len(columns) > len(rows)
             and (not rows or col_gap >= row_gap * 1.2)):
+        return "vertical"
+    # Tall multi-column vertical grids (e.g. 4 cols x 6 rows) have horizontal row gaps
+    # between aligned characters, but inter-column gaps are much wider than row gaps.
+    if (h >= w * 1.12 and len(columns) >= 2 and h >= glyph_h * 2.2 and h >= col_w * 2.2
+            and col_gap >= glyph_h * 0.28 and (not rows or col_gap >= row_gap * 1.5)):
         return "vertical"
     if w > h * 2.1:
         return "horizontal"
@@ -288,6 +295,244 @@ def normalize_ocr(text):
     return text.strip()
 
 
+def split_vertical_columns(text_ink):
+    """Segment binary vertical-bubble ink into right-to-left column descriptors."""
+    proj = np.count_nonzero(text_ink, axis=0)
+    active = proj > 0
+    edges = np.flatnonzero(np.diff(np.r_[False, active, False]))
+    spans = [(int(a), int(b)) for a, b in zip(edges[::2], edges[1::2])]
+    if not spans:
+        return [], 30.0
+    glyph_h = _glyph_height(text_ink)
+    merged = [spans[0]]
+    for a, b in spans[1:]:
+        pa, pb = merged[-1]
+        if a - pb <= 2 and (b - pa) <= glyph_h * 1.30:
+            merged[-1] = (pa, b)
+        else:
+            merged.append((a, b))
+    cols = []
+    for a, b in merged:
+        sub = text_ink[:, a:b]
+        ys = np.flatnonzero(np.any(sub > 0, axis=1))
+        if not ys.size or b - a < 3:
+            continue
+        y0, y1 = int(ys[0]), int(ys[-1]) + 1
+        col_ink = text_ink[y0:y1, a:b]
+        cnt, _, stats, _ = cv2.connectedComponentsWithStats(col_ink, connectivity=8)
+        ch = [int(stats[i, cv2.CC_STAT_HEIGHT]) for i in range(1, cnt) if stats[i, cv2.CC_STAT_AREA] >= 6]
+        cols.append({
+            "x0": a, "x1": b, "y0": y0, "y1": y1,
+            "w": b - a, "h": y1 - y0,
+            "p85_h": float(np.percentile(ch, 85)) if ch else 0.0,
+            "max_h": max(ch, default=0),
+            "n_comp": len(ch),
+        })
+    cols.sort(key=lambda col: -col["x0"])
+    return cols, glyph_h
+
+
+def detect_ruby_columns(cols):
+    """Identify furigana (ruby) columns sitting immediately to the right of a wider main column."""
+    if len(cols) < 2:
+        return set()
+    max_w = max(col["w"] for col in cols)
+    main_widths = [col["w"] for col in cols if col["w"] >= max_w * 0.65]
+    main_w = float(np.median(main_widths)) if main_widths else float(max_w)
+    main_heights = [col["p85_h"] for col in cols if col["w"] >= max_w * 0.65 and col["p85_h"] > 0]
+    main_h = float(np.median(main_heights)) if main_heights else 25.0
+    ruby = set()
+    for index, col in enumerate(cols):
+        if index + 1 >= len(cols):
+            continue
+        left = cols[index + 1]
+        gap = col["x0"] - left["x1"]
+        overlap = min(col["y1"], left["y1"]) - max(col["y0"], left["y0"])
+        if (col["w"] <= main_w * 0.58
+                and 0.18 * main_h <= col["p85_h"] <= main_h * 0.65
+                and col["max_h"] <= main_h * 0.72
+                and left["w"] >= main_w * 0.68
+                and gap <= main_w * 0.65
+                and col["n_comp"] >= 2
+                and overlap >= col["h"] * 0.45):
+            ruby.add(index)
+    return ruby
+
+
+def trailing_dots_cut(col_ink, glyph_h):
+    """Return the y-cut above >=3 trailing tiny ellipsis dots in a vertical column, or None."""
+    cnt, _, stats, _ = cv2.connectedComponentsWithStats(col_ink, connectivity=8)
+    dots = []
+    non_dot_bottom = 0
+    for i in range(1, cnt):
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        top = int(stats[i, cv2.CC_STAT_TOP])
+        bot = top + bh
+        if max(bw, bh) <= max(10, glyph_h * 0.34) and area <= glyph_h * glyph_h * 0.15:
+            dots.append((top, bot))
+        else:
+            non_dot_bottom = max(non_dot_bottom, bot)
+    trailing = [dot for dot in dots if dot[0] >= non_dot_bottom - 2]
+    if len(trailing) >= 3 and non_dot_bottom >= glyph_h * 0.5:
+        return non_dot_bottom + 2
+    return None
+
+
+def find_tate_chu_yoko_patches(col_gray, col_ink, glyph_h):
+    """Find glyph rows in a vertical column made of 2 tall side-by-side narrow glyphs (e.g. 20, 30)."""
+    proj = np.count_nonzero(col_ink, axis=1)
+    active = proj > 0
+    edges = np.flatnonzero(np.diff(np.r_[False, active, False]))
+    patches = []
+    for y0, y1 in zip(edges[::2], edges[1::2]):
+        rh = int(y1 - y0)
+        if not (glyph_h * 0.65 <= rh <= glyph_h * 1.35):
+            continue
+        row_ink = col_ink[y0:y1, :]
+        xproj = np.count_nonzero(row_ink, axis=0) > 0
+        xedges = np.flatnonzero(np.diff(np.r_[False, xproj, False]))
+        xspans = [(int(a), int(b)) for a, b in zip(xedges[::2], xedges[1::2]) if b - a >= 4]
+        if len(xspans) != 2:
+            continue
+        valid = True
+        for a, b in xspans:
+            ys = np.flatnonzero(np.any(row_ink[:, a:b] > 0, axis=1))
+            if not ys.size:
+                valid = False
+                break
+            sh = int(ys[-1] - ys[0] + 1)
+            sw = b - a
+            if sh < rh * 0.78 or sw > rh * 0.65 or sw < rh * 0.22:
+                valid = False
+                break
+        if valid:
+            x0, x1 = xspans[0][0], xspans[-1][1]
+            patches.append((int(y0), int(y1), col_gray[y0:y1, x0:x1]))
+    return patches
+
+
+def _extract_bubble_ink(image_rgb, box, erasure):
+    """Extract clean grayscale and tight binary text_ink for a detected bubble."""
+    x, y, right, bottom = box
+    grey_patch = cv2.cvtColor(image_rgb[y:bottom, x:right], cv2.COLOR_RGB2GRAY)
+    ink = ((grey_patch < 161) & (cv2.dilate(erasure, np.ones((3, 3), np.uint8)) > 0)).astype(np.uint8) * 255
+    if not np.any(ink):
+        return None, None
+    ix, iy, iw, ih = cv2.boundingRect(ink)
+    text_ink = ink[iy:iy+ih, ix:ix+iw]
+    keep_gray = cv2.dilate(ink, np.ones((3, 3), np.uint8))
+    gray_clean = np.where(keep_gray > 0, grey_patch, 255).astype(np.uint8)[iy:iy+ih, ix:ix+iw]
+    return gray_clean, text_ink
+
+
+def _ocr_core(text):
+    return re.sub(r"[\s。、，．！？!?…・:：\-—「」『』（）()]+", "", semantic_review.normalized(text))
+
+
+def reconcile_ocr(item, *, clean_whole=None, col_results=None, tcy_results=None,
+                  cross_vert=None, had_ruby=False, had_trailing_dots=False, last_col_trimmed=False):
+    """Reconcile primary OCR with targeted secondary OCR passes and record provenance."""
+    primary_ja = item.get("ja", "")
+    primary_conf = int(item.get("confidence", 0))
+
+    def adopt(new_ja, new_conf):
+        if new_ja != primary_ja:
+            item.setdefault("ja_primary_ocr", primary_ja)
+            item.setdefault("ja_initial", primary_ja)
+            item["ja_recheck"] = new_ja
+        item["ja"] = new_ja
+        item["confidence"] = int(new_conf)
+
+    # 1. Cross-direction verification for suspicious horizontal bubbles
+    if cross_vert is not None:
+        v_ja = normalize_ocr(cross_vert.get("text", ""))
+        v_conf = int(cross_vert.get("confidence", 0))
+        if semantic_review.looks_cross_column_garble(primary_ja) and v_ja:
+            item["direction"] = "vertical"
+            adopt(v_ja, v_conf)
+            if v_conf < MIN_OCR_CONFIDENCE and not item.get("needs_review"):
+                item["needs_review"] = "横竖排二次 OCR 复核置信度偏低，请核对原图日文。"
+            return item
+        if v_ja and v_conf >= primary_conf + 12 and SequenceMatcher(None, _ocr_core(primary_ja), _ocr_core(v_ja)).ratio() < 0.45:
+            item["ja_recheck"] = v_ja
+            item["needs_review"] = "横竖排二次 OCR 存在分歧，请核对原图日文。"
+            return item
+
+    # 2. Ruby-stripped whole-crop pass
+    if had_ruby and clean_whole is not None:
+        cw_ja = normalize_ocr(clean_whole.get("text", ""))
+        cw_conf = int(clean_whole.get("confidence", 0))
+        if last_col_trimmed and cw_ja and not cw_ja.endswith("…"):
+            cw_ja += "…"
+        if cw_ja:
+            adopt(cw_ja, cw_conf)
+        elif cw_conf < MIN_OCR_CONFIDENCE:
+            item["confidence"] = cw_conf
+
+    # 3. Trailing-ellipsis dot-trimmed whole-crop pass (recovers dropped trailing columns)
+    elif had_trailing_dots and clean_whole is not None:
+        cw_ja = normalize_ocr(clean_whole.get("text", ""))
+        cw_conf = int(clean_whole.get("confidence", 0))
+        if last_col_trimmed and cw_ja and not cw_ja.endswith("…"):
+            cw_ja += "…"
+        p_core, c_core = _ocr_core(primary_ja), _ocr_core(cw_ja)
+        if c_core and cw_conf >= MIN_OCR_CONFIDENCE:
+            if (len(c_core) >= len(p_core) + 2
+                    and (not p_core or SequenceMatcher(None, p_core, c_core).find_longest_match().size >= max(2, int(len(p_core) * 0.55)))):
+                adopt(cw_ja, cw_conf)
+            elif cw_conf >= primary_conf + 6 and SequenceMatcher(None, p_core, c_core).ratio() >= 0.70:
+                adopt(cw_ja, cw_conf)
+
+    # 4. Multi-column per-column verification
+    if col_results:
+        parts = []
+        confs = []
+        for raw_text, conf, trimmed in col_results:
+            piece = normalize_ocr(raw_text)
+            if trimmed and piece and not piece.endswith("…"):
+                piece += "…"
+            parts.append(piece)
+            confs.append(int(conf))
+        col_ja = "".join(parts)
+        cur_ja = item.get("ja", "")
+        cur_conf = int(item.get("confidence", 0))
+        cur_core, col_core = _ocr_core(cur_ja), _ocr_core(col_ja)
+        non_empty_confs = [c for p, c in zip(parts, confs) if _ocr_core(p)]
+        if col_core and non_empty_confs:
+            col_mean = sum(non_empty_confs) / len(non_empty_confs)
+            min_col_conf = min(non_empty_confs)
+            all_read = all(_ocr_core(p) for p in parts)
+            longest = SequenceMatcher(None, cur_core, col_core).find_longest_match().size if cur_core else 0
+            if (all_read and min_col_conf >= 82 and col_mean >= cur_conf + 8
+                    and len(col_core) >= max(1, len(cur_core) - 1)):
+                adopt(col_ja, round(col_mean))
+            elif (len(col_core) >= len(cur_core) + 2 and min_col_conf >= MIN_OCR_CONFIDENCE
+                    and (not cur_core or longest >= max(3, int(len(cur_core) * 0.60)))):
+                adopt(col_ja, round(col_mean))
+            elif cur_conf >= MIN_OCR_CONFIDENCE and len(col_results) >= 2 and col_mean >= 70:
+                sim = SequenceMatcher(None, cur_core, col_core).ratio()
+                if sim < 0.60 and not item.get("needs_review"):
+                    item["ja_recheck"] = col_ja
+                    item["needs_review"] = "二次 OCR 复核存在分歧，请核对原图日文。"
+
+    # 5. Tate-chu-yoko horizontal 2-3 digit verification
+    if tcy_results:
+        cur_norm = semantic_review.normalized(item.get("ja", ""))
+        missing_nums = []
+        for raw_text, conf in tcy_results:
+            token = semantic_review.normalized(normalize_ocr(raw_text))
+            if re.fullmatch(r"[0-9]{2,3}", token) and int(conf) >= 80 and token not in cur_norm:
+                if token not in missing_nums:
+                    missing_nums.append(token)
+        if missing_nums:
+            item["ocr_missing_numbers"] = missing_nums
+            item["needs_review"] = f"检测到竖排横写数字（{'、'.join(missing_nums)}）在 OCR 中缺失或错位，请核对原图。"
+
+    return item
+
+
 def _tokenize_horizontal(paragraph):
     tokens = []
     pending_open = ""
@@ -472,6 +717,8 @@ def apply_region_edit(region, *, ja=None, zh=None, enabled=None, direction=None,
             region["ja_initial"] = region.get("ja", "")
         region["ja"] = ja
     if zh is not None:
+        if "zh_initial" not in region and region.get("zh") and zh != region.get("zh", ""):
+            region["zh_initial"] = region.get("zh", "")
         region["zh"] = zh
     if enabled is not None:
         region["enabled"] = bool(enabled)
@@ -818,6 +1065,10 @@ def collect_review_items(project, blocked=()):
                 kind, reason = "unmatched_candidate", needs_review
             elif "词表不一致" in note or "词表不一致" in needs_review:
                 kind, reason = "glossary_conflict", note or needs_review
+            elif "二次 OCR" in needs_review or "横写数字" in needs_review:
+                kind, reason = "ocr_divergence", needs_review
+            elif "疑似" in needs_review or "明显扩写" in needs_review:
+                kind, reason = "semantic_mismatch", needs_review
             elif note:
                 kind, reason = "translation_note", note
             elif region.get("manual_mask") and not reviewed:
@@ -877,6 +1128,7 @@ def build(args):
     with TemporaryDirectory() as scratch:
         scratch = Path(scratch)
         jobs = []
+        bubble_meta = {}
         for number, source in enumerate(sources, 1):
             location = args.out / f"{number:03}"
             location.mkdir(parents=True)
@@ -885,6 +1137,7 @@ def build(args):
                     raise ValueError(f"图片像素超过 2500 万：{source.name}")
                 image = ImageOps.exif_transpose(raw).convert("RGB")
             image.save(location / "original.png")
+            image_rgb = np.array(image)
             regions = []
             reference = None
             if args.reference:
@@ -892,7 +1145,7 @@ def build(args):
                     ref_img = ImageOps.exif_transpose(other).convert("RGB")
                     ref_img.save(location / "reference.png")
                     reference = np.array(ref_img)
-            entries = detect(np.array(image), reference)
+            entries = detect(image_rgb, reference)
             missing = []
             if layout is not None:
                 if source.name not in layout["pages"]:
@@ -910,6 +1163,8 @@ def build(args):
                 if args.direction != "auto":
                     entry["direction"] = args.direction
                 jobs.append(dict(id=key, image=str(crop_path), direction=entry["direction"], singleLine=crop.shape[1] >= 3 * crop.shape[0]))
+                gray_clean, text_ink = _extract_bubble_ink(image_rgb, data["box"], erasure)
+                bubble_meta[key] = (gray_clean, text_ink, crop_path)
             page = dict(file=source.name, size=list(image.size), regions=regions)
             if layout is not None:
                 page["missing_layout_ids"] = missing
@@ -928,6 +1183,113 @@ def build(args):
                 item.update(ja=cleaned, confidence=result["confidence"])
                 if raw_text != cleaned:
                     item["ja_raw_ocr"] = raw_text
+
+            # Pass 2: targeted secondary OCR for ruby stripping, trailing-dot recovery,
+            # multi-column checks, tate-chu-yoko digits, and cross-direction garble.
+            recheck_jobs = []
+            recheck_plan = {}
+            for key, item in items.items():
+                if not item["ja"] or "未匹配已复核" in (item.get("needs_review") or ""):
+                    continue
+                gray_clean, text_ink, crop_path = bubble_meta[key]
+                if gray_clean is None or text_ink is None:
+                    continue
+                plan = {
+                    "clean_whole_id": None, "col_ids": [], "tcy_ids": [], "cross_vert_id": None,
+                    "had_ruby": False, "had_trailing_dots": False, "last_col_trimmed": False,
+                }
+                if item["direction"] == "horizontal":
+                    h_ink, w_ink = text_ink.shape
+                    cols_gap = projection_gaps(text_ink, 0)
+                    if (args.direction == "auto"
+                            and (semantic_review.looks_cross_column_garble(item["ja"])
+                                 or (h_ink >= w_ink * 0.72 and len(cols_gap) >= 2 and item["confidence"] < 88))):
+                        cid = f"{key}__vcheck"
+                        recheck_jobs.append(dict(id=cid, image=str(crop_path), direction="vertical", singleLine=False))
+                        plan["cross_vert_id"] = cid
+                else:
+                    cols, gh = split_vertical_columns(text_ink)
+                    ruby = detect_ruby_columns(cols)
+                    main_indices = [i for i in range(len(cols)) if i not in ruby]
+                    cleaned_whole = gray_clean.copy()
+                    for ri in ruby:
+                        rc = cols[ri]
+                        cleaned_whole[rc["y0"]:rc["y1"], rc["x0"]:rc["x1"]] = 255
+                    trimmed_cuts = {}
+                    tcy_candidates = []
+                    for ci in main_indices:
+                        col = cols[ci]
+                        ck = text_ink[col["y0"]:col["y1"], col["x0"]:col["x1"]]
+                        cg = gray_clean[col["y0"]:col["y1"], col["x0"]:col["x1"]]
+                        cut = trailing_dots_cut(ck, gh)
+                        if cut is not None:
+                            cleaned_whole[col["y0"] + cut:col["y1"], col["x0"]:col["x1"]] = 255
+                            trimmed_cuts[ci] = cut
+                        for pi, (_py0, _py1, pgray) in enumerate(find_tate_chu_yoko_patches(cg, ck, gh)):
+                            tcy_candidates.append((ci, pi, pgray))
+                    plan["had_ruby"] = bool(ruby)
+                    plan["had_trailing_dots"] = bool(trimmed_cuts)
+                    plan["last_col_trimmed"] = bool(main_indices and main_indices[-1] in trimmed_cuts)
+                    if ruby or trimmed_cuts:
+                        cw_path = scratch / f"{key}__cw.png"
+                        pad = cv2.copyMakeBorder(cleaned_whole, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+                        if gh < 24:
+                            pad = cv2.resize(pad, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+                        Image.fromarray(pad).save(cw_path)
+                        cid = f"{key}__cw"
+                        recheck_jobs.append(dict(id=cid, image=str(cw_path), direction="vertical", singleLine=False))
+                        plan["clean_whole_id"] = cid
+                    if len(main_indices) >= 2 and (item["confidence"] < 88 or ruby or trimmed_cuts):
+                        for ci in main_indices:
+                            col = cols[ci]
+                            cg = gray_clean[col["y0"]:col["y1"], col["x0"]:col["x1"]]
+                            cut = trimmed_cuts.get(ci)
+                            if cut is not None:
+                                cg = cg[:cut, :]
+                            col_path = scratch / f"{key}__c{ci}.png"
+                            pad = cv2.copyMakeBorder(cg, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=255)
+                            if gh < 26:
+                                pad = cv2.resize(pad, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+                            Image.fromarray(pad).save(col_path)
+                            cid = f"{key}__c{ci}"
+                            recheck_jobs.append(dict(id=cid, image=str(col_path), direction="vertical", singleLine=False))
+                            plan["col_ids"].append((cid, cut is not None))
+                    for ci, pi, pgray in tcy_candidates:
+                        tp = scratch / f"{key}__tcy_{ci}_{pi}.png"
+                        pad = cv2.copyMakeBorder(pgray, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+                        pad = cv2.resize(pad, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+                        Image.fromarray(pad).save(tp)
+                        cid = f"{key}__tcy_{ci}_{pi}"
+                        recheck_jobs.append(dict(id=cid, image=str(tp), direction="horizontal", singleLine=True))
+                        plan["tcy_ids"].append(cid)
+                if plan["clean_whole_id"] or plan["col_ids"] or plan["tcy_ids"] or plan["cross_vert_id"]:
+                    recheck_plan[key] = plan
+
+            if recheck_jobs:
+                recheck_req = scratch / "ocr-recheck.json"
+                subtitles.save(recheck_req, recheck_jobs)
+                recheck_cmd = [args.node, str(ROOT / "manga_ocr/worker.mjs"), str(recheck_req), str(args.tessdata.resolve())]
+                recheck_map = {
+                    res["id"]: res
+                    for res in json.loads(subprocess.check_output(recheck_cmd, encoding="utf-8", timeout=300))
+                }
+                for key, plan in recheck_plan.items():
+                    reconcile_ocr(
+                        items[key],
+                        clean_whole=recheck_map.get(plan["clean_whole_id"]) if plan["clean_whole_id"] else None,
+                        col_results=[
+                            (recheck_map[cid]["text"], recheck_map[cid]["confidence"], trimmed)
+                            for cid, trimmed in plan["col_ids"] if cid in recheck_map
+                        ] or None,
+                        tcy_results=[
+                            (recheck_map[cid]["text"], recheck_map[cid]["confidence"])
+                            for cid in plan["tcy_ids"] if cid in recheck_map
+                        ] or None,
+                        cross_vert=recheck_map.get(plan["cross_vert_id"]) if plan["cross_vert_id"] else None,
+                        had_ruby=plan["had_ruby"],
+                        had_trailing_dots=plan["had_trailing_dots"],
+                        last_col_trimmed=plan["last_col_trimmed"],
+                    )
     glossary = parse_glossary(read_glossary(args.glossary)) if args.glossary else []
     if glossary:
         for item in items.values():
@@ -937,12 +1299,14 @@ def build(args):
             if changes:
                 item["ja_ocr"] = item["ja"]
                 item["ja"] = corrected
-    cues = [dict(id=item["id"], ja=item["ja"]) for item in items.values() if item["ja"] and not item.get("needs_review")]
+    cues = [dict(id=item["id"], ja=item["ja"]) for item in items.values()
+            if item["ja"] and "未匹配已复核" not in (item.get("needs_review") or "")]
     if on_progress:
         on_progress(3, f"正在翻译 {len(cues)} 条对白")
     binary, model = local_translation.installed_paths(args.cache)
     with (local_translation.server(binary, model, args.gpu_layers) if cues else nullcontext()) as complete:
         if cues:
+            ocr_reviews = {key: (item.get("needs_review") or "").strip() for key, item in items.items()}
             translations = local_translation.translate(
                 complete, dict(request_id="manga", cues=cues, context=[], glossary=glossary),
                 enforce_terms=bool(glossary), kind="manga",
@@ -950,10 +1314,66 @@ def build(args):
             for translated in translations["cues"]:
                 item = items[translated["id"]]
                 note = translated["note"].strip()
-                ok = item["confidence"] >= MIN_OCR_CONFIDENCE and "待复核" not in translated["zh"] and not note
+                existing_review = ocr_reviews.get(item["id"], "")
+                ok = (item["confidence"] >= MIN_OCR_CONFIDENCE and "待复核" not in translated["zh"]
+                      and not note and not existing_review)
                 item.update(zh=translated["zh"], note=note, enabled=ok)
-                if not ok and not item.get("needs_review"):
+                if not ok and not existing_review:
                     item["needs_review"] = note or "OCR 置信度偏低，待复核。"
+
+            # Contextual semantic verification for translated regions with semantic/note warnings
+            for page in project["pages"]:
+                page_regions = page["regions"]
+                for idx, item in enumerate(page_regions):
+                    if not item.get("ja") or not item.get("zh") or "待复核" in item["zh"]:
+                        continue
+                    issues = semantic_review.manga_semantic_issues(item["ja"], item["zh"])
+                    if not issues and not item.get("note"):
+                        continue
+                    prev_item = page_regions[idx - 1] if idx > 0 else None
+                    next_item = page_regions[idx + 1] if idx + 1 < len(page_regions) else None
+                    prev_ja = prev_item["ja"] if prev_item and prev_item.get("ja") else ""
+                    next_ja = next_item["ja"] if next_item and next_item.get("ja") else ""
+                    first_zh = item["zh"]
+                    retry = local_translation.translate_manga_with_context(
+                        complete, dict(id=item["id"], ja=item["ja"]),
+                        prev_ja=prev_ja, next_ja=next_ja,
+                        glossary=glossary, enforce_terms=bool(glossary),
+                    )
+                    retry_issues = semantic_review.manga_semantic_issues(item["ja"], retry["zh"])
+                    borrowed = False
+                    for nb in (prev_item, next_item):
+                        if (nb and nb.get("zh") and nb.get("ja")
+                                and SequenceMatcher(None, _ocr_core(item["ja"]), _ocr_core(nb["ja"])).ratio() < 0.45
+                                and semantic_review.borrows_from_neighbor(retry["zh"], nb["zh"])):
+                            borrowed = True
+                            break
+                    ocr_review = ocr_reviews.get(item["id"], "")
+                    if (retry["zh"] and "待复核" not in retry["zh"]
+                            and not retry["note"].strip() and not retry_issues and not borrowed):
+                        if retry["zh"] != first_zh:
+                            item.setdefault("zh_initial", first_zh)
+                        item["zh"] = retry["zh"]
+                        item["note"] = ""
+                        # Clear stale translation-stage warning while keeping any valid OCR review or low-conf flag.
+                        if ocr_review:
+                            item["needs_review"] = ocr_review
+                            item["enabled"] = False
+                        elif item["confidence"] >= MIN_OCR_CONFIDENCE:
+                            item["needs_review"] = ""
+                            item["enabled"] = True
+                        else:
+                            item["needs_review"] = "OCR 置信度偏低，待复核。"
+                            item["enabled"] = False
+                    else:
+                        final_issues = issues or retry_issues
+                        if final_issues:
+                            item["enabled"] = False
+                            reason = final_issues[0][1]
+                            if not item.get("needs_review"):
+                                item["needs_review"] = reason
+                            elif reason not in item["needs_review"]:
+                                item["needs_review"] = f"{item['needs_review']} {reason}"
     subtitles.save(args.out / "pages.json", project)
     return project
 

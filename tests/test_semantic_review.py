@@ -94,3 +94,72 @@ class SemanticReviewTests(unittest.TestCase):
                 "我在《Love Live! Sunshine!!》的 Aqours 活动，", 4000, 8000),
         ]
         self.assertEqual(findings(titles), {})
+
+    def test_manga_semantic_issues_catches_numbers_negation_mood_and_expansion(self):
+        from semantic_review import borrows_from_neighbor, looks_cross_column_garble, manga_semantic_issues
+
+        # Number mismatch vs valid Arabic/Chinese numeral preservation
+        num_issues = manga_semantic_issues("患者は20歳の男性 30分前に転倒", "这位男性大约3分钟前摔倒了。")
+        self.assertEqual([k for k, _ in num_issues], ["number_mismatch"])
+        self.assertEqual(manga_semantic_issues("患者は20歳の男性 30分前に転倒", "患者是二十岁男性，三十分钟前摔倒。"), [])
+
+        # Swapped numbers across units, substring false matches, and same-unit order swaps must be caught
+        self.assertEqual(
+            [k for k, _ in manga_semantic_issues("患者は20歳の男性 30分前に転倒", "患者是30岁的男性，20分钟前摔倒了。")],
+            ["number_mismatch"],
+        )
+        self.assertEqual(
+            [k for k, _ in manga_semantic_issues("20分前に転倒", "120分钟前摔倒了。")],
+            ["number_mismatch"],
+        )
+        self.assertEqual(
+            [k for k, _ in manga_semantic_issues("カンチョーしたら42点 採血したら12点", "灌肠一次12点，抽血一次42点。")],
+            ["number_mismatch"],
+        )
+        self.assertEqual(
+            [k for k, _ in manga_semantic_issues("カンチョーしたら42点 採血したら12点", "灌肠一次12分，抽血一次42分。")],
+            ["number_mismatch"],
+        )
+        self.assertEqual(
+            [k for k, _ in manga_semantic_issues("10分前に42点取った", "42分钟前拿了10分。")],
+            ["number_mismatch"],
+        )
+        self.assertEqual(manga_semantic_issues("20円と30円", "二十日元和三十日元"), [])
+        self.assertEqual(
+            [k for k, _ in manga_semantic_issues("20円と30円", "三十日元和二十日元")],
+            ["number_mismatch"],
+        )
+        # Equivalent time conversions must NOT false-positive
+        self.assertEqual(manga_semantic_issues("30分前に転倒", "半小时前摔倒了。"), [])
+        self.assertEqual(manga_semantic_issues("60分後に到着", "一小时后到达。"), [])
+        self.assertEqual(manga_semantic_issues("1時間半かかった", "花了一个半小时。"), [])
+
+        # "Until just now" past tense reversed into still ongoing
+        self.assertEqual(
+            [k for k, _ in manga_semantic_issues("うんさっきまで当直だったから", "因为直到现在还在值夜班呢")],
+            ["tense_mismatch"],
+        )
+        self.assertEqual(manga_semantic_issues("うんさっきまで当直だったから", "嗯，因为刚才一直在值夜班。"), [])
+
+        # Dropped negation vs preserved negation
+        neg_issues = manga_semantic_issues("医者になりたいって思った事ないのよ…", "我一直都想成为一名医生。")
+        self.assertEqual([k for k, _ in neg_issues], ["negation_mismatch"])
+        self.assertEqual(manga_semantic_issues("医者になりたいって思った事ないのよ…", "我从来没想过要当医生……"), [])
+        # Double negation / rhetorical must not false-positive
+        self.assertEqual(manga_semantic_issues("行くしかない", "只能去了。"), [])
+
+        # Declarative statement turned into a question
+        mood_issues = manga_semantic_issues("さっきまで当直だったから", "刚才还是值夜班的时候吗？")
+        self.assertEqual([k for k, _ in mood_issues], ["mood_mismatch"])
+        self.assertEqual(manga_semantic_issues("さっきまで当直だったから", "因为刚才一直在值夜班。"), [])
+
+        # Short non-sentence token over-expanded
+        exp_issues = manga_semantic_issues("永大出", "永大出在今天的比赛中表现非常出色赢得了全场欢呼")
+        self.assertEqual([k for k, _ in exp_issues], ["over_expansion"])
+        self.assertEqual(manga_semantic_issues("永大出", "永大出"), [])
+
+        # Cross-column garble and neighbor borrowing helpers
+        self.assertTrue(looks_cross_column_garble("バ30男患イ分性者ク程!!はで前 20 転に歳倒の"))
+        self.assertFalse(looks_cross_column_garble("患者は20歳の男性です"))
+        self.assertTrue(borrows_from_neighbor("他说这件事情绝对不可能办到", "这件事绝对不可能办到啊"))
+        self.assertFalse(borrows_from_neighbor("因为刚才在值夜班", "看起来很困啊，齐藤"))
