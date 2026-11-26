@@ -37,6 +37,11 @@ from glossary import cue_term_hints, glossary_tsv, merge_terms, parse_glossary, 
 from web_jobs import JobStore, has_draft, media_snapshot, public_job
 
 
+MAX_AUDIO_SECONDS = share_video.MAX_FULL_MS // 1000
+MAX_VIDEO_SECONDS = 1800
+LOCAL_DRAFT_READY = 3
+
+
 class EpisodeSelection(BaseModel):
     series_id: str = Field(min_length=1, max_length=32)
     number: int = Field(ge=0, le=9999, strict=True)
@@ -46,7 +51,8 @@ class EpisodeSelection(BaseModel):
 class NewProject(BaseModel):
     media: str
     start: float = Field(ge=0, le=86400, allow_inf_nan=False)
-    duration: float = Field(ge=10, le=1800, allow_inf_nan=False)
+    duration: float = Field(ge=1, le=MAX_AUDIO_SECONDS, allow_inf_nan=False)
+    entire_audio: bool = False
     neon: bool = False
     local_translation: bool = False
     radio_episode: EpisodeSelection | None = None
@@ -501,8 +507,19 @@ def create_app(root, output=None):
 
     def share_peaks(file, source, settings):
         stat = file.stat()
+        start, end = share_video.effective_range(settings, source)
         return waveform(file, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, source.get("audio_track", 0),
-                        settings.start_ms, settings.end_ms - settings.start_ms)
+                        start, end - start)
+
+    def share_layout(path, source, override=None):
+        raw = override
+        if raw is None:
+            style_file = path / "caption-layout.json"
+            raw = subtitles.read(style_file) if style_file.is_file() else caption_layout.default_audio_layout()
+        try:
+            return caption_layout.validate(raw, source["duration_ms"])
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
 
     @app.get("/api/projects/{project}/share-video")
     def get_share(project: str):
@@ -510,10 +527,18 @@ def create_app(root, output=None):
             _, directory, source, _ = share_context(project)
             file = directory / "settings.json"
             start = source["start_ms"]
-            settings = subtitles.read(file) if file.is_file() else dict(
-                start_ms=start, end_ms=start + min(source["duration_ms"], 60_000),
-                title=share_title(project, source)[0][:100], cover=None, captions="bilingual", speakers=True,
-            )
+            if file.is_file():
+                saved = subtitles.read(file)
+                saved.setdefault("scope", "clip")
+                saved.setdefault("credit", "")
+                saved.setdefault("credit_ms", 5000)
+                settings = share_video.Settings(**saved).model_dump()
+            else:
+                settings = share_video.Settings(
+                    scope="clip", start_ms=start, end_ms=start + min(source["duration_ms"], 60_000),
+                    title=share_title(project, source)[0][:100], credit="", credit_ms=5000,
+                    cover=None, captions="layout", speakers=True,
+                ).model_dump()
             return {"settings": settings, "job": share_job(directory)}
 
     @app.put("/api/projects/{project}/share-video")
@@ -546,32 +571,36 @@ def create_app(root, output=None):
             share_options(settings, source, directory)
             if file is None:
                 raise HTTPException(404, "找不到工程使用的音频。")
+            layout = share_layout(path, source, body.layout)
             rows = subtitles.merged_cues(*load_editing(path), require_chinese=False)
             title, series = share_title(project, source)
         try:
             peaks = share_peaks(file, source, settings)
-            base = share_video.base_image(settings, directory, title, series, peaks)
-            at = min(max(body.at_ms - settings.start_ms, 0), settings.end_ms - settings.start_ms - 1)
-            text = next((item["text"] for item in share_video.caption_rows(rows, settings)
-                         if item["start_ms"] <= at < item["end_ms"]), "")
-            return Response(share_video.jpeg(share_video.frame(base, text)), media_type="image/jpeg",
-                            headers={"Cache-Control": "no-store"})
+            timeline, active_layers = share_video.build_timeline(rows, source, settings, layout)
+            base = share_video.base_image(settings, directory, title, series, peaks, has_layers=bool(active_layers))
+            range_start, range_end = share_video.effective_range(settings, source)
+            at = min(max(body.at_ms - range_start, 0), range_end - range_start - 1)
+            state = share_video.state_at(timeline, at)
+            return Response(share_video.jpeg(share_video.compose_frame(base, state, active_layers)),
+                            media_type="image/jpeg", headers={"Cache-Control": "no-store"})
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         except (OSError, subprocess.SubprocessError) as error:
             raise HTTPException(422, "无法读取选段音频来生成预览。") from error
 
-    def encode_share(directory, job, file, source, snapshot, settings, rows, title, series):
+    def encode_share(directory, job, file, source, snapshot, settings, layout, rows, title, series):
         result = job
         try:
             if media_snapshot(file) != snapshot:
                 raise ValueError("音频源文件已修改，请重新选择素材。")
             peaks = share_peaks(file, source, settings)
-            base = share_video.base_image(settings, directory, title, series, peaks)
-            captions = share_video.caption_rows(rows, settings)
+            timeline, active_layers = share_video.build_timeline(rows, source, settings, layout)
+            base = share_video.base_image(settings, directory, title, series, peaks, has_layers=bool(active_layers))
+            captions = share_video.caption_rows(rows, source, settings, layout)
             destination = directory / "renders" / job["id"]
             with TemporaryDirectory(prefix="render-", dir=directory) as temp:
-                video = share_video.render(ffmpeg, file, source.get("audio_track", 0), settings, captions, base, Path(temp))
+                video = share_video.render(ffmpeg, file, source.get("audio_track", 0), source, settings,
+                                           timeline, active_layers, base, Path(temp))
                 if media_snapshot(file) != snapshot:
                     raise ValueError("音频源文件在导出期间已修改，请重新导出。")
                 ready = Path(temp) / "result"
@@ -581,7 +610,9 @@ def create_app(root, output=None):
                     subtitles.write(ready / "captions.srt", subtitles.srt(captions, lambda row: row["text"]))
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 ready.rename(destination)
-            result = dict(job, state="done", has_captions=bool(captions))
+            range_start, range_end = share_video.effective_range(settings, source)
+            result = dict(job, state="done", has_captions=bool(captions), scope=settings.scope,
+                          duration_ms=range_end - range_start)
         except ValueError as error:
             result = dict(job, state="error", error=str(error))
         except (OSError, subprocess.SubprocessError):
@@ -602,14 +633,15 @@ def create_app(root, output=None):
                 raise HTTPException(404, "找不到工程使用的音频。")
             if share_running:
                 raise HTTPException(409, "已有视频正在导出，请稍后重试。")
+            layout = share_layout(path, source)
             rows = subtitles.merged_cues(*load_editing(path), require_chinese=False)
             title, series = share_title(project, source)
             snapshot = media_snapshot(file)
-            job = dict(id=uuid4().hex[:12], state="running", has_captions=False)
+            job = dict(id=uuid4().hex[:12], state="running", has_captions=False, scope=settings.scope)
             subtitles.save(directory / "settings.json", settings.model_dump())
             subtitles.save(directory / "latest.json", job)
             share_running.add(job["id"])
-            share_pool.submit(encode_share, directory, job, file, source, snapshot, settings, rows, title, series)
+            share_pool.submit(encode_share, directory, job, file, source, snapshot, settings, layout, rows, title, series)
             return job
 
     @app.get("/api/projects/{project}/share-video/status")
@@ -957,8 +989,7 @@ def create_app(root, output=None):
         if updates:
             save_editing(folder, manual_edits)
 
-    def publish_local_translation(folder):
-        translation_run = folder / "local-translation"
+    def publish_local_translation(folder, translation_run):
         draft = translation_run / "translated"
         translated_rows, translated_edits = subtitles.load_project(draft)
         translated_notes = {item["id"]: item["note"] for item in translated_edits["cues"]}
@@ -1002,6 +1033,11 @@ def create_app(root, output=None):
             job = jobs[job_id]
         body = NewProject.model_validate(job["request"])
         folder = output / job["project"]
+        run_version = (job.get("local_translation_version") if job["completed"] >= LOCAL_DRAFT_READY
+                       else local_translation.PROMPT_VERSION)
+        # Old completed stages can still publish their existing draft. An unfinished
+        # translation uses a directory tied to the current prompt, keeping the old batches intact.
+        translation_run = folder / (f"local-translation-v{run_version}" if run_version is not None else "local-translation")
         script = Path(__file__).with_name("subtitles.py")
         env = os.environ.copy()
         libs = str(cache / "asr-libs")
@@ -1036,7 +1072,7 @@ def create_app(root, output=None):
             ])
         elif body.local_translation:
             steps.extend([
-                ("正在本地分批翻译", ["batch-translate", "--run", str(folder / "local-translation"),
+                ("正在本地分批翻译", ["batch-translate", "--run", str(translation_run),
                                   "--local-model", str(translation_model), "--llama-server", str(llama_server),
                                   "--gpu-layers", translation_gpu_layers, "--batch-size", "12", *repair_args,
                                   *glossary_args]),
@@ -1070,7 +1106,7 @@ def create_app(root, output=None):
                             subtitles.load_project(draft)
                             draft.rename(folder)
                 elif args[0] == "publish-local":
-                    publish_local_translation(folder)
+                    publish_local_translation(folder, translation_run)
                 elif args[0] == "recheck-gaps" and cuda_recheck:
                     try:
                         run_step([*args, "--device", "cuda"], folder, cuda_env)
@@ -1090,7 +1126,8 @@ def create_app(root, output=None):
                             episode["title"] = " ".join(episode["title"].split())
                             catalog["episodes"][job["project"]] = episode
                             subtitles.save(radio_file, catalog)
-                    job = store.save(job, completed=index + 1, available=True)
+                    fields = {"local_translation_version": run_version} if args[0] == "batch-translate" else {}
+                    job = store.save(job, completed=index + 1, available=True, **fields)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             with lock:
                 store.save(job, state="error", error=str(error), available=has_draft(folder))
@@ -1107,6 +1144,19 @@ def create_app(root, output=None):
         file = media_files().get(body.media)
         if file is None:
             raise HTTPException(404, "请先选择原片。")
+        audio = is_audio(file)
+        if body.entire_audio:
+            if not audio:
+                raise HTTPException(422, "仅音频素材支持处理整段。")
+            try:
+                duration = audio_media.duration_seconds(ffmpeg, file)
+            except (OSError, subprocess.SubprocessError, ValueError) as error:
+                raise HTTPException(422, "无法读取音频时长，请手动填写处理范围。") from error
+            if not 1 <= duration <= MAX_AUDIO_SECONDS:
+                raise HTTPException(422, "完整音频需在 1 秒至 2 小时内。")
+            body = body.model_copy(update={"start": 0, "duration": duration})
+        elif body.duration < 10 or (not audio and body.duration > MAX_VIDEO_SECONDS):
+            raise HTTPException(422, "音频选段支持 10 秒至 2 小时。" if audio else "视频选段支持 10 秒至 30 分钟。")
         if body.neon and body.local_translation:
             raise HTTPException(422, "只能选择一种翻译方式。")
         if body.local_translation and not (llama_server.is_file() and translation_model.is_file()):

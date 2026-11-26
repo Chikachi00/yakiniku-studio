@@ -64,6 +64,8 @@ def validate(rows):
 
 
 SAMPLE_RATE = 16000
+LONG_AUDIO_SECONDS = 1800
+TRANSCRIPTION_BLOCK_SECONDS = 300
 
 
 def extract_audio(video, ffmpeg, track, start, duration, wav):
@@ -121,25 +123,38 @@ def transcribe(a):
     offset = round(a.start * 1000)
     terms = parse_glossary(read_glossary(a.glossary)) if getattr(a, "glossary", None) else []
     prompt = " ".join(filter(None, [a.prompt, recognition_prompt(terms)]))
-    samples = read_audio(a.video, a.ffmpeg, a.track, a.start, a.duration)
     model = WhisperModel(a.model, device=a.device,
                          compute_type="int8" if a.device == "cpu" else "int8_float16",
                          cpu_threads=a.threads)
-    segments, info = model.transcribe(samples, language="ja", task="transcribe",
-                                      beam_size=5, vad_filter=True, word_timestamps=a.word_timestamps,
-                                      condition_on_previous_text=False, initial_prompt=prompt)
+    long_audio = a.duration is not None and a.duration > LONG_AUDIO_SECONDS
+    starts = range(0, math.ceil(a.duration), TRANSCRIPTION_BLOCK_SECONDS) if long_audio else (0,)
     rows = []
-    for seg in segments:
-        if not seg.text.strip():
+    duration_ms = 0
+    for first in starts:
+        last = min(first + TRANSCRIPTION_BLOCK_SECONDS, a.duration) if long_audio else a.duration
+        left = max(0, first - 3) if long_audio else 0
+        right = min(a.duration, last + 3) if long_audio else last
+        samples = read_audio(a.video, a.ffmpeg, a.track, a.start + left, None if right is None else right - left)
+        if not samples.size:
             continue
-        rows.append(dict(id=f"u{len(rows)+1:04}", start_ms=offset+round(seg.start*1000),
-                         end_ms=offset+round(seg.end*1000), ja=seg.text.strip(),
-                         avg_logprob=seg.avg_logprob, no_speech_prob=seg.no_speech_prob,
-                         words=[dict(text=w.word, start_ms=offset+round(w.start*1000),
-                                     end_ms=offset+round(w.end*1000)) for w in seg.words or []]))
+        block_offset = offset + round(left * 1000)
+        segments, info = model.transcribe(samples, language="ja", task="transcribe", beam_size=5,
+                                          vad_filter=True, word_timestamps=a.word_timestamps,
+                                          condition_on_previous_text=False, initial_prompt=prompt)
+        duration_ms = max(duration_ms, round((left + info.duration) * 1000))
+        for seg in segments:
+            if not seg.text.strip() or (long_audio and not first <= left + (seg.start + seg.end) / 2 < last):
+                continue
+            rows.append(dict(id=f"u{len(rows)+1:04}", start_ms=block_offset+round(seg.start*1000),
+                             end_ms=block_offset+round(seg.end*1000), ja=seg.text.strip(),
+                             avg_logprob=seg.avg_logprob, no_speech_prob=seg.no_speech_prob,
+                             words=[dict(text=w.word, start_ms=block_offset+round(w.start*1000),
+                                         end_ms=block_offset+round(w.end*1000)) for w in seg.words or []]))
+    if long_audio:
+        rows.sort(key=lambda row: row["start_ms"])
     validate(rows)
     source = dict(schema=1, media=a.video.name, media_size=a.video.stat().st_size,
-                  audio_track=a.track, start_ms=offset, duration_ms=round(info.duration*1000),
+                  audio_track=a.track, start_ms=offset, duration_ms=duration_ms,
                   model=Path(a.model).name, language="ja", prompt=prompt, cues=rows)
     if getattr(a, "media_id", None):
         source["media_id"] = a.media_id
@@ -322,6 +337,10 @@ def recheck_gaps(a):
             right = min(last, left + 6000)
             decode_start = max(first, left - 500)
             decode_end = min(last, right + 500)
+            if (end_ms - start_ms > LONG_AUDIO_SECONDS * 1000 and (short_windows or overlap_model)
+                    and not speech_in_window(spans, decode_start, decode_end, margin=0)
+                    and not speech_in_window(alternate_speech, decode_start, decode_end, margin=0)):
+                continue
             if independent is not None:
                 sample_start, sample_end = ((point - start_ms) * SAMPLE_RATE // 1000
                                             for point in (decode_start, decode_end))

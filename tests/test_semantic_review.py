@@ -8,6 +8,12 @@ def cue(identifier, ja, zh, start=0, end=1000):
 
 
 class SemanticReviewTests(unittest.TestCase):
+    def test_colloquial_impossibility_flags_an_affirmative_translation(self):
+        ja = "今から撮影しても間に合うわけねだろ!"
+        self.assertEqual(findings([cue("a", ja, "现在拍摄，应该还来得及吧！")])["a"][0]["kind"], "polarity")
+        for zh in ("现在拍摄，怎么可能来得及！", "现在拍摄，肯定来不及！", "现在拍摄，不能来得及。"):
+            self.assertEqual(findings([cue("a", ja, zh)]), {})
+
     def test_rhetorical_accusation_and_colloquial_affirmation(self):
         draft = [cue("a", "犯人じゃないか、コラ!", "这不是犯人吧！"),
                  cue("b", "たりめえだ", "不可能的", 1500, 2500)]

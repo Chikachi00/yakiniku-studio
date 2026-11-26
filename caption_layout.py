@@ -12,6 +12,28 @@ STYLES = ("Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColo
 ALIGN = {"left": 4, "center": 5, "right": 6}
 
 
+def default_audio_layout():
+    """Default 16:9 bottom-zone subtitle layers shared by audio preview and share videos."""
+    return {
+        "version": 1,
+        "aspect": 16 / 9,
+        "layers": [
+            {
+                "id": "zh", "kind": "zh", "name": "简中字幕", "font": "Microsoft YaHei",
+                "size": 38, "fill": "#ffffff", "stroke": "#222222", "outline": 2, "shadow": 1,
+                "align": "center", "x": 0.5, "y": 0.73, "bold": True, "enabled": True,
+                "text": "", "startMs": 0, "endMs": 0,
+            },
+            {
+                "id": "ja", "kind": "ja", "name": "日语字幕", "font": "Microsoft YaHei",
+                "size": 30, "fill": "#f3dce6", "stroke": "#222222", "outline": 2, "shadow": 1,
+                "align": "center", "x": 0.5, "y": 0.84, "bold": False, "enabled": True,
+                "text": "", "startMs": 0, "endMs": 0,
+            },
+        ],
+    }
+
+
 def validate(data, duration):
     if (not isinstance(data, dict) or set(data) != {"version", "aspect", "layers"}
             or type(data["version"]) is not int or data["version"] != 1):

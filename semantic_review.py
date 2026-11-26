@@ -68,6 +68,12 @@ NEGATED_ACTIONS = (
 JA_NEGATIVE_END = r"(?:ていません|てません|でいません|でません|ていない|てない|でいない|でない|ません|なかった)(?:よ|ね|よね)?[!。]*$"
 ZH_UNASSERTED_ACTION = re.compile(r"[不没未别无非甭吗么?？]|能否|是否|差点|忘记|忘了|想要|打算|准备|本该|本想|应该")
 ZH_SYNONYMS = re.compile(r"一目了然|简单明了|容易理解|容易看懂|通俗易懂")
+JA_NO_CHANCE = r"(?:わけ|訳)(?:が|は)?(?:ない|ね[えぇー]?)(?:だろ(?:う)?|でしょ(?:う)?|よ|な|ぞ)?[!。?…\s]*$"
+ZH_NEGATED_CHANCE = re.compile(r"不可能|没有可能|没可能|不会|不能|不一定|绝无可能|别想|不见得|来不及|赶不上|怎么(?:可能|会|能)?|岂能|不\s*$")
+POSSIBILITY_RULES = (
+    (r"間に合う", r"(?:应该|肯定|大概|当然)?\s*(?:还是|还|是)?\s*(?:可以|能够|能)?\s*(?:来得及|赶得上)(?:的|吧|啊|呀|呢|了)*[。！？!?]*$", "怎么可能来得及！"),
+    (r"忘れ(?:ら)?れる", r"(?:其实)?(?:也是|是)?\s*(?:能够|可以|能)\s*(?:被)?(?:遗忘|忘记|忘掉)(?:的|吧|啊|呀|呢|了)*[。！？!?]*$", "怎么可能忘得掉！"),
+)
 
 
 def normalized(text):
@@ -78,7 +84,23 @@ def characters(text):
     return "".join(char for char in text.casefold() if char.isalnum())
 
 
+def reversed_possibility(ja, zh):
+    """Return the start and correction of a clear reversal at the end of a cue."""
+    ja, zh = normalized(ja), zh.strip()
+    for action, positive, replacement in POSSIBILITY_RULES:
+        if not re.search(action + JA_NO_CHANCE, ja):
+            continue
+        match = re.search(positive, zh)
+        if match:
+            prefix = re.split(r"[，,。；;!?！？，]", zh[:match.start()])[-1]
+            if not ZH_NEGATED_CHANCE.search(prefix):
+                return match.start(), replacement
+    return None
+
+
 def polarity(ja, zh):
+    if reversed_possibility(ja, zh):
+        return "polarity", "疑似译反了。日语用「わけがない」否定可能性，简中写成了有可能。"
     if JA_OF_COURSE.fullmatch(ja) and ZH_IMPOSSIBLE.search(zh):
         return "polarity", "疑似反义误译。日语在表示理所当然，简中译成了不可能。"
     if (JA_RHETORICAL.search(ja) and JA_EMPHASIS.search(ja)

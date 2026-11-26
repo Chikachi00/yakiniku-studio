@@ -17,31 +17,38 @@ const base = {
   align: 'center' as const, x: 0.5, bold: true, enabled: true, text: '', startMs: 0, endMs: 0,
 }
 const position = { ja: 0.13, zh: 0.19, note: 0.83, card: 0.45 }
+const audioPosition = { ja: 0.84, zh: 0.73, note: 0.12, card: 0.45 }
 const labels: Record<Kind, string> = { ja: '日语字幕', zh: '简中字幕', note: '自定义文字', card: '观前说明' }
 const storage = (project: string) => 'yakiniku.caption-layout.' + project
 export const clampPosition = (value: number) => Math.min(1, Math.max(0, value))
 
-export function defaultLayout(): CaptionLayout {
+export function defaultLayout(audioOnly = false): CaptionLayout {
+  if (audioOnly) {
+    return { version: 1, aspect: 16 / 9, layers: [
+      { ...base, id: 'zh', name: labels.zh, kind: 'zh', y: audioPosition.zh, size: 38, bold: true },
+      { ...base, id: 'ja', name: labels.ja, kind: 'ja', y: audioPosition.ja, size: 30, bold: false, fill: '#f3dce6' },
+    ] }
+  }
   return { version: 1, aspect: 16 / 9, layers: [
     { ...base, id: 'ja', name: labels.ja, kind: 'ja', y: position.ja, size: 34, bold: false },
     { ...base, id: 'zh', name: labels.zh, kind: 'zh', y: position.zh },
   ] }
 }
 
-export function readLayout(project: string, saved?: CaptionLayout | null): CaptionLayout {
+export function readLayout(project: string, saved?: CaptionLayout | null, audioOnly = false): CaptionLayout {
   try {
     const draft = JSON.parse(localStorage.getItem(storage(project)) || 'null') as CaptionLayout | null
     if (draft?.version === 1 && Array.isArray(draft.layers)) return draft
     if (saved) return saved
     const legacy = JSON.parse(localStorage.getItem('yakiniku.caption-position.' + project) || 'null') as Anchor | null
     if (legacy && Number.isFinite(legacy.x) && Number.isFinite(legacy.y)) {
-      const layout = defaultLayout()
+      const layout = defaultLayout(audioOnly)
       return { ...layout, layers: layout.layers.map((layer, index) => ({
         ...layer, x: clampPosition(legacy.x), y: clampPosition(legacy.y + 0.025 + 0.06 * index),
       })) }
     }
   } catch { /* Server settings still work when browser storage is unavailable. */ }
-  return saved ?? defaultLayout()
+  return saved ?? defaultLayout(audioOnly)
 }
 
 export function storeLayout(project: string, layout: CaptionLayout | null) {
@@ -51,20 +58,22 @@ export function storeLayout(project: string, layout: CaptionLayout | null) {
   } catch { /* Editing and saving still work in the current tab. */ }
 }
 
-export function resetPositions(layout: CaptionLayout): CaptionLayout {
+export function resetPositions(layout: CaptionLayout, audioOnly = false): CaptionLayout {
+  const defaults = audioOnly ? audioPosition : position
   return { ...layout, layers: layout.layers.map((layer) => ({
     ...layer, x: layer.align === 'left' ? 0.04 : layer.align === 'right' ? 0.96 : 0.5,
-    y: layer.kind === 'card' ? (layer.size >= 42 ? 0.31 : 0.55) : position[layer.kind],
+    y: layer.kind === 'card' ? (layer.size >= 42 ? 0.31 : 0.55) : defaults[layer.kind],
   })) }
 }
 
-function newLayer(kind: Kind, duration: number): CaptionLayer {
-  return { ...base, id: crypto.randomUUID(), name: labels[kind], kind, y: position[kind],
+function newLayer(kind: Kind, duration: number, audioOnly = false): CaptionLayer {
+  const defaults = audioOnly ? audioPosition : position
+  return { ...base, id: crypto.randomUUID(), name: labels[kind], kind, y: defaults[kind],
     endMs: Math.min(6000, duration) }
 }
 
-export function CaptionSettings({ id, layout, duration, pending, onChange, onSave, onPreview }: {
-  id: string; layout: CaptionLayout; duration: number; pending: boolean
+export function CaptionSettings({ id, layout, duration, pending, audioOnly = false, onChange, onSave, onPreview }: {
+  id: string; layout: CaptionLayout; duration: number; pending: boolean; audioOnly?: boolean
   onChange: (layout: CaptionLayout) => void; onSave: () => void; onPreview: (ms: number) => void
 }) {
   const fonts = useId()
@@ -83,9 +92,9 @@ export function CaptionSettings({ id, layout, duration, pending, onChange, onSav
   }
 
   function addCard() {
-    const heading = { ...newLayer('card', duration), name: '说明标题', text: '观前说明', size: 60, y: 0.31,
+    const heading = { ...newLayer('card', duration, audioOnly), name: '说明标题', text: '观前说明', size: 60, y: 0.31,
       fill: '#80b8ee' }
-    const body = { ...newLayer('card', duration), name: '说明正文', text: '字幕由日语转写和简中翻译生成，欢迎指正。',
+    const body = { ...newLayer('card', duration, audioOnly), name: '说明正文', text: '字幕由日语转写和简中翻译生成，欢迎指正。',
       y: 0.55, size: 35, bold: false }
     append([heading, body])
     onPreview(0)
@@ -95,7 +104,7 @@ export function CaptionSettings({ id, layout, duration, pending, onChange, onSav
     <div className="caption-settings-head">
       <h3>字幕层 <small>{layout.layers.length}/{limit}</small></h3>
       <div className="caption-settings-actions">
-        <button className="mini" disabled={disabled || pending} onClick={() => append([newLayer('note', duration)])}><Plus size={14}/>添加字幕层</button>
+        <button className="mini" disabled={disabled || pending} onClick={() => append([newLayer('note', duration, audioOnly)])}><Plus size={14}/>添加字幕层</button>
         <button className="mini" disabled={layout.layers.length > limit - 2 || pending} onClick={addCard}>添加观前说明</button>
       </div>
     </div>
@@ -111,7 +120,7 @@ export function CaptionSettings({ id, layout, duration, pending, onChange, onSav
           kind: e.target.value as Kind, endMs: active.endMs || Math.min(6000, duration),
         })}>{Object.entries(labels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
         <label>字体<input list={fonts} value={active.font} maxLength={80} onChange={(e) => update({ font: e.target.value })}/></label>
-        <datalist id={fonts}>{['Microsoft YaHei', 'SimHei', 'SimSun', 'DengXian', 'Yu Gothic', 'Meiryo', 'Noto Sans CJK SC'].map(
+        <datalist id={fonts}>{['Microsoft YaHei', 'SimHei', 'SimSun', 'DengXian', 'KaiTi', 'FangSong', 'Yu Gothic', 'Meiryo', 'Noto Sans SC', 'Noto Sans JP', 'Noto Sans CJK SC'].map(
           (font) => <option key={font} value={font}/>)}</datalist>
         <label>字号<input type="number" min={12} max={96} value={active.size} onChange={(e) => update({ size: Number(e.target.value) })}/></label>
         <label>字体颜色<input type="color" value={active.fill} onChange={(e) => update({ fill: e.target.value })}/></label>
@@ -144,7 +153,7 @@ export function CaptionSettings({ id, layout, duration, pending, onChange, onSav
     <div className="caption-settings-footer">
       {active && <button className="mini caption-remove" disabled={pending}
         onClick={() => onChange({ ...layout, layers: layout.layers.filter((layer) => layer.id !== active.id) })}><Trash2 size={14}/>移除此层</button>}
-      <button className="mini" disabled={pending} onClick={() => onChange(defaultLayout())}><RotateCcw size={14}/>恢复默认</button>
+      <button className="mini" disabled={pending} onClick={() => onChange(defaultLayout(audioOnly))}><RotateCcw size={14}/>恢复默认</button>
       <button className="primary" disabled={pending} onClick={onSave}><Save size={15}/>{pending ? '正在保存' : '保存样式'}</button>
     </div>
   </section>

@@ -12,12 +12,18 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from glossary import matching_terms, normalized
+from semantic_review import reversed_possibility
 
 
 MODEL_FILE = "HY-MT1.5-1.8B-Q4_K_M.gguf"
-PROMPT_VERSION = 3
+PROMPT_VERSION = 4
 JAPANESE_KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")
 HAN = re.compile(r"[\u3400-\u9fff]")
+COMMON_WORDS = (
+    (re.compile(r"プリン(?![タトスセ体])"), "プリン", "布丁", re.compile(r"布丁|布甸"), re.compile(r"果[酱醬]|普林"), re.compile(r"ジャム")),
+    (re.compile(r"(?:ご飯|飯|メシ)(?:に|へ)?行[こくき]"), "ご飯に行く", "吃饭", re.compile(r"吃饭|用餐|吃顿饭|去吃东西"),
+     re.compile(r"吃面包"), re.compile(r"パン")),
+)
 
 
 def installed_paths(cache):
@@ -98,20 +104,36 @@ def translate(complete, request, *, enforce_terms=False):
         if enforce_terms and len(terms) == 1 and normalized(cue["ja"]).strip("。！？?!、，. ") == normalized(terms[0]["ja"]):
             result.append(dict(id=cue["id"], zh=terms[0]["zh"], note=""))
             continue
-        references = "\n".join(f"{term['ja']} 翻译成 {term['zh']}" for term in terms)
+        source = normalized(cue["ja"])
+        terms_source = "\n".join(normalized(text) for term in terms for text in (term["ja"], *term["aliases"]))
+        common = [rule for rule in COMMON_WORDS if rule[0].search(source) and not rule[0].search(terms_source)]
+        references = "\n".join([f"{term['ja']} 翻译成 {term['zh']}" for term in terms]
+                               + [f"{rule[1]} 翻译成 {rule[2]}" for rule in common])
         # Translating one cue at a time prevents the 1.8B local model from copying adjacent lines.
         instruction = "将以下文本翻译为简体中文，只输出这条字幕的译文，不要额外解释："
         prefix = f"参考下面的翻译：\n{references}" if references else ""
         prompt = "\n\n".join(filter(None, [prefix, instruction, cue["ja"]]))
         zh, truncated = complete(prompt)
-        missing = sum(normalized(term["zh"]) not in normalized(zh) for term in terms)
-        if enforce_terms and missing:
+        missing = sum(normalized(term["zh"]) not in normalized(zh) for term in terms) if enforce_terms else 0
+        missing += sum(not rule[3].search(zh) for rule in common)
+        if missing:
             retry, retry_truncated = complete(
                 f"参考下面的专名译法，译文应按原样写出这些简中词语。\n{references}\n\n{instruction}\n\n{cue['ja']}")
-            if retry and not retry_truncated and sum(normalized(term["zh"]) not in normalized(retry)
-                                                      for term in terms) < missing:
+            retry_missing = sum(normalized(term["zh"]) not in normalized(retry) for term in terms) if enforce_terms else 0
+            retry_missing += sum(not rule[3].search(retry) for rule in common)
+            if retry and not retry_truncated and retry_missing < missing:
                 zh, truncated = retry, False
         note = []
+        for _pattern, ja_word, zh_word, accepted, confusion, exception in common:
+            if not accepted.search(zh) and not exception.search(source):
+                zh = confusion.sub(zh_word, zh)
+            if not accepted.search(zh):
+                note.append(f"「{ja_word}」的译法待复核。")
+        if reversal := reversed_possibility(cue["ja"], zh):
+            start, correction = reversal
+            before = zh.strip()[:start].rstrip()
+            separator = "，" if before and not before.endswith(("，", ",", "。", "！", "？", "!", "?", "；", ";")) else ""
+            zh = before + separator + correction
         untranslated = (JAPANESE_KANA.search(zh) and normalized(zh) == normalized(cue["ja"])
                         and not any(normalized(term["zh"]) in normalized(zh) for term in terms))
         if not zh or untranslated or (truncated and not HAN.search(zh)):

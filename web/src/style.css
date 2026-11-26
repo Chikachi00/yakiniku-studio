@@ -156,6 +156,11 @@ main { padding: 27px 28px 10px; min-width: 0; width: 100%; max-width: 1800px; ma
 .share-cover-picker:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px }
 .share-cover-picker:hover .secondary { background: var(--wash) }
 .share-times, .share-caption-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: end }
+.share-scope { display: flex; flex-wrap: wrap; gap: 6px }
+.share-credit { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(88px, 0.8fr); gap: 8px; align-items: end }
+.share-style-bar { display: grid; gap: 6px; padding: 8px 10px; background: var(--neutral-soft); border: 1px solid var(--field-line); border-radius: 8px }
+.share-style-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 650; color: var(--muted) }
+.share-layer-chips { display: flex; flex-wrap: wrap; gap: 6px }
 .share-times button { margin-top: 4px }
 .share-duration { font-size: 12px; color: var(--muted) }
 .share-cover { display: flex; gap: 8px; align-items: end }

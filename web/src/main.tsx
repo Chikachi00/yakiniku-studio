@@ -108,6 +108,7 @@ function App() {
   const [error, setError] = useState('')
   const [job, setJob] = useState<Job>()
   const [newMedia, setNewMedia] = useState('')
+  const [entireAudio, setEntireAudio] = useState(false)
   const [newSeries, setNewSeries] = useState('')
   const video = useRef<HTMLVideoElement>(null)
   const volumeControl = useRef<HTMLDivElement>(null)
@@ -123,7 +124,7 @@ function App() {
     setGlossaryOpen(false)
     setShareOpen(false)
     setCaptionDraft((current) => current?.project === data.id ? current : {
-      project: data.id, layout: readLayout(data.id, data.caption_layout),
+      project: data.id, layout: readLayout(data.id, data.caption_layout, data.audio_only),
     })
     setCaptionOpen(false)
     setSelected(selectedId || data.cues[0]?.id || '')
@@ -324,7 +325,7 @@ function App() {
   }
 
   async function saveCaption() {
-    if (!project) return
+    if (!project) return false
     setBusy(true)
     setError('')
     try {
@@ -334,7 +335,8 @@ function App() {
       setProject((current) => current?.id === project.id ? { ...current, caption_layout: layout } : current)
       storeLayout(project.id, null)
       setStatus('字幕样式已保存')
-    } catch (e) { setError((e as Error).message) }
+      return true
+    } catch (e) { setError((e as Error).message); return false }
     finally { setBusy(false) }
   }
 
@@ -452,7 +454,8 @@ function App() {
     setError('')
     try {
       const next = await api<Job>('/api/jobs', 'POST', {
-        media: newMedia, start: Number(values.get('start')), duration: Number(values.get('duration')),
+        media: newMedia, start: entireAudio ? 0 : Number(values.get('start')),
+        duration: entireAudio ? 60 : Number(values.get('duration')), entire_audio: entireAudio,
         neon: values.get('translation') === 'neon',
         local_translation: values.get('translation') === 'local',
         radio_episode: newSeries ? { series_id: newSeries, number: Number(values.get('episode-number')),
@@ -528,7 +531,7 @@ function App() {
   const projectLocked = Boolean(project && job?.project === project.id && job.state === 'running')
   const running = job?.state === 'running' || library.jobs.some((item) => item.id !== job?.id && item.state === 'running')
   const dialogue = project?.cues.filter((cue) => clock >= cue.start && clock < cue.end) ?? []
-  const caption = captionDraft?.project === project?.id && captionDraft ? captionDraft.layout : defaultLayout()
+  const caption = captionDraft?.project === project?.id && captionDraft ? captionDraft.layout : defaultLayout(project?.audio_only)
   const captionAspect = mediaShape?.id === project?.id && mediaShape ? mediaShape.aspect : caption.aspect
   const count = project?.cues.filter((cue) => flagged(cue, project.semantic)).length || 0
   const text = query.trim().toLowerCase()
@@ -627,12 +630,20 @@ function App() {
             {glossaryOpen && episode && <SeriesGlossary key={episode.series_id} series={episode.series_id}
               title={radio.series[episode.series_id]} onSaved={() => void refreshTermHints(project.id)}/>}
             {shareOpen && <ShareVideo key={project.id} projectId={project.id} start={project.start} end={project.end}
-              clock={clock} revision={project.revision} format={time} listen={(first, last) => void previewWindow(first, last)}
+              clock={clock} revision={project.revision} layout={caption} format={time}
+              onChangeLayout={changeCaption}
+              openCaptionSettings={() => {
+                setCaptionOpen(true)
+                setOverlay(true)
+                window.requestAnimationFrame(() => document.getElementById('caption-settings')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+              }}
+              listen={(first, last) => void previewWindow(first, last)}
               saveSubtitles={async () => {
                 setBusy(true)
                 try { return await save() }
                 finally { setBusy(false) }
-              }}/>}
+              }}
+              saveLayout={saveCaption}/>}
             <div className="workgrid" aria-busy={loading}>
               <section className="monitor" aria-label="原片预览">
                 <div className="panel-head"><h2>{project.audio_only ? <AudioLines size={17}/> : <Clapperboard size={17}/>} {project.audio_only ? '音频预览' : '原片预览'}</h2>
@@ -641,7 +652,7 @@ function App() {
                     <button className={captionOpen ? 'tag active' : 'tag'} aria-expanded={captionOpen} aria-controls="caption-settings"
                       onClick={() => { setCaptionOpen(!captionOpen); if (!captionOpen) setOverlay(true) }}><Type size={14}/>字幕样式</button>
                     <button className="icon reset-caption" aria-label="复位字幕位置" title="复位字幕位置" disabled={!overlay || busy}
-                      onClick={() => changeCaption(resetPositions(caption))}><RotateCcw size={14}/></button>
+                      onClick={() => changeCaption(resetPositions(caption, project.audio_only))}><RotateCcw size={14}/></button>
                   </div>
                 </div>
                 <div className="stage" ref={stage}>
@@ -702,7 +713,8 @@ function App() {
                   </div>
                 </div>
                 {captionOpen && <CaptionSettings id="caption-settings" key={project.id} layout={caption}
-                  duration={project.end - project.start} pending={busy || projectLocked} onChange={changeCaption}
+                  duration={project.end - project.start} pending={busy || projectLocked} audioOnly={project.audio_only}
+                  onChange={changeCaption}
                   onSave={() => void saveCaption()} onPreview={(offset) => {
                     video.current?.pause()
                     seek(project.start + Math.min(project.end - project.start, Math.max(0, offset)))
@@ -800,15 +812,20 @@ function App() {
     <dialog ref={dialog} aria-labelledby="new-title">
       <form onSubmit={(event) => void start(event)}>
         <div className="dialog-title"><h2 id="new-title">新建字幕工程</h2><button type="button" aria-label="关闭" className="icon" onClick={() => dialog.current?.close()}><X size={20}/></button></div>
-        <label>本地素材<select required value={newMedia} onChange={(e) => { setNewMedia(e.target.value); setNewSeries('') }}>
+        <label>本地素材<select required value={newMedia} onChange={(e) => { setNewMedia(e.target.value); setNewSeries(''); setEntireAudio(false) }}>
           <option value="" disabled>从本地媒体库选择</option>{library.videos.map((item) => <option key={item.id} value={item.id}>{item.audio_only ? `音频 · ${item.name}` : titleOf(item.name)}</option>)}</select></label>
         <p className="fineprint">将音频放入 data/input/audio，或将视频放入 data/input/videos，然后重新加载。</p>
         {Boolean(library.unreadable_audio?.length) && <details className="fineprint">
           <summary>{library.unreadable_audio?.length} 个文件未能解码</summary>
           <ul>{library.unreadable_audio?.map((file) => <li key={file}>{file}</li>)}</ul>
         </details>}
-        <div className="form-row"><label>起始时间（秒）<input name="start" type="number" min="0" step="0.1" defaultValue="0" required/></label>
-          <label>处理时长（秒）<input name="duration" type="number" min="10" max="1800" step="0.1" defaultValue="60" required/></label></div>
+        {newAudio && <label>处理范围<select value={entireAudio ? 'full' : 'clip'} onChange={(e) => setEntireAudio(e.target.value === 'full')}>
+          <option value="clip">手动选段</option><option value="full">处理完整音频（最长 2 小时）</option>
+        </select></label>}
+        <div className="form-row" hidden={entireAudio} style={entireAudio ? { display: 'none' } : undefined}>
+          <label>起始时间（秒）<input name="start" type="number" min="0" step="0.1" defaultValue="0" required disabled={entireAudio}/></label>
+          <label>处理时长（秒）<input name="duration" type="number" min="10" max={newAudio ? 7200 : 1800} step="0.1" defaultValue="60" required disabled={entireAudio}/></label>
+        </div>
         {newAudio && seriesOptions.length > 0 && <>
           <label>所属系列（选填）<select aria-label="所属系列（选填）" value={newSeries} onChange={(e) => setNewSeries(e.target.value)}>
             <option value="">独立音频工程</option>{seriesOptions.map(([id, title]) => <option key={id} value={id}>{title}</option>)}

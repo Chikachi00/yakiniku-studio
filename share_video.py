@@ -1,10 +1,11 @@
-"""Compose local audio excerpts into a shareable video."""
+"""Compose local audio excerpts or full episodes into a shareable video."""
 
 from functools import lru_cache
 import hashlib
 from io import BytesIO
 import os
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -12,7 +13,7 @@ from typing import Literal
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pydantic import BaseModel, Field
 
-from caption_layout import dialogue_intervals
+from caption_layout import default_audio_layout, dialogue_intervals, validate as validate_layout
 import subtitles
 
 
@@ -20,29 +21,67 @@ SIZE = (1280, 720)
 FPS = 25
 FRAME_MS = 1000 // FPS
 MAX_CLIP_MS = 180_000
+MAX_FULL_MS = 7_200_000
 MAX_COVER_BYTES = 12 * 1024 * 1024
+CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\u2028\u2029]")
+ALIGN_OFFSET = {"left": 0.0, "center": 0.5, "right": 1.0}
+FONT_ALIASES = {
+    "微软雅黑": "microsoft yahei",
+    "黑体": "simhei",
+    "宋体": "simsun",
+    "新宋体": "nsimsun",
+    "等线": "dengxian",
+    "楷体": "kaiti",
+    "仿宋": "fangsong",
+    "游ゴシック": "yu gothic",
+    "游明朝": "yu mincho",
+    "メイリオ": "meiryo",
+    "noto sans cjk sc": "noto sans sc",
+    "noto sans cjk jp": "noto sans jp",
+    "noto serif cjk sc": "noto serif sc",
+    "noto serif cjk jp": "noto serif jp",
+}
 
 
 class Settings(BaseModel):
+    scope: Literal["clip", "full"] = "clip"
     start_ms: int = Field(ge=0, strict=True)
     end_ms: int = Field(ge=0, strict=True)
     title: str = Field(max_length=100)
+    credit: str = Field(default="", max_length=120)
+    credit_ms: int = Field(default=5000, ge=1000, le=30000, strict=True)
     cover: str | None = Field(default=None, pattern="^[0-9a-f]{24}$")
-    captions: Literal["zh", "bilingual", "ja", "none"] = "bilingual"
+    captions: Literal["layout", "bilingual", "zh", "ja", "none"] = "layout"
     speakers: bool = True
 
 
 class Preview(BaseModel):
     settings: Settings
     at_ms: int = Field(ge=0, strict=True)
+    layout: dict | None = None
+
+
+def effective_range(settings, source):
+    start = source["start_ms"]
+    end = start + source["duration_ms"]
+    if settings.scope == "full":
+        return start, end
+    return settings.start_ms, settings.end_ms
 
 
 def check_settings(settings, source, directory):
     start = source["start_ms"]
     end = start + source["duration_ms"]
-    duration = settings.end_ms - settings.start_ms
-    if not (start <= settings.start_ms < settings.end_ms <= end and 1000 <= duration <= MAX_CLIP_MS):
-        raise ValueError("选段需位于工程范围内，长度为 1–180 秒。")
+    if settings.scope == "full":
+        duration = source["duration_ms"]
+        if not (1000 <= duration <= MAX_FULL_MS):
+            raise ValueError("整集导出支持 1 秒至 2 小时的音频工程。")
+    else:
+        duration = settings.end_ms - settings.start_ms
+        if not (start <= settings.start_ms < settings.end_ms <= end and 1000 <= duration <= MAX_CLIP_MS):
+            raise ValueError("选段需位于工程范围内，长度为 1–180 秒。")
+    if CONTROL_CHARS.search(settings.credit):
+        raise ValueError("片头署名包含无效字符。")
     if settings.cover and not (directory / "covers" / f"{settings.cover}.jpg").is_file():
         raise ValueError("找不到封面，请重新选择图片。")
 
@@ -71,36 +110,131 @@ def save_cover(directory, content):
     return key
 
 
-def caption_rows(rows, settings):
+def resolve_layers(layout, source, settings):
+    """Return the active CaptionLayout layers to render for preview and MP4."""
     if settings.captions == "none":
         return []
-    fields = {"bilingual": ("zh", "ja"), "zh": ("zh",), "ja": ("ja",)}[settings.captions]
+    validated = validate_layout(layout, source["duration_ms"]) if layout is not None else default_audio_layout()
+    layers = validated["layers"]
+    if settings.captions == "layout":
+        return [layer for layer in layers if layer["enabled"]]
+    wanted = {"bilingual": ("zh", "ja"), "zh": ("zh",), "ja": ("ja",)}[settings.captions]
+    defaults = {layer["kind"]: layer for layer in default_audio_layout()["layers"]}
+    selected = []
+    seen = set()
+    for layer in layers:
+        kind = layer["kind"]
+        if kind in ("note", "card"):
+            if layer["enabled"]:
+                selected.append(layer)
+        elif kind in wanted:
+            selected.append(layer)
+            seen.add(kind)
+    for kind in wanted:
+        if kind not in seen:
+            selected.append(defaults[kind])
+    return selected
+
+
+def caption_rows(rows, source, settings, layout=None):
+    """Build zero-based SRT dialogue rows matching the active dialogue tracks."""
+    active = resolve_layers(layout, source, settings)
+    kinds = []
+    for layer in active:
+        if layer["kind"] in ("zh", "ja") and layer["kind"] not in kinds:
+            kinds.append(layer["kind"])
+    if not kinds:
+        return []
+    # Prefer Chinese above Japanese when both tracks are present in SRT.
+    fields = ("zh", "ja") if set(kinds) == {"zh", "ja"} else tuple(kinds)
+    range_start, range_end = effective_range(settings, source)
     visible = []
     for row in rows:
-        first = max(row["start_ms"], settings.start_ms)
-        last = min(row["end_ms"], settings.end_ms)
+        first = max(row["start_ms"], range_start)
+        last = min(row["end_ms"], range_end)
         lines = [row[field].strip() for field in fields if row[field].strip()]
         if first >= last or not lines:
             continue
         if settings.speakers and row.get("speaker"):
             lines[0] = f"{row['speaker']}　{lines[0]}"
-        visible.append(dict(start_ms=first - settings.start_ms, end_ms=last - settings.start_ms,
+        visible.append(dict(start_ms=first - range_start, end_ms=last - range_start,
                             text="\n".join(lines)))
     return [{"start_ms": start, "end_ms": end, "text": text}
             for start, end, text in dialogue_intervals(visible, "text")]
 
 
-@lru_cache(maxsize=24)
-def font(size, bold=False):
+@lru_cache(maxsize=1)
+def _windows_font_index():
+    """Map normalized Windows font names (and bold variants) to font file paths."""
+    index = {}
+    if os.name != "nt":
+        return index
+    try:
+        import winreg
+    except ImportError:
+        return index
+    fonts_dir = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+    key_path = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(hive, key_path) as key:
+                count = winreg.QueryInfoKey(key)[1]
+                for i in range(count):
+                    name, raw_file, _ = winreg.EnumValue(key, i)
+                    if not isinstance(raw_file, str):
+                        continue
+                    candidate = Path(raw_file)
+                    if not candidate.is_absolute():
+                        candidate = fonts_dir / candidate
+                    if not candidate.is_file():
+                        continue
+                    cleaned = re.sub(r"\s*\([^)]*\)\s*;?$", "", name).strip()
+                    for part in cleaned.split("&"):
+                        part = part.strip().casefold()
+                        if not part:
+                            continue
+                        is_italic = "italic" in part or "oblique" in part
+                        if is_italic:
+                            continue
+                        is_bold = bool(re.search(r"\b(bold|semibold|demibold)\b", part))
+                        base = re.sub(r"\b(regular|normal|bold|semibold|demibold|medium|light|semilight)\b",
+                                      "", part).strip()
+                        base = re.sub(r"\s+", " ", base)
+                        if base:
+                            index.setdefault((base, is_bold), candidate)
+                            if not is_bold:
+                                index.setdefault((base, False), candidate)
+        except OSError:
+            continue
+    return index
+
+
+def _fallback_font_paths(bold=False):
     windows = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
-    paths = [
+    return [
         os.environ.get("YAKINIKU_SHARE_FONT"),
         windows / ("msyhbd.ttc" if bold else "msyh.ttc"),
-        windows / "meiryo.ttc",
+        windows / ("meiryob.ttc" if bold else "meiryo.ttc"),
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/System/Library/Fonts/PingFang.ttc",
     ]
-    for path in paths:
+
+
+@lru_cache(maxsize=64)
+def font(size, bold=False, family="Microsoft YaHei"):
+    size = max(12, min(96, round(size)))
+    key = re.sub(r"\s+", " ", (family or "").strip()).casefold()
+    key = FONT_ALIASES.get(key, key)
+    if key:
+        reg = _windows_font_index()
+        for lookup in ((key, bool(bold)), (key, False)):
+            path = reg.get(lookup)
+            if path and path.is_file():
+                try:
+                    return ImageFont.truetype(str(path), size)
+                except OSError:
+                    continue
+    for path in _fallback_font_paths(bold):
         if path and Path(path).is_file():
             return ImageFont.truetype(str(path), size)
     raise ValueError("缺少可绘制中日文字的字体，请安装微软雅黑或 Noto Sans CJK。")
@@ -109,6 +243,9 @@ def font(size, bold=False):
 def wrap(text, face, width):
     result = []
     for paragraph in text.splitlines():
+        if not paragraph:
+            result.append("")
+            continue
         line = ""
         for char in paragraph:
             if line and face.getlength(line + char) > width:
@@ -133,11 +270,13 @@ def jpeg(image):
     return output.getvalue()
 
 
-def base_image(settings, directory, title, series, peaks):
+def base_image(settings, directory, title, series, peaks, has_layers=None):
+    if has_layers is None:
+        has_layers = settings.captions != "none"
     canvas = Image.new("RGB", SIZE, "#2d202e")
     draw = ImageDraw.Draw(canvas)
     left = 64
-    offset = 132 if settings.captions == "none" else 0
+    offset = 0 if has_layers else 132
     if settings.cover:
         with Image.open(directory / "covers" / f"{settings.cover}.jpg") as cover:
             art = ImageOps.fit(cover.convert("RGB"), (318, 318), Image.Resampling.LANCZOS)
@@ -155,7 +294,7 @@ def base_image(settings, directory, title, series, peaks):
     if series:
         for i, line in enumerate(wrap(series, font(27), right - left)[:2]):
             draw.text((left, 67 + offset + i * 32), line, fill="#eab1c8", font=font(27), anchor="lt")
-    heading = settings.title.strip() or title.strip() or "广播剧选段"
+    heading = settings.title.strip() or title.strip() or ("广播剧整集" if settings.scope == "full" else "广播剧选段")
     for fit in (52, 44, 36, 30):
         face = font(fit, True)
         lines = wrap(heading, face, right - left)
@@ -163,62 +302,205 @@ def base_image(settings, directory, title, series, peaks):
             break
     for i, line in enumerate(lines[:4]):
         draw.text((left, 142 + offset + i * (fit + 7)), line, fill="#fff6ed", font=face, anchor="lt")
-    if settings.captions != "none":
-        draw.rectangle((0, 430, 1280, 720), fill="#f4ebe3")
+    if has_layers:
+        draw.rectangle((0, 430, 1280, 720), fill="#211723")
+        draw.line((0, 430, 1280, 430), fill="#4a324d", width=1)
     return canvas
 
 
-def frame(base, text):
-    if not text:
-        return base
-    canvas = base.copy()
+def _snap(ms, duration):
+    return min(duration, max(0, round(ms / FRAME_MS) * FRAME_MS))
+
+
+def build_timeline(rows, source, settings, layout=None):
+    """Build an exact multi-layer frame state timeline shared by preview and MP4."""
+    range_start, range_end = effective_range(settings, source)
+    duration = range_end - range_start
+    active_layers = resolve_layers(layout, source, settings)
+    speaker_layer_id = next((layer["id"] for layer in active_layers if layer["kind"] == "zh"), None)
+    if speaker_layer_id is None:
+        speaker_layer_id = next((layer["id"] for layer in active_layers if layer["kind"] == "ja"), None)
+
+    layer_spans = []
+    origin = source["start_ms"]
+    for layer in active_layers:
+        kind = layer["kind"]
+        spans = []
+        if kind in ("ja", "zh"):
+            clipped = []
+            for row in rows:
+                first = max(row["start_ms"], range_start)
+                last = min(row["end_ms"], range_end)
+                text = row[kind].strip()
+                if first >= last or not text:
+                    continue
+                if settings.speakers and layer["id"] == speaker_layer_id and row.get("speaker"):
+                    text = f"{row['speaker']}　{text}"
+                clipped.append(dict(start_ms=first - range_start, end_ms=last - range_start, text=text))
+            for start, end, text in dialogue_intervals(clipped, "text"):
+                s, e = _snap(start, duration), _snap(end, duration)
+                if s < e:
+                    spans.append((s, e, text))
+        else:
+            text = layer["text"].strip()
+            if text:
+                first = max(origin + layer["startMs"], range_start)
+                last = min(origin + layer["endMs"], range_end)
+                if first < last:
+                    s, e = _snap(first - range_start, duration), _snap(last - range_start, duration)
+                    if s < e:
+                        spans.append((s, e, text))
+        layer_spans.append(spans)
+
+    credit_text = settings.credit.strip()
+    credit_end = _snap(min(settings.credit_ms, duration), duration) if credit_text else 0
+
+    boundaries = {0, duration}
+    for spans in layer_spans:
+        for s, e, _ in spans:
+            boundaries.add(s)
+            boundaries.add(e)
+    if credit_end > 0:
+        boundaries.add(credit_end)
+    times = sorted(boundaries)
+
+    # Sweep intervals to emit exact consecutive (start_ms, end_ms, state) tuples.
+    pointers = [0] * len(active_layers)
+    timeline = []
+    for start, end in zip(times, times[1:]):
+        if start >= end:
+            continue
+        visible = []
+        has_card = False
+        for idx, spans in enumerate(layer_spans):
+            ptr = pointers[idx]
+            while ptr < len(spans) and spans[ptr][1] <= start:
+                ptr += 1
+            pointers[idx] = ptr
+            if ptr < len(spans) and spans[ptr][0] <= start < spans[ptr][1]:
+                text = spans[ptr][2]
+                visible.append((idx, text))
+                if active_layers[idx]["kind"] == "card":
+                    has_card = True
+        if has_card:
+            visible = [(idx, text) for idx, text in visible if active_layers[idx]["kind"] == "card"]
+        credit_now = credit_text if start < credit_end else ""
+        state = (credit_now, has_card, tuple(visible))
+        if timeline and timeline[-1][2] == state and timeline[-1][1] == start:
+            timeline[-1] = (timeline[-1][0], end, state)
+        else:
+            timeline.append((start, end, state))
+    return timeline, active_layers
+
+
+def state_at(timeline, at_ms):
+    for start, end, state in timeline:
+        if start <= at_ms < end:
+            return state
+    return ("", False, ())
+
+
+def _draw_styled_layer(canvas, layer, text):
+    size = max(12, min(96, round(layer["size"])))
+    face = font(size, layer["bold"], layer["font"])
+    outline = max(0, round(layer["outline"]))
+    shadow = max(0, round(layer["shadow"]))
+    margin = 16
+    max_width = SIZE[0] - margin * 2
+    lines = wrap(text, face, max_width)
+    if not lines:
+        return canvas
+    line_advance = round(size * 1.24)
+    widths = [round(face.getlength(line)) for line in lines]
+    block_w = min(max_width, max(widths, default=0))
+    block_h = line_advance * len(lines)
+
+    align = layer["align"]
+    horiz = ALIGN_OFFSET[align]
+    left = round(layer["x"] * SIZE[0] - horiz * block_w)
+    top = round(layer["y"] * SIZE[1] - block_h / 2)
+    left = max(margin, min(SIZE[0] - margin - block_w, left))
+    top = max(margin, min(SIZE[1] - margin - block_h, top))
+
+    def x_for(line_w):
+        if align == "center":
+            return left + (block_w - line_w) // 2
+        if align == "right":
+            return left + (block_w - line_w)
+        return left
+
+    if shadow > 0:
+        overlay = Image.new("RGBA", SIZE, (0, 0, 0, 0))
+        shadow_draw = ImageDraw.Draw(overlay)
+        for i, (line, line_w) in enumerate(zip(lines, widths)):
+            if not line:
+                continue
+            shadow_draw.text((x_for(line_w) + shadow, top + i * line_advance + shadow), line,
+                             fill=(0, 0, 0, 153), font=face, anchor="lt",
+                             stroke_width=outline, stroke_fill=(0, 0, 0, 153))
+        canvas = Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB")
+
     draw = ImageDraw.Draw(canvas)
-    for size in (43, 37, 32, 27, 22):
-        face = font(size, True)
-        lines = wrap(text, face, 1148)
-        advance = size + 10
-        if len(lines) * advance <= 226:
-            break
-    capacity = 226 // advance
-    if len(lines) > capacity:
-        lines = lines[:capacity]
-        lines[-1] = lines[-1][:-1] + "…"
-    y = 575 - (len(lines) * advance) / 2
-    for line in lines:
-        draw.text((640, round(y)), line, fill="#342335", font=face, anchor="mt")
-        y += advance
+    for i, (line, line_w) in enumerate(zip(lines, widths)):
+        if not line:
+            continue
+        draw.text((x_for(line_w), top + i * line_advance), line, fill=layer["fill"], font=face,
+                  anchor="lt", stroke_width=outline, stroke_fill=layer["stroke"])
     return canvas
 
 
-def render(ffmpeg, media, track, settings, rows, base, directory):
-    duration = settings.end_ms - settings.start_ms
-    changes = {0: ""}
-    for row in rows:
-        start, end = (round(row[key] / FRAME_MS) * FRAME_MS for key in ("start_ms", "end_ms"))
-        if start < end:
-            changes[start] = row["text"]
-            changes[end] = ""
-    events = [(at, text) for at, text in sorted(changes.items()) if at < duration]
+def _draw_credit(canvas, credit_text, active_layers):
+    if not credit_text:
+        return canvas
+    family = next((layer["font"] for layer in active_layers if layer.get("font")), "Microsoft YaHei")
+    face = font(21, False, family)
+    lines = wrap(credit_text, face, SIZE[0] - 128)[:2]
+    if not lines:
+        return canvas
+    draw = ImageDraw.Draw(canvas)
+    for i, line in enumerate(lines):
+        draw.text((SIZE[0] - 64, 16 + i * 24), line, fill="#f3dce6", font=face, anchor="rt",
+                  stroke_width=2, stroke_fill="#1c121e")
+    return canvas
+
+
+def compose_frame(base, state, active_layers):
+    credit_text, has_card, items = state
+    if not credit_text and not has_card and not items:
+        return base
+    canvas = Image.new("RGB", SIZE, "#000000") if has_card else base.copy()
+    for idx, text in items:
+        canvas = _draw_styled_layer(canvas, active_layers[idx], text)
+    if credit_text:
+        canvas = _draw_credit(canvas, credit_text, active_layers)
+    return canvas
+
+
+def render(ffmpeg, media, track, source, settings, timeline, active_layers, base, directory):
+    range_start, range_end = effective_range(settings, source)
+    duration = range_end - range_start
+    if not timeline:
+        timeline = [(0, duration, ("", False, ()))]
     paths = {}
     entries = ["ffconcat version 1.0"]
-    for i, (start, text) in enumerate(events):
-        if text not in paths:
+    for start, end, state in timeline:
+        if state not in paths:
             name = f"frame-{len(paths):05}.jpg"
-            (directory / name).write_bytes(jpeg(frame(base, text)))
-            paths[text] = name
-        end = events[i + 1][0] if i + 1 < len(events) else duration
-        entries.extend((f"file '{paths[text]}'", f"duration {(end - start) / 1000:.3f}"))
-    entries.append(f"file '{paths[events[-1][1]]}'")
+            (directory / name).write_bytes(jpeg(compose_frame(base, state, active_layers)))
+            paths[state] = name
+        entries.extend((f"file '{paths[state]}'", f"duration {(end - start) / 1000:.3f}"))
+    entries.append(f"file '{paths[timeline[-1][2]]}'")
     subtitles.write(directory / "frames.ffconcat", "\n".join(entries) + "\n")
     output = directory / "video.mp4"
     subt = duration / 1000
     command = [ffmpeg, "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "1",
-               "-i", str(directory / "frames.ffconcat"), "-ss", f"{settings.start_ms / 1000:.3f}",
+               "-i", str(directory / "frames.ffconcat"), "-ss", f"{range_start / 1000:.3f}",
                "-protocol_whitelist", "file", "-i", str(media), "-map", "0:v:0", "-map", f"1:a:{track}",
-               "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ac", "2",
+               "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage",
+               "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ac", "2",
                "-af", "apad", "-t", f"{subt:.3f}", "-movflags", "+faststart", str(output)]
-    subprocess.run(command, capture_output=True, check=True, timeout=480)
+    timeout = max(480, int(subt * 2) + 120)
+    subprocess.run(command, capture_output=True, check=True, timeout=timeout)
     if not output.stat().st_size:
         raise ValueError("视频编码未生成有效文件。")
     return output

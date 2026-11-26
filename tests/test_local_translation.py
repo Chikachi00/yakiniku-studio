@@ -91,6 +91,21 @@ class LocalTranslationTests(unittest.TestCase):
         self.assertNotIn("新しい発想", prompts[0])
         self.assertNotIn("ながちゃん", prompts[0])
 
+    def test_common_food_and_colloquial_negation_stay_grounded_in_the_current_cue(self):
+        examples = (
+            ("他人のプリンを食べる。", "吃别人做的果酱。", "吃别人做的布丁。"),
+            ("みんなメシ行こうよ。", "大家一起去吃面包吧。", "大家一起去吃饭吧。"),
+            ("今からだと間に合うわけねだろ!", "现在出发，应该来得及吧！", "现在出发，怎么可能来得及！"),
+            ("今からだと間に合うわけねだろ!", "现在出发肯定来不及。", "现在出发肯定来不及。"),
+            ("プリンターが壊れた。", "打印机坏了。", "打印机坏了。"),
+        )
+        for ja, inferred, expected in examples:
+            with self.subTest(ja=ja, inferred=inferred):
+                cue = dict(id="a", ja=ja, start_ms=0, end_ms=1000)
+                result = local_translation.translate(lambda _: (inferred, False),
+                    dict(request_id="request", cues=[cue], context=[], glossary=[]))["cues"][0]
+                self.assertEqual(result["zh"], expected)
+
 
 if __name__ == "__main__":
     unittest.main()

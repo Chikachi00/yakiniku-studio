@@ -1,5 +1,6 @@
 """Read local audio for import, playback and waveform analysis."""
 
+import re
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,6 +21,17 @@ def can_decode(ffmpeg, source):
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0 and bool(result.stdout)
+
+
+def duration_seconds(ffmpeg, source):
+    # The FFmpeg build need not include ffprobe. Reading the input header does not decode the file.
+    result = subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-protocol_whitelist", "file", "-i", str(source)],
+                            capture_output=True, timeout=8)
+    match = re.search(rb"Duration:\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)", result.stderr)
+    if not match:
+        raise ValueError("无法读取音频时长。可以手动填写处理范围。")
+    hours, minutes, seconds = match.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
 
 def prepare_preview(ffmpeg, source, destination, *, track=0):
