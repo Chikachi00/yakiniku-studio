@@ -252,6 +252,21 @@ class MangaWorkbenchTests(unittest.TestCase):
                                       new_masks={"002-001": np.full((120, 140), 255, dtype=np.uint8)})
             self.assertEqual([path.read_bytes() for path in originals], before)
 
+    def test_book_style_rolls_back_on_invalid_second_page(self):
+        if not manga.DEFAULT_FONT.is_file():
+            self.skipTest("default Windows font unavailable")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = _make_sample_project(root)
+            paths = [root / "001/translated.png", root / "002/translated.png", root / "pages.json",
+                     root / "review-queue.json", root / "render-status.json"]
+            before = [path.read_bytes() for path in paths]
+            project["style"] = {**manga.DEFAULT_STYLE, "font_size": 22, "outline": "off"}
+            Image.new("L", (1, 1), 0).save(root / "002/mask-002-001.png")
+            with self.assertRaises(ValueError):
+                manga.render_page(root, manga.DEFAULT_FONT, None, edited_project=project)
+            self.assertEqual([path.read_bytes() for path in paths], before)
+
     def test_web_api_edit_conflict_upload_and_export(self):
         if not manga.DEFAULT_FONT.is_file():
             self.skipTest("default Windows font unavailable")
@@ -333,6 +348,52 @@ class MangaWorkbenchTests(unittest.TestCase):
                 self.assertEqual([r["id"] for r in moved["regions"]], ["002-002", "002-001"])
                 with client.open(f"{base}/api/manga/projects/sample-book/pages/2/regions/002-002/mask") as resp:
                     self.assertEqual(resp.headers.get_content_type(), "image/png")
+
+                project_url = f"{base}/api/manga/projects/sample-book"
+                style = {**lib["recommended_style"], "font_size": 22, "fill": "#ab1432",
+                         "outline": "always", "outline_color": "#3750ad"}
+                self.assertIn(style["font"], [font["id"] for font in lib["typefaces"]])
+                preview_url = f"{project_url}/pages/1/style-preview?region_id=001-001"
+                style_req = {**style, "revision": moved["revision"]}
+
+                def send_style(url, body, method="POST"):
+                    return client.open(Request(url, data=json.dumps(body).encode(),
+                                               headers={"Content-Type": "application/json"}, method=method))
+
+                pages = [proj_dir / f"{index:03}/translated.png" for index in (1, 2)]
+                originals = [proj_dir / f"{index:03}/original.png" for index in (1, 2)]
+                original_bytes = [path.read_bytes() for path in originals]
+                before_preview = [path.read_bytes() for path in pages + [proj_dir / "pages.json"]]
+                with send_style(preview_url, style_req) as resp:
+                    self.assertEqual(resp.headers.get_content_type(), "image/png")
+                    self.assertEqual(resp.headers["X-Manga-Style-Blocked"], "0")
+                    with Image.open(BytesIO(resp.read())) as image:
+                        preview = np.array(image)
+                with send_style(preview_url, {**style_req, "outline": "off"}) as resp:
+                    with Image.open(BytesIO(resp.read())) as image:
+                        self.assertFalse(np.any(np.all(np.asarray(image) == [55, 80, 173], axis=-1)))
+                self.assertEqual([path.read_bytes() for path in pages + [proj_dir / "pages.json"]], before_preview)
+                with self.assertRaises(HTTPError) as bad_font:
+                    send_style(preview_url, {**style_req, "font": "../missing"})
+                self.assertEqual(bad_font.exception.code, 422)
+                with send_style(f"{project_url}/style", style_req, "PUT") as resp:
+                    styled = json.load(resp)
+                self.assertEqual(styled["style"], style)
+                self.assertNotEqual(styled["revision"], moved["revision"])
+                with self.assertRaises(HTTPError) as stale_style:
+                    send_style(f"{project_url}/style", style_req, "PUT")
+                self.assertEqual(stale_style.exception.code, 409)
+                self.assertEqual([path.read_bytes() for path in originals], original_bytes)
+                for path, previous in zip(pages, before_preview):
+                    self.assertNotEqual(path.read_bytes(), previous)
+                    with Image.open(path) as image:
+                        pixels = np.asarray(image)
+                        self.assertTrue(np.any(np.all(pixels == [171, 20, 50], axis=-1)))
+                        self.assertTrue(np.any(np.all(pixels == [55, 80, 173], axis=-1)))
+                with Image.open(pages[0]) as image:
+                    np.testing.assert_array_equal(preview, np.asarray(image.crop((22, 22, 198, 178))))
+                with client.open(f"{project_url}/export/zip") as resp, ZipFile(BytesIO(resp.read())) as exported:
+                    self.assertEqual(json.loads(exported.read("pages.json"))["style"], style)
 
                 # Reject invalid non-PDF upload
                 bad_upload = Request(

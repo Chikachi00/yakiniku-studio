@@ -3,10 +3,12 @@ import type { ChangeEvent, FormEvent } from 'react'
 import {
   BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
   CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen,
-  Plus, RefreshCw, Save, Upload, X,
+  Plus, RefreshCw, Save, Type, Upload, X,
 } from 'lucide-react'
 import { boxPosition, MangaRegionDrawing } from './MangaRegionDrawing'
 import type { MangaBox } from './MangaRegionDrawing'
+import { MangaStylePanel } from './MangaStylePanel'
+import type { MangaStyle, MangaTypeface } from './MangaStylePanel'
 
 type MangaPdf = { id: string; name: string; size: number; pages: number | null }
 type MangaSummaryStats = {
@@ -50,6 +52,8 @@ type MangaLibrary = {
   pdfs: MangaPdf[]
   jobs: MangaJob[]
   ready: boolean
+  typefaces?: MangaTypeface[]
+  recommended_style?: MangaStyle
 }
 type MangaRegion = {
   id: string
@@ -103,6 +107,7 @@ type MangaProject = {
   id: string
   name: string
   meta: Record<string, unknown>
+  style: MangaStyle
   revision: string
   pages: MangaPage[]
   blocked: { id: string; reason: string }[]
@@ -163,6 +168,7 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
   const [renderTick, setRenderTick] = useState(0)
   const [drawing, setDrawing] = useState<Drawing | null>(null)
   const [showMask, setShowMask] = useState(false)
+  const [styleDraft, setStyleDraft] = useState<MangaStyle>()
 
   const [draftJa, setDraftJa] = useState('')
   const [draftZh, setDraftZh] = useState('')
@@ -213,7 +219,12 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     draftEnabled !== Boolean(selectedRegion.enabled) ||
     draftReviewed !== Boolean(selectedRegion.reviewed)
   ))
-  const pendingChanges = draftPending || Boolean(drawing?.boxes.length)
+  const stylePending = Boolean(styleDraft && project && (
+    styleDraft.font !== project.style.font || styleDraft.font_size !== project.style.font_size ||
+    styleDraft.fill !== project.style.fill || styleDraft.outline !== project.style.outline ||
+    styleDraft.outline_color !== project.style.outline_color
+  ))
+  const pendingChanges = stylePending || draftPending || Boolean(drawing?.boxes.length)
 
   useEffect(() => onDraftPendingChange(pendingChanges), [pendingChanges, onDraftPendingChange])
 
@@ -227,8 +238,9 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     return () => window.removeEventListener('beforeunload', warnBeforeClosing)
   }, [pendingChanges])
 
-  function canLeaveRegion() {
-    return !busy && !loading && (!pendingChanges || window.confirm('当前气泡有未保存的修改。放弃修改并继续？'))
+  function canLeaveRegion(keepStyle = false) {
+    const unsaved = draftPending || Boolean(drawing?.boxes.length) || (!keepStyle && stylePending)
+    return !busy && !loading && (!unsaved || window.confirm('当前工程有未保存的修改。放弃修改并继续？'))
   }
 
   function syncDraft(region?: MangaRegion) {
@@ -253,6 +265,7 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     setProject(next)
     setDrawing(null)
     setShowMask(false)
+    setStyleDraft(undefined)
     const clampedPage = Math.max(1, Math.min(targetPage, Math.max(1, next.pages.length)))
     setPageIndex(clampedPage)
     const page = next.pages[clampedPage - 1]
@@ -357,7 +370,7 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     const clamped = Math.max(1, Math.min(nextPage, project.pages.length))
     const page = project.pages[clamped - 1]
     const chosen = page?.regions.find((r) => r.id === regionId) ?? page?.regions[0]
-    if ((clamped === pageIndex && chosen?.id === selectedRegion?.id) || !canLeaveRegion()) return
+    if ((clamped === pageIndex && chosen?.id === selectedRegion?.id) || !canLeaveRegion(true)) return
     setPageIndex(clamped)
     setDrawing(null)
     setShowMask(false)
@@ -368,7 +381,7 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
   }
 
   function selectRegion(region: MangaRegion) {
-    if (drawing || region.id === selectedRegion?.id || !canLeaveRegion()) return
+    if (drawing || region.id === selectedRegion?.id || !canLeaveRegion(true)) return
     setSelectedId(region.id)
     setShowMask(false)
     syncDraft(region)
@@ -376,7 +389,7 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
   }
 
   function beginDrawing(action: Drawing['action']) {
-    if (!currentPage || !canLeaveRegion() || (action !== 'add' && !selectedRegion)) return
+    if (!currentPage || styleDraft || !canLeaveRegion() || (action !== 'add' && !selectedRegion)) return
     syncDraft(selectedRegion)
     setStatus('')
     setError('')
@@ -385,6 +398,34 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     setDrawing({ action, region_id: action === 'add' ? undefined : selectedRegion?.id,
       boxes: [], ink: action === 'redraw' ? (selectedRegion?.manual_mask || 'dark') : 'dark' })
     requestAnimationFrame(() => originalCanvas.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' }))
+  }
+
+  function openStyle() {
+    if (!project?.style || styleDraft || !canLeaveRegion()) return
+    syncDraft(selectedRegion)
+    setStatus('')
+    setStyleDraft({ ...project.style })
+  }
+
+  async function saveStyle() {
+    if (!project || !styleDraft || busy) return
+    setBusy(true)
+    setError('')
+    setStatus('')
+    try {
+      const next = await mangaApi<MangaProject>(`/api/manga/projects/${project.id}/style`, 'PUT', {
+        revision: project.revision, ...styleDraft,
+      })
+      setLibrary((library) => ({ ...library, projects: library.projects.map((item) => item.id === project.id
+        ? { ...item, summary: next.review_queue.summary } : item) }))
+      applyProject(next, pageIndex, selectedRegion?.id)
+      setRightPane('translated')
+      setStatus('整册嵌字样式已更新')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
   }
 
   function commitPageUpdate(projectId: string, update: PageUpdate, regions?: MangaRegion[]) {
@@ -589,6 +630,8 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
   const summary = project?.review_queue.summary
   const running = job?.state === 'running'
   const imgVersion = `${project?.revision || ''}-${renderTick}`
+  const previewRegion = styleDraft ? [selectedRegion, ...(currentPage?.regions ?? [])]
+    .find((region) => region?.enabled && region.zh.trim() && !blockedMap.has(region.id)) : undefined
 
   const renderPageCanvas = (pane: LeftPane | RightPane, label: string) => {
     if (!project || !currentPage) return null
@@ -704,19 +747,31 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
           </div>
           <div className="actions">
             {status && <span className="manga-status" role="status">{status}</span>}
-            <button className="secondary" type="button" disabled={busy} onClick={() => void rerenderCurrentPage()}>
+            <button className="secondary" type="button" aria-expanded={Boolean(styleDraft)}
+              disabled={busy || loading || Boolean(drawing) || !project.style || !currentPage} onClick={openStyle}>
+              <Type size={15}/><span>嵌字样式</span>
+            </button>
+            <button className="secondary" type="button" disabled={busy || Boolean(styleDraft)} onClick={() => void rerenderCurrentPage()}>
               <RefreshCw size={15}/><span>重渲染本页</span>
             </button>
             <details className="export">
               <summary className="primary"><Download size={16}/> 导出整册 <ChevronDown size={14}/></summary>
               <div className="export-menu">
-                <button disabled={busy} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('pdf') }}>导出汉化 PDF</button>
-                <button disabled={busy} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('clean-pdf') }}>导出清字 PDF</button>
-                <button disabled={busy} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('zip') }}>导出整册 ZIP（含 JSON）</button>
+                <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('pdf') }}>导出汉化 PDF</button>
+                <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('clean-pdf') }}>导出清字 PDF</button>
+                <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('zip') }}>导出整册 ZIP（含 JSON）</button>
               </div>
             </details>
           </div>
         </div>
+
+        {styleDraft && currentPage && <MangaStylePanel style={styleDraft}
+          typefaces={library.typefaces ?? []} recommended={library.recommended_style}
+          previewPath={`/api/manga/projects/${project.id}/pages/${currentPage.index}/style-preview${previewRegion ? `?region_id=${encodeURIComponent(previewRegion.id)}` : ''}`}
+          previewLabel={previewRegion ? `气泡预览 · ${previewRegion.layout_id || previewRegion.id}` : '本页预览'}
+          revision={project.revision} saving={busy} changed={stylePending}
+          onChange={setStyleDraft} onClose={() => setStyleDraft(undefined)} onSave={() => void saveStyle()}
+        />}
 
         <div className="manga-toolbar">
           <div className="manga-pager">
@@ -744,7 +799,7 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
             <button type="button" className={`tag ${showBoxes ? 'active' : ''}`} onClick={() => setShowBoxes((v) => !v)}>
               {showBoxes ? <Eye size={14}/> : <EyeOff size={14}/>} {showBoxes ? '隐藏气泡框' : '显示气泡框'}
             </button>
-            <button type="button" className="secondary" disabled={busy || loading || Boolean(drawing)} onClick={() => beginDrawing('add')}>
+            <button type="button" className="secondary" disabled={busy || loading || Boolean(drawing || styleDraft)} onClick={() => beginDrawing('add')}>
               <Plus size={15}/> 补框
             </button>
           </div>
@@ -818,7 +873,7 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
                 )}
               </div>
 
-              {selectedRegion && <fieldset className="manga-editor" disabled={busy || loading || Boolean(drawing)} aria-label="编辑选中气泡">
+              {selectedRegion && <fieldset className="manga-editor" disabled={busy || loading || Boolean(drawing || styleDraft)} aria-label="编辑选中气泡">
                 <div className="manga-editor-head">
                   <strong>{selectedRegion.layout_id || selectedRegion.id}</strong>
                   <span className="manga-pill">{selectedRegion.manual_mask ? '手动画框' : `OCR ${selectedRegion.confidence} 分`}</span>

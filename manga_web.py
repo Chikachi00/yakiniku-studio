@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from functools import lru_cache
 import hashlib
+from io import BytesIO
 from pathlib import Path
 import re
 import shutil
@@ -60,6 +61,15 @@ class MangaMovePatch(BaseModel):
     action: Literal["move"]
     region_id: str = Field(min_length=1, max_length=24)
     position: StrictInt = Field(ge=1, le=999)
+
+
+class MangaStylePatch(BaseModel):
+    revision: str = Field(min_length=1, max_length=128)
+    font: str = Field(min_length=1, max_length=40)
+    font_size: StrictInt | None = Field(default=None, ge=14, le=120)
+    fill: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
+    outline: Literal["auto", "always", "off"]
+    outline_color: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
 
 
 def _pdf_id(name):
@@ -222,6 +232,7 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
         }
 
     def _serialize_project(slug, folder):
+        manga = _load_manga_module()
         project = subtitles.read(folder / "pages.json")
         meta = _project_meta(slug, folder)
         blocked, queue = _read_status_and_queue(folder, project)
@@ -242,6 +253,7 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
             "id": slug,
             "name": meta["title"],
             "meta": meta,
+            "style": manga.project_style(project),
             "revision": subtitles.fingerprint(project),
             "pages": pages,
             "blocked": blocked,
@@ -328,7 +340,7 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
 
     @app.get("/api/manga/library")
     def manga_library():
-        _load_manga_module()
+        manga = _load_manga_module()
         with lock:
             projects = [_project_summary(slug, folder) for slug, folder in _project_dirs().items()]
             job_list = [_public_job(job) for job in reversed(list(jobs.values()))][:10]
@@ -344,6 +356,9 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
             "pdfs": _pdf_list(),
             "jobs": job_list,
             "ready": ready,
+            "typefaces": [{"id": key, "label": value[0]} for key, value in manga.TYPEFACES.items()
+                          if manga.typeface_path(key)],
+            "recommended_style": manga.recommended_style(),
         }
 
     @app.post("/api/manga/upload")
@@ -447,6 +462,65 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
     def get_manga_project(project_id: str):
         with lock:
             folder = _resolve_project(project_id)
+            return _serialize_project(project_id, folder)
+
+    def _read_project_with_style(folder, manga, body):
+        project = subtitles.read(folder / "pages.json")
+        if subtitles.fingerprint(project) != body.revision:
+            raise HTTPException(409, "工程已有新改动，请刷新后再设置嵌字样式。")
+        if manga.typeface_path(body.font) is None:
+            raise HTTPException(422, "本机缺少所选字体，请换一款字体。")
+        project["style"] = body.model_dump(exclude={"revision"})
+        return project
+
+    @app.post("/api/manga/projects/{project_id}/pages/{page_index}/style-preview")
+    def preview_manga_style(project_id: str, page_index: int, body: MangaStylePatch,
+                            region_id: str | None = Query(default=None, max_length=24)):
+        manga = _load_manga_module()
+        from PIL import Image
+
+        folder = _resolve_project(project_id)
+        with lock:
+            project = _read_project_with_style(folder, manga, body)
+            if not 1 <= page_index <= len(project["pages"]):
+                raise HTTPException(404, "页码超出范围。")
+            region = next((r for r in project["pages"][page_index - 1]["regions"] if r["id"] == region_id), None)
+            if region_id is not None and region is None:
+                raise HTTPException(404, "找不到预览的气泡。")
+            try:
+                with TemporaryDirectory(prefix="manga-style-") as temp:
+                    blocked = manga.render(folder, manga.DEFAULT_FONT, page_index=page_index,
+                                           project=project, destination=Path(temp))
+                    with Image.open(Path(temp) / f"{page_index:03}/translated.png") as image:
+                        if region:
+                            left, top, right, bottom = region["box"]
+                            image = image.crop((max(0, left - 18), max(0, top - 18),
+                                                min(image.width, right + 18), min(image.height, bottom + 18)))
+                        image.thumbnail((720, 800))
+                        with BytesIO() as buf:
+                            image.save(buf, format="PNG")
+                            preview = buf.getvalue()
+            except (OSError, ValueError) as error:
+                raise HTTPException(422, f"无法生成样式预览：{error}") from error
+            blocked_here = (any(item["id"] == region_id for item in blocked) if region else
+                            any(item["id"].startswith(f"{page_index:03}-") for item in blocked))
+            return Response(content=preview, media_type="image/png", headers={
+                "Cache-Control": "no-store",
+                "X-Manga-Style-Blocked": "1" if blocked_here else "0",
+            })
+
+    @app.put("/api/manga/projects/{project_id}/style")
+    def save_manga_style(project_id: str, body: MangaStylePatch):
+        manga = _load_manga_module()
+        folder = _resolve_project(project_id)
+        with lock:
+            project = _read_project_with_style(folder, manga, body)
+            try:
+                manga.render_page(folder, manga.DEFAULT_FONT, None, edited_project=project)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            except OSError as error:
+                raise HTTPException(500, "无法应用整册样式，请检查工程文件后重试。") from error
             return _serialize_project(project_id, folder)
 
     @app.get("/api/manga/projects/{project_id}/pages/{page_index}/image/{kind}")

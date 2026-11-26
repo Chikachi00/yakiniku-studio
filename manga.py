@@ -8,6 +8,7 @@ from functools import lru_cache
 import hashlib
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import re
 from shutil import copy2
@@ -30,6 +31,21 @@ IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp"}
 MIN_OCR_CONFIDENCE = 75
 MIN_LAYOUT_INK_COVERAGE = 0.35
 DEFAULT_FONT = Path("C:/Windows/Fonts/msyh.ttc")
+TYPEFACES = {
+    "noto-sans": ("Noto Sans SC Medium（思源黑体同源）", 500,
+                  ("NotoSansSC-VF.ttf", "NotoSansSC[wght].ttf", "NotoSansSC-Medium.otf",
+                   "NotoSansSC-Medium.ttf", "NotoSansCJKsc-Medium.otf", "SourceHanSansSC-Medium.otf",
+                   "SourceHanSansSC-VF.otf")),
+    "yahei": ("微软雅黑", None, ("msyh.ttc",)),
+    "simhei": ("黑体", None, ("simhei.ttf",)),
+    "noto-serif": ("Noto Serif SC（思源宋体同源）", 400,
+                   ("NotoSerifSC-VF.ttf", "NotoSerifSC[wght].ttf", "NotoSerifCJKsc-Regular.otf",
+                    "NotoSerifSC-Regular.ttf", "SourceHanSerifSC-Regular.otf")),
+    "simsun": ("宋体", None, ("simsun.ttc",)),
+    "fangsong": ("仿宋", None, ("simfang.ttf",)),
+    "kaiti": ("楷体", None, ("simkai.ttf", "STKAITI.TTF")),
+}
+DEFAULT_STYLE = dict(font="yahei", font_size=None, fill="#16131a", outline="auto", outline_color="#fcfaf7")
 CJK = r"\u3040-\u30ff\u3400-\u9fff"
 LINE_CLOSERS = frozenset("、。，．！？!?：；）】》〉」』’”％…~～")
 LINE_OPENERS = frozenset("（【《〈「『‘“([")
@@ -48,9 +64,54 @@ VERTICAL_CLOSERS = frozenset("︐︑︒︕︖︰︔︶﹂﹄︾︼︙")
 VERTICAL_OPENERS = frozenset("︵﹁﹃︽︻")
 
 
-@lru_cache(maxsize=64)
-def load_font(font_path, size):
-    return ImageFont.truetype(str(font_path), size)
+@lru_cache(maxsize=96)
+def load_font(font_path, size, weight=None):
+    font = ImageFont.truetype(str(font_path), size)
+    if weight is not None:
+        try:
+            axes = font.get_variation_axes()
+        except OSError:  # A static font already has the weight in its own file.
+            axes = []
+        if any(axis["name"] == b"Weight" for axis in axes):
+            font.set_variation_by_axes([
+                min(axis["maximum"], max(axis["minimum"], weight)) if axis["name"] == b"Weight" else axis["default"]
+                for axis in axes
+            ])
+    return font
+
+
+def typeface_path(key):
+    if key not in TYPEFACES:
+        return None
+    directories = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"]
+    if local := os.environ.get("LOCALAPPDATA"):
+        directories.append(Path(local) / "Microsoft/Windows/Fonts")
+    for filename in TYPEFACES[key][2]:
+        for directory in directories:
+            candidate = directory / filename
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def recommended_style():
+    key = next((key for key in ("noto-sans", "simhei", "yahei") if typeface_path(key)), "yahei")
+    return {**DEFAULT_STYLE, "font": key}
+
+
+def project_style(project):
+    return {**DEFAULT_STYLE, **(project.get("style") or {})}
+
+
+def style_font(style, override):
+    if Path(override) != DEFAULT_FONT:
+        return override, None
+    key = style["font"]
+    path = typeface_path(key)
+    if path is None:
+        key = recommended_style()["font"]
+        path = typeface_path(key)
+    return (path or DEFAULT_FONT), TYPEFACES[key][1]
 
 
 def interior_box(mask, center=None):
@@ -552,19 +613,20 @@ def _tokenize_horizontal(paragraph):
     return tokens
 
 
-def fit_text(text, width, height, font_path):
-    ceiling = min(52, height - 8)
+def fit_text(text, width, height, font_path, *, max_size=None, weight=None):
+    ceiling = min(max_size or 52, height - 8)
     if ceiling < 14 or width < 14:
         return None
+    size_step = 1 if max_size is not None else 2
     paragraphs = text.splitlines()
     if len(paragraphs) == 1:
-        for size in range(ceiling, max(14, round(ceiling * 0.72)) - 1, -2):
-            font = load_font(font_path, size)
+        for size in range(ceiling, max(14, round(ceiling * 0.72)) - 1, -size_step):
+            font = load_font(font_path, size, weight)
             advance = round(size * 1.3)
             if font.getlength(text) <= width and advance <= height:
                 return [text], font, advance
-    for size in range(ceiling, 13, -2):
-        font = load_font(font_path, size)
+    for size in range(ceiling, 13, -size_step):
+        font = load_font(font_path, size, weight)
         lines = []
         for paragraph in paragraphs:
             line = ""
@@ -602,14 +664,15 @@ def _vertical_units(paragraph):
     return units
 
 
-def fit_vertical_text(text, width, height, font_path):
+def fit_vertical_text(text, width, height, font_path, *, max_size=None, weight=None):
     """Lay out Chinese text in right-to-left vertical columns inside a tall narrow box."""
-    ceiling = min(46, width - 6, height - 8)
+    ceiling = min(max_size or 46, width - 6, height - 8)
     if ceiling < 14 or width < 18 or height < 32:
         return None
     paragraphs = text.splitlines()
-    for size in range(ceiling, 13, -2):
-        font = load_font(font_path, size)
+    size_step = 1 if max_size is not None else 2
+    for size in range(ceiling, 13, -size_step):
+        font = load_font(font_path, size, weight)
         step_y = round(size * 1.12)
         col_advance = round(size * 1.24)
         max_rows = height // step_y
@@ -838,6 +901,8 @@ def render(folder, font_path, *, page_index=None, project=None, destination=None
     destination = Path(destination) if destination is not None else folder
     if project.get("schema") != 1:
         raise ValueError("漫画工程版本无效。")
+    lettering = project_style(project)
+    selected_font, weight = style_font(lettering, font_path)
     pages = project["pages"]
     if page_index is not None:
         if not (isinstance(page_index, int) and 1 <= page_index <= len(pages)):
@@ -874,10 +939,11 @@ def render(folder, font_path, *, page_index=None, project=None, destination=None
                 continue
             inner_w, inner_h = right_text - left_text - 8, bottom_text - top_text - 8
             use_vertical = region.get("direction") == "vertical" and inner_h >= inner_w * 1.35
-            fit = fit_vertical_text(text, inner_w, inner_h, font_path) if use_vertical else None
+            fit = (fit_vertical_text(text, inner_w, inner_h, selected_font,
+                                     max_size=lettering["font_size"], weight=weight) if use_vertical else None)
             layout_mode = "vertical"
             if fit is None:
-                fit = fit_text(text, inner_w, inner_h, font_path)
+                fit = fit_text(text, inner_w, inner_h, selected_font, max_size=lettering["font_size"], weight=weight)
                 layout_mode = "horizontal"
             if fit is None:
                 blocked.append(dict(id=key, reason="译文超出可嵌字范围"))
@@ -894,14 +960,16 @@ def render(folder, font_path, *, page_index=None, project=None, destination=None
                 blocked.append(dict(id=key, kind="layout_risk", reason="嵌字框偏离原字迹，已保留原图。请在原图重画文字框。"))
                 continue
             canvas[y:bottom, x:right] = cv2.inpaint(canvas[y:bottom, x:right], mask, 3, cv2.INPAINT_TELEA)
-            overlay.append((layout_mode, region["text_box"], fit, region.get("manual_mask") == "light"))
+            outlined = lettering["outline"] == "always" or (
+                lettering["outline"] == "auto" and region.get("manual_mask") == "light")
+            overlay.append((layout_mode, region["text_box"], fit, outlined))
         result = Image.fromarray(canvas)
         result.save(output_page / "clean.png")
         draw = ImageDraw.Draw(result)
         for mode, (left, top, right, bottom), fit, outlined in overlay:
-            style = {"fill": "#16131a", "anchor": "mt"}
+            style = {"fill": lettering["fill"], "anchor": "mt"}
             if outlined:
-                style.update(stroke_width=min(3, max(1, fit[1].size // 15)), stroke_fill="#fcfaf7")
+                style.update(stroke_width=min(3, max(1, fit[1].size // 15)), stroke_fill=lettering["outline_color"])
             if mode == "vertical":
                 columns, font, step_y, col_advance = fit
                 total_w = col_advance * len(columns)
@@ -927,17 +995,17 @@ def render(folder, font_path, *, page_index=None, project=None, destination=None
 
 
 def render_page(folder, font_path, page_index, *, edited_project=None, new_masks=None):
-    """Publish a rendered page and its review metadata, including any edit."""
+    """Publish rendered images and review metadata, including any edit."""
     folder = Path(folder)
     with TemporaryDirectory(prefix=".render-", dir=folder) as temporary:
         staged = Path(temporary)
         blocked = render(folder, font_path, page_index=page_index,
                          project=edited_project, destination=staged, mask_overrides=new_masks)
-        page_dir = Path(f"{page_index:03}")
-        files = [page_dir / "clean.png", page_dir / "translated.png",
-                 Path("render-status.json"), Path("review-queue.json")]
+        files = [Path("render-status.json"), Path("review-queue.json")]
+        for page_dir in sorted(path for path in staged.iterdir() if path.is_dir()):
+            files.extend(page_dir.relative_to(staged) / name for name in ("clean.png", "translated.png"))
         for key, mask in (new_masks or {}).items():
-            name = page_dir / f"mask-{key}.png"
+            name = Path(f"{page_index:03}") / f"mask-{key}.png"
             Image.fromarray(mask).save(staged / name)
             files.append(name)
         if edited_project is not None:
@@ -1120,6 +1188,8 @@ def build(args):
         if not (args.tessdata / f"{lang}.traineddata").is_file():
             raise ValueError(f"缺少 {lang}.traineddata。")
     project = {"schema": 1, "pages": []}
+    if Path(getattr(args, "font", DEFAULT_FONT)) == DEFAULT_FONT:
+        project["style"] = recommended_style()
     layout = subtitles.read(args.review_layout) if args.review_layout else None
     if layout is not None and (not isinstance(layout, dict) or not isinstance(layout.get("pages"), dict) or
                                any(type(layout.get(axis)) is not int or layout[axis] <= 0 for axis in ("width", "height"))):
