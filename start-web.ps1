@@ -8,10 +8,12 @@ if (Test-Path -LiteralPath $runtimeConfig) {
     $python = $runtime.python
 }
 $webLibs = Join-Path $cache 'web-libs'
+$mangaLibs = Join-Path $cache 'manga-libs'
 $existingPath = $env:PYTHONPATH
 try {
-    if (Test-Path -LiteralPath $webLibs) {
-        $env:PYTHONPATH = (@($webLibs, $existingPath) | Where-Object { $_ }) -join [IO.Path]::PathSeparator
+    $extra = @($mangaLibs, $webLibs, $existingPath) | Where-Object { $_ -and (($_ -eq $existingPath) -or (Test-Path -LiteralPath $_)) }
+    if ($extra) {
+        $env:PYTHONPATH = $extra -join [IO.Path]::PathSeparator
     }
     & $python -X utf8 (Join-Path $root 'studio_web.py') @args
     exit $LASTEXITCODE

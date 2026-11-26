@@ -98,13 +98,50 @@ class LocalTranslationTests(unittest.TestCase):
             ("今からだと間に合うわけねだろ!", "现在出发，应该来得及吧！", "现在出发，怎么可能来得及！"),
             ("今からだと間に合うわけねだろ!", "现在出发肯定来不及。", "现在出发肯定来不及。"),
             ("プリンターが壊れた。", "打印机坏了。", "打印机坏了。"),
+            # Subtitle mode must not apply manga-specific rewrites or alter purchase sentences.
+            ("こちらお求めの有料チケットです。", "这是您刚才购买的付费门票。", "这是您刚才购买的付费门票。"),
+            ("お求めの毛布です。", "这是您购买的毛毯。", "这是您购买的毛毯。"),
         )
+        self.assertEqual(local_translation.PROMPT_VERSION, 4)
         for ja, inferred, expected in examples:
             with self.subTest(ja=ja, inferred=inferred):
                 cue = dict(id="a", ja=ja, start_ms=0, end_ms=1000)
                 result = local_translation.translate(lambda _: (inferred, False),
                     dict(request_id="request", cues=[cue], context=[], glossary=[]))["cues"][0]
                 self.assertEqual(result["zh"], expected)
+                self.assertEqual(result["note"], "")
+
+    def test_manga_kind_uses_manga_instruction_and_scoped_rules(self):
+        prompts = []
+        cue = dict(id="a", ja="こちらお求めの毛布です。", start_ms=0, end_ms=1000)
+        local_translation.translate(lambda prompt: (prompts.append(prompt) or "这是您要的毛毯。", False),
+                                    dict(request_id="manga", cues=[cue], context=[], glossary=[]), kind="manga")
+        self.assertIn("漫画台词", prompts[0])
+        self.assertNotIn("字幕", prompts[0])
+        examples = (
+            ("こちらお求めの毛布です。", "这是您想要购买的毯子。", "这是您要的毯子。"),
+            ("こちらちらお求めの毛布です。", "这是您想要购买的毛毯。", "这是您要的毛毯。"),
+            ("返品なさる場合は、お求めの品とレシートをお持ちください。", "如需退货，请带上您购买的商品和小票。", "如需退货，请带上您购买的商品和小票。"),
+            ("返品なさる場合は、お求めの毛布とレシートをお持ちください。", "如需退货，请带上您购买的毛毯和小票。", "如需退货，请带上您购买的毛毯和小票。"),
+            ("お求めの品をお持ちください。", "请带上您购买的商品。", "请带上您购买的商品。"),
+            ("お求めの品をご購入ありがとうございます。", "感谢您购买的商品。", "感谢您购买的商品。"),
+            ("こちらお求めの有料チケットです。", "这是您刚才购买的付费门票。", "这是您刚才购买的付费门票。"),
+            ("下半身を露出してた", "上半身裸露着", "下半身裸露着"),
+            ("ご注文したお水です。", "这是您点的饮料。", "这是您点的水。"),
+            ("後部ギャレー", "后部盖子", "后部备餐间"),
+            ("着陸後、通報しますからね…", "着陆后，我们会通知大家的……", "着陆后，我们会举报的……"),
+            ("とんでもないムッツリだな", "真是个十足的笨蛋。", "真是个十足的闷骚。"),
+        )
+        for ja, inferred, expected in examples:
+            with self.subTest(ja=ja, inferred=inferred):
+                item = dict(id="a", ja=ja, start_ms=0, end_ms=1000)
+                result = local_translation.translate(
+                    lambda _: (inferred, False),
+                    dict(request_id="manga", cues=[item], context=[], glossary=[]),
+                    kind="manga",
+                )["cues"][0]
+                self.assertEqual(result["zh"], expected)
+                self.assertEqual(result["note"], "")
 
 
 if __name__ == "__main__":

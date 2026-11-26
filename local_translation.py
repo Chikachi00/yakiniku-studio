@@ -24,6 +24,21 @@ COMMON_WORDS = (
     (re.compile(r"(?:ご飯|飯|メシ)(?:に|へ)?行[こくき]"), "ご飯に行く", "吃饭", re.compile(r"吃饭|用餐|吃顿饭|去吃东西"),
      re.compile(r"吃面包"), re.compile(r"パン")),
 )
+MANGA_COMMON_WORDS = (
+    (re.compile(
+        r"(?s)^(?!.*(?:購入|買|有料|チケット|料金|価格|販売|円|返品|返金|交換|レシート|領収書|商品|店舗?|レジ|会計|お支払))"
+        r".*(?:こちら[、, ]*お求めの(?:毛布|タオル|ブランケット|枕|お?水|飲み物)"
+        r"|お求めの(?:毛布|タオル|ブランケット|枕|お?水|飲み物)(?:です|でございます|をお持ちしました))"
+    ),
+     "お求めの", "要的", re.compile(r"(?:要|需要|所需|点)的"),
+     re.compile(r"(?:想要|想)?购买(?:的)?"),
+     re.compile(r"購入|買|有料|チケット|料金|価格|販売|円|返品|返金|交換|レシート|領収書|商品|店舗?|レジ|会計|お支払")),
+    (re.compile(r"下半身"), "下半身", "下半身", re.compile(r"下半身|下体"), re.compile(r"上半身"), re.compile(r"上半身")),
+    (re.compile(r"お水"), "お水", "水", re.compile(r"水"), re.compile(r"饮料"), re.compile(r"ドリンク|飲み物|ジュース")),
+    (re.compile(r"ギャレー"), "ギャレー", "备餐间", re.compile(r"备餐间|准备间|配餐间|厨房"), re.compile(r"盖子"), re.compile(r"蓋|ふた")),
+    (re.compile(r"通報"), "通報", "举报", re.compile(r"举报|通报|报警"), re.compile(r"通知大家"), re.compile(r"みんな|全員")),
+    (re.compile(r"ムッツリ"), "ムッツリ", "闷骚", re.compile(r"闷骚"), re.compile(r"笨蛋|蠢货"), re.compile(r"バカ|馬鹿|アホ")),
+)
 
 
 def installed_paths(cache):
@@ -97,8 +112,11 @@ def server(executable, model, gpu_layers):
                     process.wait()
 
 
-def translate(complete, request, *, enforce_terms=False):
+def translate(complete, request, *, enforce_terms=False, kind="subtitle"):
     result = []
+    instruction = ("将以下漫画台词翻译为简体中文，只输出译文，不要额外解释或自行添词："
+                   if kind == "manga" else "将以下文本翻译为简体中文，只输出这条字幕的译文，不要额外解释：")
+    rules = COMMON_WORDS + MANGA_COMMON_WORDS if kind == "manga" else COMMON_WORDS
     for cue in request["cues"]:
         terms = matching_terms(request["glossary"], [cue])
         if enforce_terms and len(terms) == 1 and normalized(cue["ja"]).strip("。！？?!、，. ") == normalized(terms[0]["ja"]):
@@ -106,11 +124,10 @@ def translate(complete, request, *, enforce_terms=False):
             continue
         source = normalized(cue["ja"])
         terms_source = "\n".join(normalized(text) for term in terms for text in (term["ja"], *term["aliases"]))
-        common = [rule for rule in COMMON_WORDS if rule[0].search(source) and not rule[0].search(terms_source)]
+        common = [rule for rule in rules if rule[0].search(source) and not rule[0].search(terms_source)]
         references = "\n".join([f"{term['ja']} 翻译成 {term['zh']}" for term in terms]
                                + [f"{rule[1]} 翻译成 {rule[2]}" for rule in common])
         # Translating one cue at a time prevents the 1.8B local model from copying adjacent lines.
-        instruction = "将以下文本翻译为简体中文，只输出这条字幕的译文，不要额外解释："
         prefix = f"参考下面的翻译：\n{references}" if references else ""
         prompt = "\n\n".join(filter(None, [prefix, instruction, cue["ja"]]))
         zh, truncated = complete(prompt)

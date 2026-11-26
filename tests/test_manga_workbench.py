@@ -1,0 +1,285 @@
+from importlib.util import find_spec
+from io import BytesIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import threading
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+from zipfile import ZipFile
+
+import numpy as np
+from PIL import Image
+
+import subtitles
+
+available = all(find_spec(package) for package in ("cv2", "numpy", "PIL", "fastapi", "uvicorn", "pypdfium2"))
+if available:
+    import manga
+    import studio_web
+    import uvicorn
+
+
+def _make_sample_project(root: Path):
+    page1 = root / "001"
+    page2 = root / "002"
+    page1.mkdir(parents=True)
+    page2.mkdir(parents=True)
+    for folder, color in ((page1, "#ffffff"), (page2, "#fafafa")):
+        Image.new("RGB", (320, 420), color).save(folder / "original.png")
+        Image.new("RGB", (320, 420), color).save(folder / "reference.png")
+    Image.new("L", (140, 120), 0).save(page1 / "mask-001-001.png")
+    Image.new("L", (140, 120), 0).save(page2 / "mask-002-001.png")
+    Image.new("L", (140, 120), 0).save(page2 / "mask-002-002.png")
+    project = {
+        "schema": 1,
+        "pages": [
+            {
+                "file": "01.png",
+                "size": [320, 420],
+                "regions": [{
+                    "id": "001-001", "layout_id": "01-a",
+                    "box": [40, 40, 180, 160], "text_box": [48, 48, 172, 152],
+                    "direction": "vertical", "ja": "こんにちは", "zh": "你好",
+                    "enabled": True, "confidence": 92, "note": "",
+                }],
+            },
+            {
+                "file": "02.png",
+                "size": [320, 420],
+                "regions": [
+                    {
+                        "id": "002-001", "layout_id": "12-h",
+                        "box": [40, 40, 180, 160], "text_box": [48, 48, 172, 152],
+                        "direction": "vertical", "ja": "ぐっすり眠れたな", "zh": "终于可以好好睡一觉了",
+                        "enabled": True, "confidence": 89, "note": "",
+                    },
+                    {
+                        "id": "002-002", "layout_id": "12-k",
+                        "box": [40, 220, 180, 340], "text_box": [48, 228, 172, 332],
+                        "direction": "vertical", "ja": "お姉さん、さようなちら…",
+                        "ja_raw_ocr": "お姉さん、 さようなちら…",
+                        "zh": "姐姐，请稍等一下……",
+                        "enabled": False, "confidence": 73, "note": "",
+                        "needs_review": "OCR 置信度偏低，待复核。",
+                    },
+                ],
+            },
+        ],
+    }
+    subtitles.save(root / "pages.json", project)
+    manga.render(root, manga.DEFAULT_FONT)
+    return project
+
+
+@unittest.skipUnless(available, "manga web dependencies are optional")
+class MangaWorkbenchTests(unittest.TestCase):
+    def test_single_page_render_review_approval_provenance_and_exports(self):
+        if not manga.DEFAULT_FONT.is_file():
+            self.skipTest("default Windows font unavailable")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_sample_project(root)
+            queue0 = subtitles.read(root / "review-queue.json")
+            self.assertEqual(queue0["summary"]["review_count"], 1)
+            self.assertEqual(queue0["summary"]["unreviewed_enabled_count"], 2)
+            self.assertEqual(queue0["summary"]["reviewed_count"], 0)
+            p1_before = (root / "001/translated.png").read_bytes()
+            p1_mtime = (root / "001/translated.png").stat().st_mtime_ns
+
+            # Fix low-confidence 12-k, enable typesetting, mark reviewed, and re-render ONLY page 2.
+            project = subtitles.read(root / "pages.json")
+            r_k = project["pages"][1]["regions"][1]
+            manga.apply_region_edit(
+                r_k, ja="お姉さん、さようなら…", zh="姐姐，再见……", enabled=True, reviewed=True,
+            )
+            subtitles.save(root / "pages.json", project)
+            blocked = manga.render(root, manga.DEFAULT_FONT, page_index=2)
+            self.assertEqual(blocked, [])
+            # Page 1 was NOT touched by single-page re-render of page 2.
+            self.assertEqual((root / "001/translated.png").read_bytes(), p1_before)
+            self.assertEqual((root / "001/translated.png").stat().st_mtime_ns, p1_mtime)
+
+            # Original OCR provenance is preserved while stale review alert is cleared.
+            saved = subtitles.read(root / "pages.json")
+            saved_k = saved["pages"][1]["regions"][1]
+            self.assertEqual(saved_k["ja_initial"], "お姉さん、さようなちら…")
+            self.assertEqual(saved_k["ja_raw_ocr"], "お姉さん、 さようなちら…")
+            self.assertEqual(saved_k["confidence"], 73)
+            self.assertEqual(saved_k["initial_needs_review"], "OCR 置信度偏低，待复核。")
+            self.assertTrue(saved_k["reviewed"])
+            queue1 = subtitles.read(root / "review-queue.json")
+            self.assertEqual(queue1["summary"]["review_count"], 0)
+            self.assertEqual(queue1["summary"]["reviewed_count"], 1)
+
+            # High-confidence 12-h can also be edited and approved.
+            r_h = saved["pages"][1]["regions"][0]
+            manga.apply_region_edit(r_h, zh="睡得真舒服", reviewed=True)
+            subtitles.save(root / "pages.json", saved)
+            manga.render(root, manga.DEFAULT_FONT, page_index=2)
+            queue2 = subtitles.read(root / "review-queue.json")
+            self.assertEqual(queue2["summary"]["reviewed_count"], 2)
+            self.assertEqual(queue2["summary"]["unreviewed_enabled_count"], 1)
+
+            # Overflow MUST remain in review queue even if marked reviewed=True.
+            saved2 = subtitles.read(root / "pages.json")
+            manga.apply_region_edit(saved2["pages"][1]["regions"][0], zh="这是一段极长极长肯定超出气泡范围的中文译文" * 8, reviewed=True)
+            subtitles.save(root / "pages.json", saved2)
+            blocked_over = manga.render(root, manga.DEFAULT_FONT, page_index=2)
+            self.assertEqual([item["id"] for item in blocked_over], ["002-001"])
+            queue3 = subtitles.read(root / "review-queue.json")
+            self.assertEqual(queue3["summary"]["blocked_count"], 1)
+            self.assertEqual([item["kind"] for item in queue3["items"]], ["overflow"])
+
+            # Whole-book PDF & ZIP export.
+            pdf_bytes = manga.export_book_pdf(root, "translated")
+            self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+            pdf_file = root / "out.pdf"
+            pdf_file.write_bytes(pdf_bytes)
+            self.assertEqual(manga.pdf_page_count(pdf_file), 2)
+            zip_bytes = manga.export_book_zip(root)
+            with ZipFile(BytesIO(zip_bytes)) as zf:
+                names = set(zf.namelist())
+                self.assertIn("pages.json", names)
+                self.assertIn("review-queue.json", names)
+                self.assertIn("translated/01.png", names)
+                self.assertIn("translated/02.png", names)
+                self.assertIn("clean/02.png", names)
+                self.assertIn("001/original.png", names)
+                self.assertIn("002/reference.png", names)
+                self.assertIn("002/mask-002-002.png", names)
+                restored = root / "restored"
+                zf.extractall(restored)
+            self.assertEqual(manga.render(restored, manga.DEFAULT_FONT), blocked_over)
+            self.assertEqual(subtitles.read(restored / "pages.json"), saved2)
+            self.assertEqual((restored / "002/translated.png").read_bytes(),
+                             (root / "002/translated.png").read_bytes())
+
+    def test_failed_page_publication_restores_previous_render_and_metadata(self):
+        if not manga.DEFAULT_FONT.is_file():
+            self.skipTest("default Windows font unavailable")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = _make_sample_project(root)
+            page = root / "002"
+            originals = (page / "clean.png", page / "translated.png", root / "pages.json",
+                         root / "render-status.json", root / "review-queue.json")
+            before = [path.read_bytes() for path in originals]
+            manga.apply_region_edit(project["pages"][1]["regions"][0], zh="睡得真舒服", reviewed=True)
+            replace = Path.replace
+
+            def fail_final_commit(source, destination):
+                if destination == root / "pages.json":
+                    raise PermissionError("forced write failure")
+                return replace(source, destination)
+
+            with patch.object(Path, "replace", fail_final_commit):
+                with self.assertRaises(PermissionError):
+                    manga.render_page(root, manga.DEFAULT_FONT, 2, edited_project=project)
+            self.assertEqual([path.read_bytes() for path in originals], before)
+
+    def test_web_api_edit_conflict_upload_and_export(self):
+        if not manga.DEFAULT_FONT.is_file():
+            self.skipTest("default Windows font unavailable")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj_dir = root / "data/output/manga/sample-book"
+            _make_sample_project(proj_dir)
+            app = studio_web.create_app(root)
+            config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error")
+            server = uvicorn.Server(config)
+            thread = threading.Thread(target=server.run, daemon=True)
+            thread.start()
+            while not server.started:
+                threading.Event().wait(0.02)
+            port = server.servers[0].sockets[0].getsockname()[1]
+            base = f"http://127.0.0.1:{port}"
+            client = build_opener(ProxyHandler({}))
+            try:
+                def get_json(path):
+                    with client.open(base + path) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                lib = get_json("/api/manga/library")
+                self.assertEqual([p["id"] for p in lib["projects"]], ["sample-book"])
+
+                proj = get_json("/api/manga/projects/sample-book")
+                self.assertEqual(len(proj["pages"]), 2)
+                self.assertTrue(proj["pages"][0]["has_reference"])
+                rev = proj["revision"]
+
+                # Edit 12-k via PUT and approve
+                req = Request(
+                    f"{base}/api/manga/projects/sample-book/pages/2/regions/002-002",
+                    data=json.dumps({
+                        "revision": rev, "ja": "お姉さん、さようなら…", "zh": "姐姐，再见……",
+                        "enabled": True, "reviewed": True,
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="PUT",
+                )
+                mask = proj_dir / "002/mask-002-002.png"
+                original_mask = mask.read_bytes()
+                page = proj_dir / "002"
+                files = (proj_dir / "pages.json", proj_dir / "review-queue.json",
+                         proj_dir / "render-status.json", page / "clean.png", page / "translated.png")
+                before = [path.read_bytes() for path in files]
+                Image.new("L", (1, 1), 0).save(mask)
+                with self.assertRaises(HTTPError) as failed:
+                    client.open(req)
+                self.assertEqual(failed.exception.code, 422)
+                self.assertEqual([path.read_bytes() for path in files], before)
+                self.assertEqual(get_json("/api/manga/projects/sample-book")["revision"], rev)
+                mask.write_bytes(original_mask)
+                with client.open(req) as resp:
+                    updated = json.loads(resp.read().decode("utf-8"))
+                self.assertNotEqual(updated["revision"], rev)
+                self.assertEqual(updated["review_queue"]["summary"]["review_count"], 0)
+                self.assertEqual(updated["region"]["ja_initial"], "お姉さん、さようなちら…")
+
+                # Stale revision must be rejected with 409
+                stale = Request(
+                    f"{base}/api/manga/projects/sample-book/pages/2/regions/002-001",
+                    data=json.dumps({"revision": rev, "zh": "睡得真舒服"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="PUT",
+                )
+                with self.assertRaises(HTTPError) as ctx:
+                    client.open(stale)
+                self.assertEqual(ctx.exception.code, 409)
+
+                # Reject invalid non-PDF upload
+                bad_upload = Request(
+                    f"{base}/api/manga/upload?filename=bad.pdf",
+                    data=b"not a pdf",
+                    headers={"Content-Type": "application/pdf"},
+                    method="POST",
+                )
+                with self.assertRaises(HTTPError) as ctx:
+                    client.open(bad_upload)
+                self.assertEqual(ctx.exception.code, 422)
+
+                # Export PDF & re-upload it cleanly
+                with client.open(f"{base}/api/manga/projects/sample-book/export/pdf") as resp:
+                    exported_pdf = resp.read()
+                self.assertTrue(exported_pdf.startswith(b"%PDF-"))
+
+                good_upload = Request(
+                    f"{base}/api/manga/upload?filename=sample.pdf",
+                    data=exported_pdf,
+                    headers={"Content-Type": "application/pdf"},
+                    method="POST",
+                )
+                with client.open(good_upload) as resp:
+                    uploaded = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(uploaded["name"], "sample.pdf")
+                self.assertEqual(uploaded["pages"], 2)
+            finally:
+                server.should_exit = True
+                thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()

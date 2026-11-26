@@ -27,6 +27,7 @@ import audio_media
 import caption_layout
 import dialogue_review
 import local_translation
+import manga_web
 import manual_review
 import semantic_review
 import share_video
@@ -1206,6 +1207,9 @@ def create_app(root, output=None):
             if key not in jobs:
                 raise HTTPException(404, "未找到处理任务。")
             return public_job(jobs[key])
+
+    manga_out = output.parent / "manga" if output != (root / "data/output/subtitles").resolve() else root / "data/output/manga"
+    manga_web.register_manga_routes(app, root, cache, runtime, manga_output=manga_out)
 
     if (dist / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")

@@ -1,0 +1,542 @@
+"""FastAPI routes for the local manga proofreading workbench."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from functools import lru_cache
+import hashlib
+from pathlib import Path
+import re
+import shutil
+from tempfile import TemporaryDirectory
+from threading import RLock
+from types import SimpleNamespace
+from typing import Literal
+from urllib.parse import quote
+from uuid import uuid4
+
+from fastapi import HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from glossary import parse_glossary
+import local_translation
+import subtitles
+
+
+MAX_PDF_BYTES = 150 * 1024 * 1024
+IMAGE_KINDS = {"original", "clean", "translated", "reference"}
+
+
+class NewMangaProject(BaseModel):
+    ja_pdf: str = Field(min_length=1, max_length=64)
+    zh_pdf: str | None = Field(default=None, max_length=64)
+    name: str = Field(default="", max_length=120)
+    start_page: int = Field(default=1, ge=1, le=500)
+    end_page: int | None = Field(default=None, ge=1, le=500)
+    direction: Literal["auto", "vertical", "horizontal"] = "auto"
+    glossary_text: str = Field(default="", max_length=50000)
+
+
+class MangaRegionPatch(BaseModel):
+    revision: str = Field(min_length=1, max_length=128)
+    ja: str | None = Field(default=None, max_length=4000)
+    zh: str | None = Field(default=None, max_length=4000)
+    enabled: bool | None = None
+    direction: Literal["vertical", "horizontal"] | None = None
+    note: str | None = Field(default=None, max_length=1000)
+    reviewed: bool | None = None
+
+
+def _pdf_id(name):
+    return hashlib.sha256(f"manga-pdf/{name}".encode("utf-8")).hexdigest()[:16]
+
+
+def _safe_pdf_name(raw_name):
+    base = Path(raw_name or "manga.pdf").name
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", base).strip(" .")
+    if not cleaned:
+        cleaned = "manga"
+    if not cleaned.lower().endswith(".pdf"):
+        cleaned += ".pdf"
+    return cleaned[:120]
+
+
+def _public_job(job):
+    return {
+        "id": job["id"],
+        "project": job["project"],
+        "name": job["name"],
+        "state": job["state"],
+        "label": job["label"],
+        "step": job["step"],
+        "completed": job["completed"],
+        "total": job["total"],
+        "available": job["available"],
+        "error": job.get("error", ""),
+    }
+
+
+def _load_manga_module():
+    try:
+        import manga
+        return manga
+    except ImportError as error:
+        raise HTTPException(503, "缺少漫画处理依赖（OpenCV / Pillow / pypdfium2），请先安装 manga-libs。") from error
+
+
+def register_manga_routes(app, root, cache, runtime, manga_output=None):
+    root = Path(root).resolve()
+    cache = Path(cache).resolve()
+    manga_input = root / "data/input/manga"
+    manga_output = Path(manga_output).resolve() if manga_output is not None else root / "data/output/manga"
+    jobs_file = manga_output / ".manga-jobs.json"
+    tessdata = cache / "manga/tessdata"
+    node = str(runtime.get("node", "node"))
+    gpu_layers = str(runtime.get("local_translation_gpu_layers", "auto"))
+    lock = RLock()
+    pool = ThreadPoolExecutor(max_workers=1)
+
+    def _load_jobs():
+        if not jobs_file.is_file():
+            return {}
+        try:
+            raw = subtitles.read(jobs_file)
+        except (OSError, ValueError):
+            return {}
+        loaded = {}
+        for key, job in (raw.items() if isinstance(raw, dict) else ()):
+            if not isinstance(job, dict) or not job.get("id"):
+                continue
+            if job.get("state") == "running":
+                job = dict(job, state="interrupted", label="任务已中断", error="工作台重启导致上次导入中断，请重新导入。")
+            loaded[key] = job
+        return loaded
+
+    jobs = _load_jobs()
+
+    def _save_jobs():
+        manga_output.mkdir(parents=True, exist_ok=True)
+        subtitles.save(jobs_file, jobs)
+
+    @lru_cache(maxsize=256)
+    def _cached_pdf_info(path_str, size, mtime_ns):
+        manga = _load_manga_module()
+        pages = manga.pdf_page_count(path_str)
+        return pages
+
+    def _pdf_files():
+        if not manga_input.is_dir():
+            return {}
+        items = {}
+        for path in sorted(manga_input.iterdir(), key=lambda p: p.name.casefold()):
+            if path.is_file() and path.suffix.lower() == ".pdf" and not path.name.startswith("."):
+                items[_pdf_id(path.name)] = path
+        return items
+
+    def _pdf_list():
+        entries = []
+        for key, path in _pdf_files().items():
+            stat = path.stat()
+            pages = None
+            try:
+                pages = _cached_pdf_info(str(path), stat.st_size, stat.st_mtime_ns)
+            except Exception:
+                pages = None
+            entries.append({
+                "id": key,
+                "name": path.name,
+                "size": stat.st_size,
+                "pages": pages,
+            })
+        return entries
+
+    def _project_dirs():
+        with lock:
+            running_projects = {j["project"] for j in jobs.values() if j["state"] == "running"}
+        if not manga_output.is_dir():
+            return {}
+        found = {}
+        for child in sorted(manga_output.iterdir(), key=lambda p: p.name.casefold()):
+            if not child.is_dir() or child.name.startswith(".") or child.name in running_projects:
+                continue
+            if child.name.endswith("-review") or child.name.endswith("-check") or child.name.endswith("-validation"):
+                continue
+            candidate = None
+            if (child / "pages.json").is_file():
+                candidate = child
+            elif (child / "draft/pages.json").is_file():
+                candidate = child / "draft"
+            if candidate is None:
+                continue
+            try:
+                data = subtitles.read(candidate / "pages.json")
+            except (OSError, ValueError):
+                continue
+            if data.get("schema") != 1 or not isinstance(data.get("pages"), list):
+                continue
+            found[child.name] = candidate
+        return found
+
+    def _project_meta(slug, folder):
+        meta_path = folder / "meta.json"
+        meta = subtitles.read(meta_path) if meta_path.is_file() else {}
+        if not isinstance(meta, dict):
+            meta = {}
+        title = str(meta.get("title") or slug)
+        return dict(meta, title=title)
+
+    def _read_status_and_queue(folder, project):
+        manga = _load_manga_module()
+        status_path = folder / "render-status.json"
+        blocked = subtitles.read(status_path).get("blocked", []) if status_path.is_file() else []
+        queue = manga.collect_review_items(project, blocked)
+        return blocked, queue
+
+    def _project_summary(slug, folder):
+        project = subtitles.read(folder / "pages.json")
+        meta = _project_meta(slug, folder)
+        _, queue = _read_status_and_queue(folder, project)
+        stat = (folder / "pages.json").stat()
+        return {
+            "id": slug,
+            "name": meta["title"],
+            "pages": len(project["pages"]),
+            "summary": queue["summary"],
+            "has_reference": any((folder / f"{i:03}/reference.png").is_file() for i in range(1, len(project["pages"]) + 1)),
+            "updated_at": stat.st_mtime,
+        }
+
+    def _serialize_project(slug, folder):
+        project = subtitles.read(folder / "pages.json")
+        meta = _project_meta(slug, folder)
+        blocked, queue = _read_status_and_queue(folder, project)
+        pages = []
+        for idx, page in enumerate(project["pages"], 1):
+            pdir = folder / f"{idx:03}"
+            pages.append({
+                "index": idx,
+                "file": page.get("file", f"{idx:03}.png"),
+                "size": page.get("size", [0, 0]),
+                "has_reference": (pdir / "reference.png").is_file(),
+                "has_clean": (pdir / "clean.png").is_file(),
+                "has_translated": (pdir / "translated.png").is_file(),
+                "missing_layout_ids": page.get("missing_layout_ids", []),
+                "regions": page.get("regions", []),
+            })
+        return {
+            "id": slug,
+            "name": meta["title"],
+            "meta": meta,
+            "revision": subtitles.fingerprint(project),
+            "pages": pages,
+            "blocked": blocked,
+            "review_queue": queue,
+        }
+
+    def _resolve_project(project_id):
+        folder = _project_dirs().get(project_id)
+        if folder is None:
+            raise HTTPException(404, "找不到这个漫画工程。")
+        return folder
+
+    def _run_manga_job(job_id, slug, ja_path, zh_path, body):
+        manga = _load_manga_module()
+        out_dir = manga_output / slug
+
+        def update(**patch):
+            with lock:
+                jobs[job_id] = dict(jobs[job_id], **patch)
+                _save_jobs()
+
+        try:
+            with TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                ja_pages_dir = tmp_path / "ja"
+                zh_pages_dir = tmp_path / "zh"
+                update(step=1, completed=0, label="正在从 PDF 提取页面")
+                ja_info = manga.extract_pdf_pages(
+                    ja_path, ja_pages_dir,
+                    start_page=body.start_page, end_page=body.end_page,
+                )
+                zh_info = None
+                if zh_path is not None:
+                    zh_info = manga.extract_pdf_pages(
+                        zh_path, zh_pages_dir,
+                        start_page=body.start_page, end_page=ja_info["end_page"],
+                        page_sizes=ja_info["sizes"],
+                    )
+                glossary_path = None
+                if body.glossary_text.strip():
+                    glossary_path = tmp_path / "glossary.tsv"
+                    glossary_path.write_text(body.glossary_text.strip() + "\n", encoding="utf-8")
+
+                def on_progress(step, label):
+                    update(step=step, completed=max(1, step - 1), label=label)
+
+                update(step=2, completed=1, label="正在检测气泡与识别日文")
+                build_args = SimpleNamespace(
+                    input=ja_pages_dir,
+                    out=out_dir,
+                    cache=cache,
+                    tessdata=tessdata,
+                    node=node,
+                    gpu_layers=gpu_layers,
+                    glossary=glossary_path,
+                    direction=body.direction,
+                    reference=zh_pages_dir if zh_path is not None else None,
+                    review_layout=None,
+                    font=manga.DEFAULT_FONT,
+                    on_progress=on_progress,
+                )
+                manga.build(build_args)
+                if glossary_path is not None:
+                    shutil.copy2(glossary_path, out_dir / "glossary.tsv")
+                update(step=4, completed=3, label="正在清字与嵌字渲染")
+                manga.render(out_dir, manga.DEFAULT_FONT)
+                meta = {
+                    "title": body.name.strip() or ja_path.stem,
+                    "ja_pdf": ja_path.name,
+                    "ja_sha256": ja_info["sha256"],
+                    "zh_pdf": zh_path.name if zh_path is not None else None,
+                    "zh_sha256": zh_info["sha256"] if zh_info is not None else None,
+                    "start_page": ja_info["start_page"],
+                    "end_page": ja_info["end_page"],
+                    "total_pdf_pages": ja_info["total_pages"],
+                    "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                }
+                subtitles.save(out_dir / "meta.json", meta)
+            update(state="done", step=4, completed=4, label="漫画初稿已就绪", available=True, error="")
+        except Exception as error:
+            if out_dir.exists() and not (out_dir / "pages.json").is_file():
+                shutil.rmtree(out_dir, ignore_errors=True)
+            update(state="error", label="导入失败", error=str(error) or "漫画处理出错，请检查 PDF 与本地模型。")
+
+    @app.get("/api/manga/library")
+    def manga_library():
+        _load_manga_module()
+        with lock:
+            projects = [_project_summary(slug, folder) for slug, folder in _project_dirs().items()]
+            job_list = [_public_job(job) for job in reversed(list(jobs.values()))][:10]
+        projects.sort(key=lambda item: item["updated_at"], reverse=True)
+        binary, model = local_translation.installed_paths(cache)
+        ready = (
+            binary.is_file() and model.is_file()
+            and (tessdata / "jpn.traineddata").is_file()
+            and (tessdata / "jpn_vert.traineddata").is_file()
+        )
+        return {
+            "projects": projects,
+            "pdfs": _pdf_list(),
+            "jobs": job_list,
+            "ready": ready,
+        }
+
+    @app.post("/api/manga/upload")
+    async def upload_manga_pdf(request: Request, filename: str = Query(default="manga.pdf", max_length=160)):
+        _load_manga_module()
+        body = await request.body()
+        if not body:
+            raise HTTPException(422, "上传文件为空。")
+        if len(body) > MAX_PDF_BYTES:
+            raise HTTPException(413, "单个 PDF 文件不能超过 150 MB。")
+        if not body.startswith(b"%PDF-"):
+            raise HTTPException(422, "仅支持有效的 PDF 文件。")
+        safe_name = _safe_pdf_name(filename)
+        digest = hashlib.sha256(body).hexdigest()
+        manga_input.mkdir(parents=True, exist_ok=True)
+        target = manga_input / safe_name
+        if target.is_file():
+            if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+                target = manga_input / f"{target.stem}-{digest[:6]}.pdf"
+                target.write_bytes(body)
+        else:
+            target.write_bytes(body)
+        stat = target.stat()
+        try:
+            pages = _cached_pdf_info(str(target), stat.st_size, stat.st_mtime_ns)
+        except Exception as error:
+            if target.name.endswith(f"-{digest[:6]}.pdf"):
+                target.unlink(missing_ok=True)
+            raise HTTPException(422, "无法解析该 PDF，请确认文件未损坏且未加密。") from error
+        return {
+            "id": _pdf_id(target.name),
+            "name": target.name,
+            "size": stat.st_size,
+            "pages": pages,
+        }
+
+    @app.post("/api/manga/projects", status_code=202)
+    def create_manga_project(body: NewMangaProject):
+        manga = _load_manga_module()
+        files = _pdf_files()
+        ja_path = files.get(body.ja_pdf)
+        if ja_path is None:
+            raise HTTPException(404, "找不到所选的日文 PDF。")
+        zh_path = None
+        if body.zh_pdf:
+            zh_path = files.get(body.zh_pdf)
+            if zh_path is None:
+                raise HTTPException(404, "找不到所选的中文对照 PDF。")
+            if zh_path == ja_path:
+                raise HTTPException(422, "日文原版与中文对照不能选择同一个 PDF。")
+        ja_total = manga.pdf_page_count(ja_path)
+        end_page = ja_total if body.end_page is None else body.end_page
+        if not (1 <= body.start_page <= end_page <= ja_total):
+            raise HTTPException(422, f"页码范围无效：日文 PDF 共 {ja_total} 页。")
+        if zh_path is not None:
+            zh_total = manga.pdf_page_count(zh_path)
+            if end_page > zh_total:
+                raise HTTPException(422, f"中文对照 PDF 仅 {zh_total} 页，无法覆盖到第 {end_page} 页。")
+        if body.glossary_text.strip():
+            try:
+                parse_glossary(body.glossary_text)
+            except ValueError as error:
+                raise HTTPException(422, f"词表格式有误：{error}") from error
+        binary, model = local_translation.installed_paths(cache)
+        if not (binary.is_file() and model.is_file()):
+            raise HTTPException(422, "本地翻译模型或 llama-server 尚未安装。")
+        for lang in ("jpn", "jpn_vert"):
+            if not (tessdata / f"{lang}.traineddata").is_file():
+                raise HTTPException(422, f"缺少 OCR 模型 {lang}.traineddata。")
+        with lock:
+            if any(job["state"] == "running" for job in jobs.values()):
+                raise HTTPException(409, "已有漫画正在导入处理，请等待当前任务完成。")
+            job_id = uuid4().hex[:12]
+            slug = f"manga-{job_id}"
+            job = {
+                "id": job_id,
+                "project": slug,
+                "name": body.name.strip() or ja_path.stem,
+                "state": "running",
+                "label": "正在准备导入任务",
+                "step": 0,
+                "completed": 0,
+                "total": 4,
+                "available": False,
+                "error": "",
+            }
+            jobs[job_id] = job
+            _save_jobs()
+            pool.submit(_run_manga_job, job_id, slug, ja_path, zh_path, body)
+            return _public_job(job)
+
+    @app.get("/api/manga/jobs/{job_id}")
+    def manga_job_status(job_id: str):
+        with lock:
+            job = jobs.get(job_id)
+            if job is None:
+                raise HTTPException(404, "未找到漫画导入任务。")
+            return _public_job(job)
+
+    @app.get("/api/manga/projects/{project_id}")
+    def get_manga_project(project_id: str):
+        with lock:
+            folder = _resolve_project(project_id)
+            return _serialize_project(project_id, folder)
+
+    @app.get("/api/manga/projects/{project_id}/pages/{page_index}/image/{kind}")
+    def get_manga_page_image(project_id: str, page_index: int, kind: str):
+        if kind not in IMAGE_KINDS:
+            raise HTTPException(404, "不支持的图像类型。")
+        folder = _resolve_project(project_id)
+        if page_index < 1:
+            raise HTTPException(404, "页码无效。")
+        path = folder / f"{page_index:03}" / f"{kind}.png"
+        if not path.is_file():
+            raise HTTPException(404, "该页不存在此图像。")
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.put("/api/manga/projects/{project_id}/pages/{page_index}/regions/{region_id}")
+    def update_manga_region(project_id: str, page_index: int, region_id: str, body: MangaRegionPatch):
+        manga = _load_manga_module()
+        folder = _resolve_project(project_id)
+        with lock:
+            project = subtitles.read(folder / "pages.json")
+            if subtitles.fingerprint(project) != body.revision:
+                raise HTTPException(409, "工程已有新改动，请刷新后再保存。")
+            pages = project.get("pages", [])
+            if not (1 <= page_index <= len(pages)):
+                raise HTTPException(404, "页码超出范围。")
+            page = pages[page_index - 1]
+            region = next((item for item in page.get("regions", []) if item.get("id") == region_id), None)
+            if region is None:
+                raise HTTPException(404, "找不到指定的气泡区域。")
+            try:
+                manga.apply_region_edit(
+                    region,
+                    ja=body.ja,
+                    zh=body.zh,
+                    enabled=body.enabled,
+                    direction=body.direction,
+                    note=body.note,
+                    reviewed=body.reviewed,
+                )
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            try:
+                blocked = manga.render_page(folder, manga.DEFAULT_FONT, page_index, edited_project=project)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            except OSError as error:
+                raise HTTPException(500, "未能保存改稿和成图，请检查工程文件后重试。") from error
+            queue = manga.collect_review_items(project, blocked)
+            return {
+                "revision": subtitles.fingerprint(project),
+                "page_index": page_index,
+                "region": region,
+                "blocked": blocked,
+                "review_queue": queue,
+            }
+
+    @app.post("/api/manga/projects/{project_id}/pages/{page_index}/render")
+    def rerender_manga_page(project_id: str, page_index: int):
+        manga = _load_manga_module()
+        folder = _resolve_project(project_id)
+        with lock:
+            project = subtitles.read(folder / "pages.json")
+            if not (1 <= page_index <= len(project.get("pages", []))):
+                raise HTTPException(404, "页码超出范围。")
+            try:
+                blocked = manga.render_page(folder, manga.DEFAULT_FONT, page_index)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            except OSError as error:
+                raise HTTPException(500, "未能重新嵌字，请检查工程文件后重试。") from error
+            queue = manga.collect_review_items(project, blocked)
+            return {
+                "revision": subtitles.fingerprint(project),
+                "page_index": page_index,
+                "blocked": blocked,
+                "review_queue": queue,
+            }
+
+    @app.get("/api/manga/projects/{project_id}/export/{kind}")
+    def export_manga_project(project_id: str, kind: str):
+        manga = _load_manga_module()
+        folder = _resolve_project(project_id)
+        meta = _project_meta(project_id, folder)
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", meta["title"]).strip(" .") or project_id
+        with lock:
+            if kind == "pdf":
+                payload = manga.export_book_pdf(folder, variant="translated")
+                media_type, filename = "application/pdf", f"{stem}-汉化.pdf"
+            elif kind == "clean-pdf":
+                payload = manga.export_book_pdf(folder, variant="clean")
+                media_type, filename = "application/pdf", f"{stem}-清字.pdf"
+            elif kind == "zip":
+                try:
+                    payload = manga.export_book_zip(folder)
+                except ValueError as error:
+                    raise HTTPException(422, str(error)) from error
+                media_type, filename = "application/zip", f"{stem}-漫画工程.zip"
+            else:
+                raise HTTPException(404, "不支持的导出格式。")
+        encoded = quote(filename)
+        return Response(
+            content=payload,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f"attachment; filename=\"manga-export.{kind.split('-')[-1]}\"; filename*=UTF-8''{encoded}",
+                "Cache-Control": "no-store",
+            },
+        )

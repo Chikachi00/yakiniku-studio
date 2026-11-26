@@ -53,6 +53,8 @@ npm.cmd --prefix web run build
 
 ## 漫画汉化原型
 
+在网页中打开「漫画工作台」，可以导入日文 PDF 及可选的中文参考版，逐框编辑并确认，再下载整册 PDF 或 ZIP。要继续校对已导出的工程，将 ZIP 解压到 `data/output/manga` 下的一个新工程目录，让 `pages.json` 直接位于该目录内，刷新工作台后打开该工程。
+
 Windows 本机已装好依赖时，把 PNG、JPG 或 WebP 放入 `data/input/manga`，在项目目录执行：
 
 ```powershell
@@ -61,7 +63,11 @@ Windows 本机已装好依赖时，把 PNG、JPG 或 WebP 放入 `data/input/man
 
 输出目录保留 `original.png`、`clean.png`、`translated.png` 和可编辑的 `pages.json`。可以修改 `ja` 和 `zh`，将已确认的文字层 `enabled` 设为 `true`，再运行 `.\manga.ps1 render --out .\data\output\manga\my-chapter`。OCR 置信度低时保留原字，文字超出安全区时保留原气泡并写入 `render-status.json`。当前检测适用于闭合、浅底的气泡，样张为自制验收素材。
 
-在另一台机器安装 `requirements-manga.txt` 和 `npm ci --prefix manga_ocr` 所需的依赖，把官方 `jpn.traineddata` 与 `jpn_vert.traineddata` 放进 `data/cache/manga/tessdata`。翻译复用已配置的本地 Hy-MT 模型和 llama.cpp。也可以分别通过 `--tessdata`、`--cache` 或 `--font` 指定位置。 [Tesseract 日语语言包](https://github.com/tesseract-ocr/tessdata_fast/tree/4.1.0)
+有同版中文版时，可用 `--reference` 指定逐页同名、同尺寸的参照图片目录。程序检查画面匹配度，再用变化像素辅助识别小气泡、排除静态画面和拆分相连气泡。翻译仍读取日文 OCR。PDF 需先将两版按同一比例转成图片。
+
+可用 `--review-layout` 指定人工标注过的阅读顺序和文字区。标注 JSON 的 `width`、`height` 是参考尺寸，`pages` 按图片文件名存储 `[标识, 类型, [左, 上, 右, 下]]` 列表，类型用 `dialogue`、`narration` 或 `effect`。多余候选保留供复核，嵌字只处理与标注匹配的区域，漏框记录在每页的 `missing_layout_ids`。
+
+在另一台机器用 `python -m pip install -r requirements-manga.txt` 安装包括 PDF 解析在内的 Python 依赖，再运行 `npm ci --prefix manga_ocr` 安装 OCR 依赖。把官方 `jpn.traineddata` 与 `jpn_vert.traineddata` 放进 `data/cache/manga/tessdata`。翻译复用已配置的本地 Hy-MT 模型和 llama.cpp。也可以分别通过 `--tessdata`、`--cache` 或 `--font` 指定位置。 [Tesseract 日语语言包](https://github.com/tesseract-ocr/tessdata_fast/tree/4.1.0)
 
 ## 查看本地样片
 

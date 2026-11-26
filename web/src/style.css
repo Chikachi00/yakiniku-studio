@@ -497,3 +497,104 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
   .axis { margin-left: 45px }
   .track { grid-template-columns: 45px minmax(0, 1fr) }
 }
+
+.workspace-switch { display: flex; gap: 4px; background: rgba(255, 248, 239, .1); padding: 3px; border-radius: 8px }
+.workspace-switch button {
+  border: 0; background: transparent; color: var(--on-dark-muted); padding: 5px 12px; border-radius: 6px;
+  font-size: 13px; font-weight: 600; white-space: nowrap;
+}
+.workspace-switch button:hover { color: var(--on-dark); background: rgba(255, 248, 239, .08) }
+.workspace-switch button.on { background: var(--brand-tile); color: var(--ink) }
+
+.manga-status { font-size: 12px; color: var(--lavender-ink); font-weight: 600 }
+.manga-danger { color: var(--error-ink) }
+.manga-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px;
+  margin-bottom: 14px; padding: 10px 12px; background: var(--paper); border: 1px solid var(--line); border-radius: 10px;
+}
+.manga-pager { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 320px }
+.manga-pager select {
+  flex: 1; min-width: 0; height: 34px; border: 1px solid var(--field-line); border-radius: 6px;
+  background: var(--neutral-soft); color: var(--ink); padding: 0 8px; font-size: 13px;
+}
+.manga-view-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+.manga-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--ground) }
+.manga-seg button { border: 0; background: transparent; padding: 5px 10px; font-size: 12px; font-weight: 600; color: var(--muted) }
+.manga-seg button.on { background: var(--lavender-soft); color: var(--lavender-ink) }
+
+.manga-workgrid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(320px, .95fr); gap: 16px; align-items: start }
+.manga-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start }
+.manga-canvas-card { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; overflow: hidden }
+.manga-canvas-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 8px 11px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted);
+}
+.manga-canvas-head strong { color: var(--ink); font-size: 13px }
+.manga-stage { position: relative; background: #e8e2d8; line-height: 0 }
+.manga-stage img { width: 100%; height: auto; display: block; user-select: none }
+.manga-overlay-layer { position: absolute; inset: 0 }
+.manga-box {
+  position: absolute; padding: 0; border-radius: 4px; background: rgba(132, 43, 55, .05);
+  border: 2px solid rgba(107, 52, 78, .65); transition: background .12s, box-shadow .12s;
+}
+.manga-box.review { border-color: var(--review-edge); border-style: dashed; background: rgba(234, 185, 105, .16) }
+.manga-box.blocked { border-color: var(--error-ink); background: rgba(127, 44, 53, .18) }
+.manga-box.done { border-color: #3f7a4c; background: rgba(63, 122, 76, .08) }
+.manga-box.disabled { border-color: rgba(110, 96, 103, .55); border-style: dotted; background: rgba(110, 96, 103, .06) }
+.manga-box:hover { background: rgba(132, 43, 55, .14) }
+.manga-box.selected { border: 3px solid var(--accent); background: rgba(132, 43, 55, .18); box-shadow: 0 0 0 2px rgba(255, 252, 246, .85); z-index: 3 }
+.manga-box-tag {
+  position: absolute; top: -1px; left: -1px; padding: 1px 4px; font: 700 10px/1.2 var(--numbers);
+  background: var(--plum); color: var(--on-dark); border-radius: 3px 0 3px 0; pointer-events: none;
+}
+.manga-box.review .manga-box-tag { background: var(--review-ink) }
+.manga-box.done .manga-box-tag { background: #3f7a4c }
+.manga-box.selected .manga-box-tag { background: var(--accent) }
+
+.manga-inspector { position: sticky; top: 14px; max-height: calc(100svh - 32px); display: flex; flex-direction: column }
+.manga-inspector > .inspector-body { position: static; overflow: auto }
+.manga-inspector > .panel-head { flex: none; flex-wrap: wrap }
+.manga-inspector .tabs { flex-wrap: wrap; column-gap: 12px; row-gap: 0 }
+.manga-jump-actions { display: flex; gap: 6px; flex-wrap: wrap }
+.manga-region-list { max-height: 250px; overflow-y: auto }
+.manga-reason { display: block; color: var(--review-ink); font-size: 11px; margin-top: 2px }
+.manga-ok-icon { color: #3f7a4c }
+
+.manga-editor {
+  display: grid; flex: none; min-width: 0; margin: 0; gap: 10px; padding: 12px;
+  border: 0; border-top: 1px solid var(--line); background: var(--ground);
+}
+.manga-editor-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px }
+.manga-pill {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 99px;
+  font-size: 11px; font-weight: 600; background: var(--neutral-strong); color: var(--muted);
+}
+.manga-pill.ok { background: #e3f1e5; color: #2d5e37 }
+.manga-pill.warn { background: var(--review-bg); color: var(--review-ink) }
+.manga-provenance {
+  display: grid; gap: 3px; padding: 7px 9px; border-radius: 6px;
+  background: var(--paper); border: 1px solid var(--line); font-size: 11px; color: var(--muted); overflow-wrap: anywhere;
+}
+.manga-field { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--muted) }
+.manga-field textarea, .manga-field input[type="text"], .manga-field select {
+  width: 100%; border: 1px solid var(--field-line); border-radius: 6px; padding: 7px 9px;
+  background: var(--paper); color: var(--ink); font-size: 13px; font-weight: 450;
+}
+.manga-field textarea { resize: vertical }
+.manga-field-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px }
+.manga-checks { display: flex; flex-wrap: wrap; gap: 10px 16px; font-size: 12px; color: var(--ink) }
+.manga-checks label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer }
+.manga-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end }
+
+.manga-dialog { width: min(580px, calc(100vw - 24px)) }
+.manga-dialog-body { display: grid; gap: 12px; margin: 14px 0 18px }
+.manga-upload-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center }
+.manga-upload-btn { display: inline-flex; align-items: center; gap: 5px; height: 39px; padding: 0 11px; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap }
+
+@media (max-width: 1150px) {
+  .manga-workgrid { grid-template-columns: minmax(0, 1fr) }
+  .manga-inspector { position: static; max-height: none }
+}
+@media (max-width: 720px) {
+  .manga-compare { grid-template-columns: minmax(0, 1fr) }
+}

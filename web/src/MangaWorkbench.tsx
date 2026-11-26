@@ -1,0 +1,883 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ChangeEvent, FormEvent } from 'react'
+import {
+  BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
+  CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen,
+  Plus, RefreshCw, Save, Upload, X,
+} from 'lucide-react'
+
+type MangaPdf = { id: string; name: string; size: number; pages: number | null }
+type MangaSummaryStats = {
+  pages: number
+  regions: number
+  enabled: number
+  disabled: number
+  reviewed_count: number
+  unreviewed_count: number
+  unreviewed_enabled_count: number
+  review_count: number
+  blocked_count: number
+  missing_layout_count: number
+  glossary_corrected_count: number
+}
+type MangaProjectSummary = {
+  id: string
+  name: string
+  pages: number
+  summary: MangaSummaryStats
+  has_reference: boolean
+  updated_at: number
+}
+type MangaJob = {
+  id: string
+  project: string
+  name: string
+  state: 'running' | 'done' | 'error' | 'interrupted'
+  label: string
+  step: number
+  completed: number
+  total: number
+  available: boolean
+  error?: string
+}
+type MangaLibrary = {
+  projects: MangaProjectSummary[]
+  pdfs: MangaPdf[]
+  jobs: MangaJob[]
+  ready: boolean
+}
+type MangaRegion = {
+  id: string
+  layout_id?: string
+  layout_kind?: string
+  box: [number, number, number, number]
+  text_box: [number, number, number, number]
+  direction: 'vertical' | 'horizontal'
+  ja: string
+  zh: string
+  enabled: boolean
+  confidence: number
+  note?: string
+  needs_review?: string
+  initial_needs_review?: string
+  ja_raw_ocr?: string
+  ja_ocr?: string
+  ja_initial?: string
+  reviewed?: boolean
+  reviewed_at?: string
+}
+type MangaPage = {
+  index: number
+  file: string
+  size: [number, number]
+  has_reference: boolean
+  has_clean: boolean
+  has_translated: boolean
+  missing_layout_ids: string[]
+  regions: MangaRegion[]
+}
+type MangaReviewItem = {
+  page_index: number
+  page_file: string
+  id: string
+  layout_id: string
+  kind: string
+  enabled: boolean
+  reviewed: boolean
+  confidence: number
+  ja: string
+  zh: string
+  reason: string
+}
+type MangaProject = {
+  id: string
+  name: string
+  meta: Record<string, unknown>
+  revision: string
+  pages: MangaPage[]
+  blocked: { id: string; reason: string }[]
+  review_queue: { schema: number; summary: MangaSummaryStats; items: MangaReviewItem[] }
+}
+
+type FilterMode = 'all' | 'review' | 'unreviewed' | 'reviewed'
+type LeftPane = 'original' | 'reference'
+type RightPane = 'translated' | 'clean'
+
+async function mangaRequest(path: string, method = 'GET', body?: object) {
+  const response = await fetch(path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}))
+    throw new Error(typeof payload.detail === 'string' ? payload.detail : '请求失败，请检查输入后重试。')
+  }
+  return response
+}
+
+async function mangaApi<T>(path: string, method = 'GET', body?: object): Promise<T> {
+  return (await mangaRequest(path, method, body)).json() as Promise<T>
+}
+
+async function saveBlob(response: Response, fallbackName: string) {
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fallbackName
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+const formatSize = (bytes: number) => bytes >= 1024 * 1024
+  ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  : `${Math.max(1, Math.round(bytes / 1024))} KB`
+
+export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange: (pending: boolean) => void }) {
+  const [library, setLibrary] = useState<MangaLibrary>({ projects: [], pdfs: [], jobs: [], ready: false })
+  const [project, setProject] = useState<MangaProject>()
+  const [pageIndex, setPageIndex] = useState(1)
+  const [selectedId, setSelectedId] = useState('')
+  const [filter, setFilter] = useState<FilterMode>('all')
+  const [leftPane, setLeftPane] = useState<LeftPane>('original')
+  const [rightPane, setRightPane] = useState<RightPane>('translated')
+  const [showBoxes, setShowBoxes] = useState(true)
+  const [renderTick, setRenderTick] = useState(0)
+
+  const [draftJa, setDraftJa] = useState('')
+  const [draftZh, setDraftZh] = useState('')
+  const [draftNote, setDraftNote] = useState('')
+  const [draftDir, setDraftDir] = useState<'vertical' | 'horizontal'>('vertical')
+  const [draftEnabled, setDraftEnabled] = useState(true)
+  const [draftReviewed, setDraftReviewed] = useState(false)
+
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState('')
+  const [error, setError] = useState('')
+  const [job, setJob] = useState<MangaJob>()
+
+  const [jaPdf, setJaPdf] = useState('')
+  const [zhPdf, setZhPdf] = useState('')
+  const [projectName, setProjectName] = useState('')
+  const [startPage, setStartPage] = useState(1)
+  const [endPage, setEndPage] = useState<number | ''>('')
+  const [importDir, setImportDir] = useState<'auto' | 'vertical' | 'horizontal'>('auto')
+  const [glossaryText, setGlossaryText] = useState('')
+  const [uploading, setUploading] = useState<'ja' | 'zh' | null>(null)
+  const [formError, setFormError] = useState('')
+
+  const importDialog = useRef<HTMLDialogElement>(null)
+
+  const currentPage = project?.pages[pageIndex - 1]
+  const selectedRegion = useMemo(
+    () => currentPage?.regions.find((r) => r.id === selectedId) ?? currentPage?.regions[0],
+    [currentPage, selectedId],
+  )
+  const reviewIds = useMemo(
+    () => new Set(project?.review_queue.items.map((item) => item.id).filter(Boolean) ?? []),
+    [project?.review_queue.items],
+  )
+  const blockedMap = useMemo(
+    () => new Map((project?.blocked ?? []).map((item) => [item.id, item.reason])),
+    [project?.blocked],
+  )
+  const draftPending = Boolean(selectedRegion && (
+    draftJa !== (selectedRegion.ja || '') ||
+    draftZh !== (selectedRegion.zh || '') ||
+    draftNote !== (selectedRegion.note || '') ||
+    draftDir !== (selectedRegion.direction || 'vertical') ||
+    draftEnabled !== Boolean(selectedRegion.enabled) ||
+    draftReviewed !== Boolean(selectedRegion.reviewed)
+  ))
+
+  useEffect(() => onDraftPendingChange(draftPending), [draftPending, onDraftPendingChange])
+
+  useEffect(() => {
+    if (!draftPending) return
+    function warnBeforeClosing(event: BeforeUnloadEvent) {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warnBeforeClosing)
+    return () => window.removeEventListener('beforeunload', warnBeforeClosing)
+  }, [draftPending])
+
+  function canLeaveRegion() {
+    return !busy && !loading && (!draftPending || window.confirm('当前气泡有未保存的修改。放弃修改并继续？'))
+  }
+
+  function syncDraft(region?: MangaRegion) {
+    if (!region) {
+      setDraftJa('')
+      setDraftZh('')
+      setDraftNote('')
+      setDraftDir('vertical')
+      setDraftEnabled(false)
+      setDraftReviewed(false)
+      return
+    }
+    setDraftJa(region.ja || '')
+    setDraftZh(region.zh || '')
+    setDraftNote(region.note || '')
+    setDraftDir(region.direction || 'vertical')
+    setDraftEnabled(Boolean(region.enabled))
+    setDraftReviewed(Boolean(region.reviewed))
+  }
+
+  function applyProject(next: MangaProject, targetPage = 1, targetRegionId?: string) {
+    setProject(next)
+    const clampedPage = Math.max(1, Math.min(targetPage, Math.max(1, next.pages.length)))
+    setPageIndex(clampedPage)
+    const page = next.pages[clampedPage - 1]
+    if (page && !page.has_reference && leftPane === 'reference') setLeftPane('original')
+    const chosen = page?.regions.find((r) => r.id === targetRegionId) ?? page?.regions[0]
+    setSelectedId(chosen?.id || '')
+    syncDraft(chosen)
+    setRenderTick((t) => t + 1)
+  }
+
+  async function refreshLibrary(openFirst = false) {
+    const data = await mangaApi<MangaLibrary>('/api/manga/library')
+    setLibrary(data)
+    setJob((prev) => prev?.state === 'running' ? prev : data.jobs[0])
+    if (data.pdfs.length && !jaPdf) {
+      const preferredJa = data.pdfs.find((p) => /[-_]j\.pdf$/i.test(p.name)) ?? data.pdfs[0]
+      setJaPdf(preferredJa.id)
+      if (preferredJa.pages) setEndPage(preferredJa.pages)
+      const preferredZh = data.pdfs.find((p) => p.id !== preferredJa.id && /[-_]c\.pdf$/i.test(p.name))
+      if (preferredZh) setZhPdf(preferredZh.id)
+    }
+    if (openFirst && data.projects[0]) {
+      const loaded = await mangaApi<MangaProject>(`/api/manga/projects/${data.projects[0].id}`)
+      applyProject(loaded)
+    }
+    return data
+  }
+
+  useEffect(() => {
+    let ignore = false
+    async function init() {
+      try {
+        const data = await mangaApi<MangaLibrary>('/api/manga/library')
+        if (ignore) return
+        setLibrary(data)
+        setJob(data.jobs[0])
+        if (data.pdfs.length) {
+          const preferredJa = data.pdfs.find((p) => /[-_]j\.pdf$/i.test(p.name)) ?? data.pdfs[0]
+          setJaPdf(preferredJa.id)
+          if (preferredJa.pages) setEndPage(preferredJa.pages)
+          const preferredZh = data.pdfs.find((p) => p.id !== preferredJa.id && /[-_]c\.pdf$/i.test(p.name))
+          if (preferredZh) setZhPdf(preferredZh.id)
+        }
+        if (data.projects[0]) {
+          const first = await mangaApi<MangaProject>(`/api/manga/projects/${data.projects[0].id}`)
+          if (!ignore) applyProject(first)
+        }
+      } catch (e) {
+        if (!ignore) setError((e as Error).message)
+      } finally {
+        if (!ignore) setLoading(false)
+      }
+    }
+    void init()
+    return () => { ignore = true }
+  }, [])
+
+  useEffect(() => {
+    if (!job || job.state !== 'running') return
+    let active = true
+    const timer = window.setTimeout(async () => {
+      try {
+        const next = await mangaApi<MangaJob>(`/api/manga/jobs/${job.id}`)
+        if (!active) return
+        if (next.state === 'running') {
+          setJob(next)
+          return
+        }
+        await refreshLibrary(false)
+        if (active && next.available && !project?.id) {
+          const loaded = await mangaApi<MangaProject>(`/api/manga/projects/${next.project}`)
+          if (active) {
+            applyProject(loaded)
+            setStatus('漫画导入完成')
+          }
+        }
+        if (active) setJob(next)
+      } catch (e) {
+        if (active) setError((e as Error).message)
+      }
+    }, 1200)
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [job, project?.id])
+
+  async function openProject(id: string) {
+    if (id === project?.id || !canLeaveRegion()) return
+    setLoading(true)
+    setError('')
+    setStatus('')
+    try {
+      const loaded = await mangaApi<MangaProject>(`/api/manga/projects/${id}`)
+      applyProject(loaded)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function jumpToPage(nextPage: number, regionId?: string) {
+    if (!project) return
+    const clamped = Math.max(1, Math.min(nextPage, project.pages.length))
+    const page = project.pages[clamped - 1]
+    const chosen = page?.regions.find((r) => r.id === regionId) ?? page?.regions[0]
+    if ((clamped === pageIndex && chosen?.id === selectedRegion?.id) || !canLeaveRegion()) return
+    setPageIndex(clamped)
+    if (page && !page.has_reference && leftPane === 'reference') setLeftPane('original')
+    setSelectedId(chosen?.id || '')
+    syncDraft(chosen)
+    setStatus('')
+  }
+
+  function selectRegion(region: MangaRegion) {
+    if (region.id === selectedRegion?.id || !canLeaveRegion()) return
+    setSelectedId(region.id)
+    syncDraft(region)
+    setStatus('')
+  }
+
+  async function saveRegion(markReviewed?: boolean) {
+    if (!project || !currentPage || !selectedRegion || busy) return
+    setBusy(true)
+    setError('')
+    setStatus('')
+    const nextReviewed = markReviewed !== undefined ? markReviewed : draftReviewed
+    try {
+      const updated = await mangaApi<{
+        revision: string
+        page_index: number
+        region: MangaRegion
+        blocked: { id: string; reason: string }[]
+        review_queue: MangaProject['review_queue']
+      }>(`/api/manga/projects/${project.id}/pages/${currentPage.index}/regions/${selectedRegion.id}`, 'PUT', {
+        revision: project.revision,
+        ja: draftJa,
+        zh: draftZh,
+        note: draftNote,
+        direction: draftDir,
+        enabled: draftEnabled,
+        reviewed: nextReviewed,
+      })
+      setProject((curr) => curr && curr.id === project.id ? {
+        ...curr,
+        revision: updated.revision,
+        blocked: updated.blocked,
+        review_queue: updated.review_queue,
+        pages: curr.pages.map((p) => p.index === currentPage.index ? {
+          ...p,
+          has_clean: true,
+          has_translated: true,
+          regions: p.regions.map((r) => r.id === updated.region.id ? updated.region : r),
+        } : p),
+      } : curr)
+      syncDraft(updated.region)
+      setRenderTick((t) => t + 1)
+      setLibrary((curr) => ({
+        ...curr,
+        projects: curr.projects.map((item) => item.id === project.id
+          ? { ...item, summary: updated.review_queue.summary }
+          : item),
+      }))
+      const isBlocked = updated.blocked.some((b) => b.id === updated.region.id)
+      setStatus(isBlocked
+        ? '已保存，但译文超出气泡范围，请缩短译文或调整方向'
+        : nextReviewed ? '已保存、重渲染本页并标记完成' : '已保存并重渲染本页')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function rerenderCurrentPage() {
+    if (!project || !currentPage || busy) return
+    setBusy(true)
+    setError('')
+    setStatus('')
+    try {
+      const updated = await mangaApi<{
+        revision: string
+        blocked: { id: string; reason: string }[]
+        review_queue: MangaProject['review_queue']
+      }>(`/api/manga/projects/${project.id}/pages/${currentPage.index}/render`, 'POST')
+      setProject((curr) => curr && curr.id === project.id ? {
+        ...curr,
+        revision: updated.revision,
+        blocked: updated.blocked,
+        review_queue: updated.review_queue,
+      } : curr)
+      setRenderTick((t) => t + 1)
+      setStatus(`已重新渲染第 ${currentPage.index} 页`)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function exportBook(kind: 'pdf' | 'clean-pdf' | 'zip') {
+    if (!project || busy) return
+    setBusy(true)
+    setError('')
+    setStatus('')
+    try {
+      const response = await mangaRequest(`/api/manga/projects/${project.id}/export/${kind}`)
+      const ext = kind === 'zip' ? 'zip' : 'pdf'
+      const suffix = kind === 'clean-pdf' ? '清字' : kind === 'pdf' ? '汉化' : '漫画工程'
+      await saveBlob(response, `${project.name}-${suffix}.${ext}`)
+      setStatus(`已导出${suffix}文件`)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function uploadPdf(target: 'ja' | 'zh', event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setUploading(target)
+    setFormError('')
+    try {
+      const response = await fetch(`/api/manga/upload?filename=${encodeURIComponent(file.name)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/pdf' },
+        body: file,
+      })
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}))
+        throw new Error(typeof payload.detail === 'string' ? payload.detail : 'PDF 上传失败。')
+      }
+      const created = (await response.json()) as MangaPdf
+      await refreshLibrary(false)
+      if (target === 'ja') {
+        setJaPdf(created.id)
+        if (created.pages) setEndPage(created.pages)
+      } else {
+        setZhPdf(created.id)
+      }
+    } catch (e) {
+      setFormError((e as Error).message)
+    } finally {
+      setUploading(null)
+    }
+  }
+
+  async function startImport(event: FormEvent) {
+    event.preventDefault()
+    if (!jaPdf) {
+      setFormError('请先选择或上传日文原版 PDF。')
+      return
+    }
+    setBusy(true)
+    setFormError('')
+    setError('')
+    try {
+      const created = await mangaApi<MangaJob>('/api/manga/projects', 'POST', {
+        ja_pdf: jaPdf,
+        zh_pdf: zhPdf || null,
+        name: projectName.trim(),
+        start_page: startPage,
+        end_page: endPage === '' ? null : Number(endPage),
+        direction: importDir,
+        glossary_text: glossaryText,
+      })
+      setJob(created)
+      importDialog.current?.close()
+      setStatus('已开始导入漫画 PDF')
+    } catch (e) {
+      setFormError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function jumpNext(mode: 'review' | 'unreviewed') {
+    if (!project) return
+    if (mode === 'review') {
+      const items = project.review_queue.items.filter((item) => item.id)
+      if (!items.length) return
+      const currentIdx = items.findIndex((item) => item.page_index === pageIndex && item.id === selectedRegion?.id)
+      const next = items[(currentIdx + 1) % items.length]
+      jumpToPage(next.page_index, next.id)
+      return
+    }
+    const allUnreviewed: { page: number; id: string }[] = []
+    for (const page of project.pages) {
+      for (const region of page.regions) {
+        if (!region.reviewed) allUnreviewed.push({ page: page.index, id: region.id })
+      }
+    }
+    if (!allUnreviewed.length) return
+    const currentIdx = allUnreviewed.findIndex((item) => item.page === pageIndex && item.id === selectedRegion?.id)
+    const next = allUnreviewed[(currentIdx + 1) % allUnreviewed.length]
+    jumpToPage(next.page, next.id)
+  }
+
+  const visibleRegions = useMemo(() => {
+    const regions = currentPage?.regions ?? []
+    if (filter === 'unreviewed') return regions.filter((r) => !r.reviewed)
+    if (filter === 'reviewed') return regions.filter((r) => Boolean(r.reviewed))
+    return regions
+  }, [currentPage, filter])
+
+  const selectedJaPdf = library.pdfs.find((p) => p.id === jaPdf)
+  const summary = project?.review_queue.summary
+  const running = job?.state === 'running'
+  const imgVersion = `${project?.revision || ''}-${renderTick}`
+
+  const renderPageCanvas = (pane: LeftPane | RightPane, label: string) => {
+    if (!project || !currentPage) return null
+    const [pageW, pageH] = currentPage.size
+    const src = `/api/manga/projects/${project.id}/pages/${currentPage.index}/image/${pane}?v=${encodeURIComponent(imgVersion)}`
+    return <div className="manga-canvas-card">
+      <div className="manga-canvas-head">
+        <strong>{label}</strong>
+        <span>{currentPage.file} · {pageW}×{pageH}</span>
+      </div>
+      <div className="manga-stage">
+        <img src={src} alt={`${currentPage.file} ${label}`}/>
+        {showBoxes && pageW > 0 && pageH > 0 && <div className="manga-overlay-layer">
+          {currentPage.regions.map((region, index) => {
+            const [x0, y0, x1, y1] = region.box
+            const isSelected = region.id === selectedRegion?.id
+            const isReview = reviewIds.has(region.id)
+            const isReviewed = Boolean(region.reviewed)
+            const isBlocked = blockedMap.has(region.id)
+            const stateClass = isBlocked ? 'blocked'
+              : isReview ? 'review'
+              : isReviewed ? 'done'
+              : region.enabled ? 'auto' : 'disabled'
+            return <button
+              key={region.id}
+              type="button"
+              className={`manga-box ${stateClass} ${isSelected ? 'selected' : ''}`}
+              style={{
+                left: `${(x0 / pageW) * 100}%`,
+                top: `${(y0 / pageH) * 100}%`,
+                width: `${((x1 - x0) / pageW) * 100}%`,
+                height: `${((y1 - y0) / pageH) * 100}%`,
+              }}
+              title={`${region.layout_id || `#${index + 1}`} · 置信度 ${region.confidence} · ${region.zh || region.ja}`}
+              aria-label={`选择气泡 ${region.layout_id || region.id}`}
+              onClick={() => selectRegion(region)}
+            >
+              <span className="manga-box-tag">{region.layout_id || index + 1}</span>
+            </button>
+          })}
+        </div>}
+      </div>
+    </div>
+  }
+
+  return <div className="shell">
+    <aside className="sidebar">
+      <div className="library-heading"><h2>漫画工程</h2><span>{library.projects.length}</span></div>
+      <button className="new" disabled={running} onClick={() => { setFormError(''); importDialog.current?.showModal() }}>
+        <Plus size={17}/> 导入漫画 PDF
+      </button>
+      <nav aria-label="漫画工程">
+        {library.projects.map((item) => <button
+          key={item.id}
+          className={`project-button ${project?.id === item.id ? 'chosen' : ''}`}
+          aria-current={project?.id === item.id ? 'page' : undefined}
+          onClick={() => void openProject(item.id)}
+        >
+          <span className="folder-icon"><BookOpen size={17}/></span>
+          <span className="project-copy">
+            <strong title={item.name}>{item.name}</strong>
+            <small>
+              <span>{item.pages} 页</span>
+              <span>已确认 {item.summary.reviewed_count}/{item.summary.regions}</span>
+              {item.summary.review_count > 0 && <span>待复核 {item.summary.review_count}</span>}
+            </small>
+          </span>
+        </button>)}
+        {!library.projects.length && !loading && <p className="library-empty">暂无漫画工程，请先导入 PDF</p>}
+      </nav>
+      <div className="sidebar-bottom"><FolderOpen size={16}/><span>漫画 PDF</span><strong>{library.pdfs.length} 份</strong></div>
+    </aside>
+    <main>
+      {job && <div className={`job ${job.state}`} role="status">
+        <span><strong>{job.name} · {job.label}</strong>{job.error && <small>{job.error}</small>}</span>
+        {job.state === 'running' ? <progress value={job.completed} max={job.total} aria-label="漫画导入进度"/> : <>
+          {job.available && project?.id !== job.project && <button className="mini" onClick={() => void openProject(job.project)}>打开工程</button>}
+          <button className="icon" aria-label="关闭任务提示" onClick={() => setJob(undefined)}><X size={17}/></button>
+        </>}
+      </div>}
+      {error && <div className="error" role="alert"><CircleAlert size={17}/><span>{error}</span><button className="icon" aria-label="关闭错误提示" onClick={() => setError('')}><X size={16}/></button></div>}
+      {!project ? <section className="emptyWorkspace">
+        <BookOpen size={37}/>
+        <h1>{loading ? '正在打开漫画工作台' : '导入日文漫画 PDF 开始校对'}</h1>
+        {!loading && <button className="primary" onClick={() => { setFormError(''); importDialog.current?.showModal() }}>
+          <Plus size={16}/> 导入漫画 PDF
+        </button>}
+      </section> : <>
+        <div className="head">
+          <div className="heading">
+            <h1>{project.name}</h1>
+            <div className="meta">
+              <span>共 {project.pages.length} 页</span>
+              <span className="dot"/>
+              <span>已嵌字 {summary?.enabled ?? 0}/{summary?.regions ?? 0}</span>
+              <span className="dot"/>
+              <span>已人工确认 {summary?.reviewed_count ?? 0}/{summary?.regions ?? 0}</span>
+              <span className="dot"/>
+              <span>待复核 {summary?.review_count ?? 0}</span>
+              {(summary?.blocked_count ?? 0) > 0 && <><span className="dot"/><strong className="manga-danger">溢出 {summary?.blocked_count}</strong></>}
+            </div>
+          </div>
+          <div className="actions">
+            {status && <span className="manga-status" role="status">{status}</span>}
+            <button className="secondary" type="button" disabled={busy} onClick={() => void rerenderCurrentPage()}>
+              <RefreshCw size={15}/><span>重渲染本页</span>
+            </button>
+            <details className="export">
+              <summary className="primary"><Download size={16}/> 导出整册 <ChevronDown size={14}/></summary>
+              <div className="export-menu">
+                <button disabled={busy} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('pdf') }}>导出汉化 PDF</button>
+                <button disabled={busy} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('clean-pdf') }}>导出清字 PDF</button>
+                <button disabled={busy} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('zip') }}>导出整册 ZIP（含 JSON）</button>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div className="manga-toolbar">
+          <div className="manga-pager">
+            <button className="secondary" type="button" disabled={pageIndex <= 1} onClick={() => jumpToPage(pageIndex - 1)} aria-label="上一页"><ChevronLeft size={16}/></button>
+            <select aria-label="切换页码" value={pageIndex} onChange={(e) => jumpToPage(Number(e.target.value))}>
+              {project.pages.map((p) => {
+                const pageReview = project.review_queue.items.filter((i) => i.page_index === p.index).length
+                const pageDone = p.regions.filter((r) => r.reviewed).length
+                return <option key={p.index} value={p.index}>
+                  第 {p.index} / {project.pages.length} 页 · {p.file}（确认 {pageDone}/{p.regions.length}{pageReview ? ` · 待复核 ${pageReview}` : ''}）
+                </option>
+              })}
+            </select>
+            <button className="secondary" type="button" disabled={pageIndex >= project.pages.length} onClick={() => jumpToPage(pageIndex + 1)} aria-label="下一页"><ChevronRight size={16}/></button>
+          </div>
+          <div className="manga-view-controls">
+            <div className="manga-seg" role="group" aria-label="左栏视图">
+              <button type="button" className={leftPane === 'original' ? 'on' : ''} onClick={() => setLeftPane('original')}>日文原图</button>
+              <button type="button" className={leftPane === 'reference' ? 'on' : ''} disabled={!currentPage?.has_reference} onClick={() => setLeftPane('reference')}>中文参考</button>
+            </div>
+            <div className="manga-seg" role="group" aria-label="右栏视图">
+              <button type="button" className={rightPane === 'translated' ? 'on' : ''} onClick={() => setRightPane('translated')}>汉化结果</button>
+              <button type="button" className={rightPane === 'clean' ? 'on' : ''} onClick={() => setRightPane('clean')}>清字图</button>
+            </div>
+            <button type="button" className={`tag ${showBoxes ? 'active' : ''}`} onClick={() => setShowBoxes((v) => !v)}>
+              {showBoxes ? <Eye size={14}/> : <EyeOff size={14}/>} {showBoxes ? '隐藏气泡框' : '显示气泡框'}
+            </button>
+          </div>
+        </div>
+
+        <div className="manga-workgrid">
+          <section className="manga-compare" aria-label="漫画并排对照">
+            {renderPageCanvas(leftPane, leftPane === 'reference' ? '中文参考版' : '日文原图')}
+            {renderPageCanvas(rightPane, rightPane === 'clean' ? '清字图' : '汉化嵌字')}
+          </section>
+
+          <section className="inspector manga-inspector" aria-label="气泡逐框校对">
+            <div className="panel-head">
+              <h2><FileText size={16}/> 气泡校对</h2>
+              <div className="manga-jump-actions">
+                <button type="button" className="mini" disabled={!project.review_queue.items.length} onClick={() => jumpNext('review')}>下个待复核</button>
+                <button type="button" className="mini" disabled={(summary?.unreviewed_count ?? 0) === 0} onClick={() => jumpNext('unreviewed')}>下个未确认</button>
+              </div>
+            </div>
+            <div className="inspector-body">
+              <div className="tabs" role="group" aria-label="气泡筛选">
+                <button type="button" className={filter === 'all' ? 'on' : ''} onClick={() => setFilter('all')}>本页全部<span>{currentPage?.regions.length ?? 0}</span></button>
+                <button type="button" className={filter === 'review' ? 'on' : ''} onClick={() => setFilter('review')}>全册待复核<span>{project.review_queue.items.length}</span></button>
+                <button type="button" className={filter === 'unreviewed' ? 'on' : ''} onClick={() => setFilter('unreviewed')}>本页未确认<span>{currentPage?.regions.filter((r) => !r.reviewed).length ?? 0}</span></button>
+                <button type="button" className={filter === 'reviewed' ? 'on' : ''} onClick={() => setFilter('reviewed')}>已确认<span>{currentPage?.regions.filter((r) => r.reviewed).length ?? 0}</span></button>
+              </div>
+
+              <div className="cue-list manga-region-list">
+                {filter === 'review' ? (project.review_queue.items.length ? project.review_queue.items.map((item) => <button
+                  key={`${item.page_index}-${item.id || item.layout_id}`}
+                  type="button"
+                  className={`cue ${item.page_index === pageIndex && item.id === selectedRegion?.id ? 'current' : ''}`}
+                  onClick={() => jumpToPage(item.page_index, item.id || undefined)}
+                >
+                  <span className="cue-time">P{item.page_index} {item.layout_id || item.id}<Flag size={12}/></span>
+                  <span className="cue-text">
+                    <span lang="ja">{item.ja || '（空文本）'}</span>
+                    <strong>{item.zh || item.reason}</strong>
+                    <small className="manga-reason">{item.reason}</small>
+                  </span>
+                </button>) : <div className="list-empty">全册待复核清单已清空</div>) : (
+                  visibleRegions.length ? visibleRegions.map((region, idx) => <button
+                    key={region.id}
+                    type="button"
+                    className={`cue ${region.id === selectedRegion?.id ? 'current' : ''}`}
+                    onClick={() => selectRegion(region)}
+                  >
+                    <span className="cue-time">
+                      {region.layout_id || `#${idx + 1}`}
+                      {region.reviewed ? <CheckCircle2 size={12} className="manga-ok-icon" aria-label="已确认"/>
+                        : reviewIds.has(region.id) ? <Flag size={12} aria-label="待复核"/> : null}
+                    </span>
+                    <span className="cue-text">
+                      <span lang="ja">{region.ja || '（未识别日文）'}</span>
+                      <strong>{region.enabled ? (region.zh || '（空译文）') : `（留原图）${region.zh || ''}`}</strong>
+                    </span>
+                  </button>) : <div className="list-empty">当前筛选条件下暂无气泡</div>
+                )}
+              </div>
+
+              {selectedRegion && <fieldset className="manga-editor" disabled={busy || loading} aria-label="编辑选中气泡">
+                <div className="manga-editor-head">
+                  <strong>{selectedRegion.layout_id || selectedRegion.id}</strong>
+                  <span className="manga-pill">OCR {selectedRegion.confidence} 分</span>
+                  {selectedRegion.reviewed
+                    ? <span className="manga-pill ok"><Check size={12}/> 已人工确认</span>
+                    : reviewIds.has(selectedRegion.id)
+                      ? <span className="manga-pill warn"><Flag size={12}/> 待复核</span>
+                      : <span className="manga-pill">未人工确认</span>}
+                </div>
+                {blockedMap.has(selectedRegion.id) && <p className="form-error">{blockedMap.get(selectedRegion.id)}</p>}
+                {draftPending && <small role="status">有未保存的修改</small>}
+                <div className="manga-provenance">
+                  <span>原始 OCR：{selectedRegion.ja_initial ?? selectedRegion.ja_ocr ?? selectedRegion.ja ?? '—'}</span>
+                  {selectedRegion.ja_raw_ocr && <span>清洗前：{selectedRegion.ja_raw_ocr}</span>}
+                  {(selectedRegion.initial_needs_review || selectedRegion.needs_review) && (
+                    <span>初始提示：{selectedRegion.initial_needs_review || selectedRegion.needs_review}</span>
+                  )}
+                </div>
+                <label className="manga-field">
+                  <span>日文原文（修改时保留原始 OCR 记录）</span>
+                  <textarea rows={2} lang="ja" value={draftJa} onChange={(e) => setDraftJa(e.target.value)}/>
+                </label>
+                <label className="manga-field">
+                  <span>简体中文译文</span>
+                  <textarea rows={3} value={draftZh} onChange={(e) => setDraftZh(e.target.value)}/>
+                </label>
+                <div className="manga-field-row">
+                  <label className="manga-field">
+                    <span>排版方向</span>
+                    <select value={draftDir} onChange={(e) => setDraftDir(e.target.value as 'vertical' | 'horizontal')}>
+                      <option value="vertical">竖排</option>
+                      <option value="horizontal">横排</option>
+                    </select>
+                  </label>
+                  <label className="manga-field">
+                    <span>校对备注</span>
+                    <input type="text" value={draftNote} placeholder="可选备注" onChange={(e) => setDraftNote(e.target.value)}/>
+                  </label>
+                </div>
+                <div className="manga-checks">
+                  <label><input type="checkbox" checked={draftEnabled} onChange={(e) => setDraftEnabled(e.target.checked)}/> 启用清字与嵌字</label>
+                  <label><input type="checkbox" checked={draftReviewed} onChange={(e) => setDraftReviewed(e.target.checked)}/> 已人工确认完成</label>
+                </div>
+                <div className="manga-editor-actions">
+                  <button type="button" className="secondary" disabled={busy} onClick={() => void saveRegion()}>
+                    <Save size={15}/> 保存并重渲染本页
+                  </button>
+                  <button type="button" className="primary" disabled={busy} onClick={() => void saveRegion(true)}>
+                    <Check size={15}/> 保存并标记已完成
+                  </button>
+                </div>
+              </fieldset>}
+            </div>
+          </section>
+        </div>
+      </>}
+    </main>
+
+    <dialog ref={importDialog} className="manga-dialog">
+      <form onSubmit={(e) => void startImport(e)}>
+        <div className="dialog-title">
+          <h2>导入漫画 PDF</h2>
+          <button type="button" className="icon" aria-label="关闭导入窗口" onClick={() => importDialog.current?.close()}><X size={18}/></button>
+        </div>
+        <div className="manga-dialog-body">
+          <div className="manga-field">
+            <span>日文原版 PDF（必填）</span>
+            <div className="manga-upload-row">
+              <select value={jaPdf} onChange={(e) => {
+                setJaPdf(e.target.value)
+                const chosen = library.pdfs.find((p) => p.id === e.target.value)
+                if (chosen?.pages) setEndPage(chosen.pages)
+              }}>
+                <option value="">选择本地漫画目录中的 PDF…</option>
+                {library.pdfs.map((p) => <option key={p.id} value={p.id}>
+                  {p.name}（{p.pages ? `${p.pages} 页 · ` : ''}{formatSize(p.size)}）
+                </option>)}
+              </select>
+              <label className="secondary manga-upload-btn">
+                <Upload size={14}/> {uploading === 'ja' ? '上传中…' : '上传 PDF'}
+                <input type="file" accept="application/pdf,.pdf" hidden disabled={uploading !== null} onChange={(e) => void uploadPdf('ja', e)}/>
+              </label>
+            </div>
+          </div>
+
+          <div className="manga-field">
+            <span>中文对照 PDF（可选，用于辅助气泡定位与并排对照）</span>
+            <div className="manga-upload-row">
+              <select value={zhPdf} onChange={(e) => setZhPdf(e.target.value)}>
+                <option value="">不使用中文对照 PDF</option>
+                {library.pdfs.filter((p) => p.id !== jaPdf).map((p) => <option key={p.id} value={p.id}>
+                  {p.name}（{p.pages ? `${p.pages} 页 · ` : ''}{formatSize(p.size)}）
+                </option>)}
+              </select>
+              <label className="secondary manga-upload-btn">
+                <Upload size={14}/> {uploading === 'zh' ? '上传中…' : '上传对照'}
+                <input type="file" accept="application/pdf,.pdf" hidden disabled={uploading !== null} onChange={(e) => void uploadPdf('zh', e)}/>
+              </label>
+            </div>
+          </div>
+
+          <div className="form-row">
+            <label className="manga-field">
+              <span>工程名称（可选）</span>
+              <input type="text" value={projectName} placeholder={selectedJaPdf ? selectedJaPdf.name.replace(/\.pdf$/i, '') : '默认沿用文件名'} onChange={(e) => setProjectName(e.target.value)}/>
+            </label>
+            <label className="manga-field">
+              <span>默认文字方向</span>
+              <select value={importDir} onChange={(e) => setImportDir(e.target.value as 'auto' | 'vertical' | 'horizontal')}>
+                <option value="auto">自动识别（推荐）</option>
+                <option value="vertical">全部竖排</option>
+                <option value="horizontal">全部横排</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="form-row">
+            <label className="manga-field">
+              <span>起始页（跳过横版封面可填 2）</span>
+              <input type="number" min={1} max={selectedJaPdf?.pages ?? 500} value={startPage} onChange={(e) => setStartPage(Math.max(1, Number(e.target.value) || 1))}/>
+            </label>
+            <label className="manga-field">
+              <span>结束页（留空为末页）</span>
+              <input type="number" min={startPage} max={selectedJaPdf?.pages ?? 500} value={endPage} onChange={(e) => setEndPage(e.target.value ? Number(e.target.value) : '')}/>
+            </label>
+          </div>
+
+          <label className="manga-field">
+            <span>作品词表 TSV（可选，每行「日文[Tab]简中[Tab]别名1|别名2」）</span>
+            <textarea rows={3} value={glossaryText} placeholder={'例：僕くん\t小弟弟\n憑依\t附身\t紗依|刷依'} onChange={(e) => setGlossaryText(e.target.value)}/>
+          </label>
+          {!library.ready && <p className="fineprint">提示：请确认本地翻译模型（HY-MT）和 OCR 数据（jpn / jpn_vert）已安装就绪。</p>}
+          {formError && <p className="form-error">{formError}</p>}
+        </div>
+        <div className="dialog-actions">
+          <button type="button" className="secondary" onClick={() => importDialog.current?.close()}>取消</button>
+          <button type="submit" className="primary" disabled={busy || uploading !== null || !jaPdf}>开始导入并出稿</button>
+        </div>
+      </form>
+    </dialog>
+  </div>
+}

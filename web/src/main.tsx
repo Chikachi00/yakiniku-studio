@@ -16,6 +16,7 @@ import { EpisodeEditor } from './EpisodeEditor'
 import type { EpisodeDraft, RadioCatalog } from './EpisodeEditor'
 import { ShareVideo } from './ShareVideo'
 import { SeriesGlossary } from './SeriesGlossary'
+import { MangaWorkbench } from './MangaWorkbench'
 
 type Media = { id: string; name: string; audio_only: boolean }
 type Summary = { id: string; media: string | null; name: string; start: number; end: number; model: string; audio_only: boolean; audio_track: number }
@@ -80,6 +81,9 @@ async function downloadFile(response: Response, name: string) {
 }
 
 function App() {
+  const [workspace, setWorkspace] = useState<'subtitle' | 'manga'>(() =>
+    window.location.hash === '#manga' ? 'manga' : 'subtitle')
+  const [mangaDraftPending, setMangaDraftPending] = useState(false)
   const [library, setLibrary] = useState<Library>({ projects: [], videos: [], jobs: [] })
   const [seriesFilter, setSeriesFilter] = useState('')
   const [episodeOpen, setEpisodeOpen] = useState(false)
@@ -548,13 +552,26 @@ function App() {
     }
   }
 
+  function switchWorkspace(next: 'subtitle' | 'manga') {
+    if (next === workspace) return
+    if (workspace === 'subtitle' && dirty.length && !window.confirm('当前字幕工程有未保存的修改。仍要切换到漫画工作台吗？')) return
+    if (workspace === 'manga' && mangaDraftPending && !window.confirm('当前气泡有未保存的修改。放弃修改并切换工作台？')) return
+    setMangaDraftPending(false)
+    setWorkspace(next)
+    window.history.replaceState(null, '', next === 'manga' ? '#manga' : '#subtitle')
+  }
+
   return <div className="app">
     <header className="top">
       <div className="brand"><span className="brandmark"><Clapperboard size={20} strokeWidth={2.1}/></span><strong>烤肉工坊</strong></div>
-      <div className="crumb"><ChevronRight size={14}/> 字幕工作台</div>
+      <nav className="workspace-switch" aria-label="工作台切换">
+        <button type="button" className={workspace === 'subtitle' ? 'on' : ''} aria-current={workspace === 'subtitle' ? 'page' : undefined} onClick={() => switchWorkspace('subtitle')}>字幕工作台</button>
+        <button type="button" className={workspace === 'manga' ? 'on' : ''} aria-current={workspace === 'manga' ? 'page' : undefined} onClick={() => switchWorkspace('manga')}>漫画工作台</button>
+      </nav>
+      <div className="crumb"><ChevronRight size={14}/> {workspace === 'manga' ? '漫画校对工作台' : '字幕工作台'}</div>
       <div className="mode"><i/> 本地工作区</div>
     </header>
-    <div className="shell">
+    {workspace === 'manga' ? <MangaWorkbench onDraftPendingChange={setMangaDraftPending}/> : <><div className="shell">
       <aside className="sidebar">
         <div className="library-heading"><h2>字幕工程</h2><span>{library.projects.length}</span></div>
         <button className="new" onClick={() => { setError(''); dialog.current?.showModal() }} disabled={running}><Plus size={17}/> 新建工程</button>
@@ -867,6 +884,7 @@ function App() {
         seek(review.target.start)
         setStatus('已保存 Gemini 校对建议')
       }}/>}
+    </>}
   </div>
 }
 
