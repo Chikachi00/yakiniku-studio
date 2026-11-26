@@ -163,3 +163,54 @@ class SemanticReviewTests(unittest.TestCase):
         self.assertFalse(looks_cross_column_garble("患者は20歳の男性です"))
         self.assertTrue(borrows_from_neighbor("他说这件事情绝对不可能办到", "这件事绝对不可能办到啊"))
         self.assertFalse(borrows_from_neighbor("因为刚才在值夜班", "看起来很困啊，齐藤"))
+
+    def test_manga_quantities_preserve_decimal_values_and_bound_units(self):
+        from semantic_review import manga_semantic_issues
+
+        accepted = (
+            ("0.5時間後に出発します。", "半小时后出发。"),
+            ("０．５時間後に出発します。", "零点五小时后出发。"),
+            ("1.5時間かかった。", "花了一个半小时。"),
+            ("1.5時間かかった。", "花了一小时30分钟。"),
+            ("1時間30分かかった。", "花了90分钟。"),
+            ("0.5分かかった。", "花了30秒。"),
+            ("30秒かかった。", "花了半分钟。"),
+            ("3.25%だった。", "结果是百分之三点二五。"),
+            ("本を10冊買った。", "买了十本书。"),
+            ("レポートは10ページある。", "报告有十页。"),
+            ("紙を3枚用意して。", "请准备三张纸。"),
+        )
+        rejected = (
+            ("0.5時間後に出発します。", "5小时后出发。"),
+            ("0.5時間後に出発します。", "五小时后出发。"),
+            ("0.5分かかった。", "花了5分钟。"),
+            ("1.5時間かかった。", "花了一小时五分钟。"),
+            ("3.25%だった。", "结果是百分之二十五。"),
+            ("100点だった。成功率は3.25%。", "成功率是百分之三点二五。"),
+            ("本を10冊買った。", "买了10页书。"),
+            ("本を10冊買った。", "买了10。"),
+            ("紙を3枚用意して。", "请准备三本纸。"),
+        )
+        for ja, zh in accepted:
+            with self.subTest(ja=ja, zh=zh):
+                self.assertEqual(manga_semantic_issues(ja, zh), [])
+        for ja, zh in rejected:
+            with self.subTest(ja=ja, zh=zh):
+                self.assertEqual([kind for kind, _ in manga_semantic_issues(ja, zh)], ["number_mismatch"])
+
+    def test_manga_quantity_roles_allow_rewording_without_accepting_swapped_values(self):
+        from semantic_review import manga_semantic_issues
+
+        ja = "20人検査して、陽性は2人だった。"
+        self.assertEqual(manga_semantic_issues(ja, "阳性的是2人，共检测了20人。"), [])
+        self.assertEqual(manga_semantic_issues(ja, "共有二十人接受检查，其中两人呈阳性。"), [])
+        self.assertEqual(
+            [kind for kind, _ in manga_semantic_issues(ja, "阳性的是20人，共检测了2人。")],
+            ["number_mismatch"],
+        )
+        ja = "カンチョーしたら42点 採血したら12点"
+        self.assertEqual(manga_semantic_issues(ja, "抽血一次12分，灌肠一次42分。"), [])
+        self.assertEqual(
+            [kind for kind, _ in manga_semantic_issues(ja, "抽血一次42分，灌肠一次12分。")],
+            ["number_mismatch"],
+        )

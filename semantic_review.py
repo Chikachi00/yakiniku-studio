@@ -2,7 +2,9 @@
 
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
+from fractions import Fraction
 import re
+from typing import NamedTuple
 import unicodedata
 
 
@@ -212,12 +214,30 @@ ZH_STILL_ONGOING = re.compile(r"(?:直到|到)现在还在?|现在还在")
 JA_PUNCT_STRIP = re.compile(r"[\s。、，．！？!?…・:：\-—「」『』（）()]+")
 JA_COUNTER_AFTER_NUM = re.compile(r"^[歳才分時間日年月円人回階秒個本枚冊万千百%％]")
 
+_ARABIC_NUMBER = r"(?<![0-9])(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?![0-9])"
+_JA_QUANTITY_NUMBER = re.compile(_ARABIC_NUMBER)
+_ZH_DECIMAL_NUMBER = rf"[{_ZH_NUM_CHARS}]+[点點](?:[0-9]+|[{''.join(_ZH_DIGIT_VAL)}]+)"
+_ZH_DECIMAL = (rf"(?<=百分之){_ZH_DECIMAL_NUMBER}|{_ZH_DECIMAL_NUMBER}"
+               r"(?=\s*(?:个?(?:小时|钟头)|[岁分秒天日月年元圆%％。!！?？;；]|$))")
+_ZH_QUANTITY_NUMBER = re.compile(rf"{_ZH_DECIMAL}|{_ARABIC_NUMBER}|[{_ZH_NUM_CHARS}]+")
+_QUANTITY_CLAUSE_BREAK = re.compile(r"[,、，。!?！？;；:：\n]")
+
+
+class Quantity(NamedTuple):
+    unit: str
+    value: Fraction | int
+    raw: str
+    start: int
+    end: int
+    scale: Fraction | int = 1
+
+
 _JA_UNIT_MAP = (
     (re.compile(r"^歳|^才"), "age", 1),
     (re.compile(r"^時間半"), "duration_min", 60),  # handled with +30
     (re.compile(r"^時間"), "duration_min", 60),
     (re.compile(r"^分(?:間|程)?"), "duration_min", 1),
-    (re.compile(r"^秒(?:間)?"), "duration_sec", 1),
+    (re.compile(r"^秒(?:間)?"), "duration_min", Fraction(1, 60)),
     (re.compile(r"^日(?:間)?"), "day", 1),
     (re.compile(r"^(?:ヶ|か|カ|箇)月"), "month", 1),
     (re.compile(r"^年(?:間)?"), "year", 1),
@@ -225,7 +245,13 @@ _JA_UNIT_MAP = (
     (re.compile(r"^人"), "person", 1),
     (re.compile(r"^点"), "point", 1),
     (re.compile(r"^[%％]"), "percent", 1),
-    (re.compile(r"^[回階個本枚冊]"), "count", 1),
+    (re.compile(r"^回"), "event_count", 1),
+    (re.compile(r"^階"), "floor_count", 1),
+    (re.compile(r"^[冊巻]"), "volume_count", 1),
+    (re.compile(r"^(?:ページ|頁)"), "page_count", 1),
+    (re.compile(r"^枚"), "sheet_count", 1),
+    (re.compile(r"^本"), "long_item_count", 1),
+    (re.compile(r"^個"), "item_count", 1),
 )
 _ZH_UNIT_MAP = (
     (re.compile(r"^(?:多|余|来|几)?岁"), "age", 1),
@@ -233,7 +259,7 @@ _ZH_UNIT_MAP = (
     (re.compile(r"^(?:多|余|来|几)?(?:个)?(?:小时|钟头)"), "duration_min", 60),
     (re.compile(r"^(?:多|余|来|几)?分钟"), "duration_min", 1),
     (re.compile(r"^(?:多|余|来|几)?分(?!钟)"), "fen", 1),  # can mean either duration_min or point
-    (re.compile(r"^(?:多|余|来|几)?秒(?:钟)?"), "duration_sec", 1),
+    (re.compile(r"^(?:多|余|来|几)?秒(?:钟)?"), "duration_min", Fraction(1, 60)),
     (re.compile(r"^(?:多|余|来|几)?(?:日元|日圆|圆|元|块钱|块)"), "money", 1),
     (re.compile(r"^(?:多|余|来|几)?[天日]"), "day", 1),
     (re.compile(r"^(?:多|余|来|几)?(?:个)?月"), "month", 1),
@@ -241,14 +267,41 @@ _ZH_UNIT_MAP = (
     (re.compile(r"^(?:多|余|来|几)?(?:个|名|位)?人|^(?:多|余|来|几)?(?:名|位)"), "person", 1),
     (re.compile(r"^(?:多|余|来|几)?点"), "point", 1),
     (re.compile(r"^[%％]"), "percent", 1),
-    (re.compile(r"^(?:多|余|来|几)?[次回层楼个根支张枚册本]"), "count", 1),
+    (re.compile(r"^(?:多|余|来|几)?[次回]"), "event_count", 1),
+    (re.compile(r"^(?:多|余|来|几)?[层楼]"), "floor_count", 1),
+    (re.compile(r"^(?:多|余|来|几)?[本册卷]"), "volume_count", 1),
+    (re.compile(r"^(?:多|余|来|几)?[页頁]"), "page_count", 1),
+    (re.compile(r"^(?:多|余|来|几)?[张枚片]"), "sheet_count", 1),
+    (re.compile(r"^(?:多|余|来|几)?[根支条瓶]"), "long_item_count", 1),
+    (re.compile(r"^(?:多|余|来|几)?[个件颗台部辆]"), "item_count", 1),
 )
+
+_QUANTITY_ROLE_PATTERNS = {
+    "person": {
+        "tested": (r"検査|検診|検測|調べ|合計|総数", r"检查|检测|筛查|筛检|受检|受测|合计|总共|总计|共"),
+        "positive": (r"陽性", r"阳性"),
+        "negative": (r"陰性", r"阴性"),
+        "male": (r"男性|男子|男の子|男", r"男性|男子|男孩|男生|男"),
+        "female": (r"女性|女子|女の子|女", r"女性|女子|女孩|女生|女"),
+    },
+    "point": {
+        "enema": (r"浣腸|カンチョー", r"灌肠"),
+        "blood_draw": (r"採血", r"抽血|采血|取血"),
+    },
+}
 
 
 def _parse_zh_number(token):
-    """Parse an Arabic or Chinese numeral token into an integer, or return None."""
-    if token.isdigit():
-        return int(token)
+    """Parse an Arabic or Chinese numeral without rounding decimal values."""
+    if _JA_QUANTITY_NUMBER.fullmatch(token):
+        return Fraction(token)
+    decimal = re.split(r"[点點]", token, maxsplit=1)
+    if len(decimal) == 2:
+        whole, fraction = decimal
+        digits = fraction if fraction.isascii() else "".join(str(_ZH_DIGIT_VAL[ch]) for ch in fraction)
+        return _parse_zh_number(whole) + Fraction(int(digits), 10 ** len(digits))
+    if all(ch in _ZH_DIGIT_VAL for ch in token):
+        return int("".join(str(_ZH_DIGIT_VAL[ch]) for ch in token))
     if token == "廿":
         return 20
     total = 0
@@ -281,46 +334,64 @@ def _parse_zh_number(token):
     return total + section + current
 
 
+def _join_duration_parts(text, amounts):
+    joined = []
+    for amount in sorted(amounts, key=lambda item: item.start):
+        previous = joined[-1] if joined else None
+        if (previous and previous.unit == "duration_min" and amount.unit in ("duration_min", "fen")
+                and previous.scale > amount.scale and not text[previous.end:amount.start].strip()):
+            joined[-1] = previous._replace(value=previous.value + amount.value,
+                                           raw=text[previous.start:amount.end], end=amount.end, scale=amount.scale)
+        else:
+            joined.append(amount)
+    return joined
+
+
 def _extract_ja_quantities(text):
     """Extract standalone (unit_group, canonical_value, raw_str) quantities from Japanese text."""
     out = []
     # Handle 半時間 -> 30 min
     for match in re.finditer(r"半時間", text):
-        out.append(("duration_min", 30, match.group(0), match.start()))
-    for match in re.finditer(r"(?<![0-9])([0-9]+)(?![0-9])", text):
-        raw = match.group(1)
-        val = int(raw)
-        after = text[match.end():].lstrip()
+        out.append(Quantity("duration_min", 30, match[0], *match.span(), 60))
+    for match in _JA_QUANTITY_NUMBER.finditer(text):
+        raw = match[0]
+        val = Fraction(raw)
+        suffix = text[match.end():]
+        after = suffix.lstrip()
+        end = match.end()
         unit_group, scale, extra = "none", 1, 0
         for pat, ugroup, mult in _JA_UNIT_MAP:
             m = pat.match(after)
             if m:
                 unit_group, scale = ugroup, mult
-                if m.group(0) == "時間半":
+                end += len(suffix) - len(after) + m.end()
+                if m[0] == "時間半":
                     extra = 30
                 break
         if unit_group == "none" and len(raw) < 2:
             continue
-        out.append((unit_group, val * scale + extra, raw, match.start()))
-    out.sort(key=lambda item: item[3])
-    return [(u, v, r) for u, v, r, _ in out]
+        out.append(Quantity(unit_group, val * scale + extra, raw, match.start(), end, scale))
+    return _join_duration_parts(text, out)
 
 
 def _extract_zh_quantities(text):
     """Extract standalone (unit_group, canonical_value, raw_str) quantities from Chinese text."""
     out = []
     # Match standalone half-hour expressions: 半小时 / 半个小时 / 半钟头 (not preceded by a number like 一个半小时)
-    for match in re.finditer(rf"(?<![0-9{_ZH_NUM_CHARS}个])半(?:个)?(?:小时|钟头)", text):
-        out.append(("duration_min", 30, match.group(0), match.start()))
-    # Match standalone Arabic or Chinese numbers (never substrings of longer numbers)
-    num_pat = re.compile(rf"(?<![0-9])([0-9]+)(?![0-9])|(?<![{_ZH_NUM_CHARS}])([{_ZH_NUM_CHARS}]+)(?![{_ZH_NUM_CHARS}])")
-    for match in num_pat.finditer(text):
-        raw = match.group(1) or match.group(2)
+    for match in re.finditer(rf"(?<![0-9{_ZH_NUM_CHARS}个])半(?:个)?(?:小时|钟头|分钟)", text):
+        scale = 1 if match[0].endswith("分钟") else 60
+        out.append(Quantity("duration_min", Fraction(scale, 2), match[0], *match.span(), scale))
+    for match in _ZH_QUANTITY_NUMBER.finditer(text):
+        raw = match[0]
         val = _parse_zh_number(raw)
         if val is None:
             continue
         before = text[:match.start()]
-        after = text[match.end():].lstrip()
+        suffix = text[match.end():]
+        after = suffix.lstrip()
+        end = match.end()
+        if raw == "百" and after.startswith("分之"):
+            continue
         # Avoid false unit matches on common idioms like "一会/一下/一定/一起/一直/一般/一样/一切/一点点/一贯/一律"
         if not raw.isdigit() and raw == "一" and re.match(r"^(?:会|下|定|起|直|般|样|切|律|贯|向|边|面|方面|开始|旦|再|度)", after):
             continue
@@ -332,85 +403,117 @@ def _extract_zh_quantities(text):
                 m = pat.match(after)
                 if m:
                     unit_group, scale = ugroup, mult
-                    if "半" in m.group(0):
+                    end += len(suffix) - len(after) + m.end()
+                    if "半" in m[0]:
                         extra = 30
                     # Disambiguate "分" (minute vs point): "点" is always point; "分" after 钟 is always duration_min
                     break
-        out.append((unit_group, val * scale + extra, raw, match.start()))
-    out.sort(key=lambda item: item[3])
-    return [(u, v, r) for u, v, r, _ in out]
+        out.append(Quantity(unit_group, val * scale + extra, raw, match.start(), end, scale))
+    return _join_duration_parts(text, out)
+
+
+def _role_values(text, quantities, patterns, language):
+    """Return role-to-value bindings only when each quantity has a distinct clear role."""
+    result = {}
+    for index, amount in enumerate(quantities):
+        left = quantities[index - 1].end if index else 0
+        right = quantities[index + 1].start if index + 1 < len(quantities) else len(text)
+        prefix = _QUANTITY_CLAUSE_BREAK.split(text[left:amount.start])[-1][-16:]
+        suffix = _QUANTITY_CLAUSE_BREAK.split(text[amount.end:right], maxsplit=1)[0][:16]
+        scores = []
+        for role, pair in patterns.items():
+            before = list(re.finditer(pair[language], prefix))
+            after = re.search(pair[language], suffix)
+            distance = min(len(prefix) - before[-1].end() if before else 18,
+                           after.start() + 4 if after else 18)
+            if distance < 18:
+                scores.append((distance, role))
+        if not scores:
+            return {}
+        scores.sort()
+        distance, role = scores[0]
+        if role in result or (len(scores) > 1 and scores[1][0] == distance):
+            return {}
+        result[role] = amount.value
+    return result
 
 
 def _check_quantity_alignment(ja_norm, zh_norm):
-    """Verify numbers, unit bindings, equivalent time conversions, and same-unit ordering."""
+    """Compare amounts and their units, then check roles for related same-unit values."""
     ja_q = _extract_ja_quantities(ja_norm)
     if not ja_q:
         return None
     zh_q = _extract_zh_quantities(zh_norm)
-
-    # Track remaining ZH quantities by unit group (for multiset consumption)
     zh_by_unit = defaultdict(list)
-    zh_bare = []
-    for idx, (u, v, raw) in enumerate(zh_q):
-        if u == "none":
-            zh_bare.append((idx, v, raw))
-        else:
-            zh_by_unit[u].append((idx, v, raw))
+    for index, amount in enumerate(zh_q):
+        zh_by_unit[amount.unit].append((index, amount.value))
 
     used_zh = set()
     missing = []
     swapped = []
     matched_by_ja_unit = defaultdict(list)
 
-    # 1. Check unit-bound Japanese quantities first so swapped units (20岁/30分 vs 30岁/20分) are caught immediately.
-    for u, v, raw in ja_q:
-        if u == "none":
+    # Resolve specific units before generic item counts can consume a match.
+    for amount in sorted(ja_q, key=lambda item: item.unit == "item_count"):
+        unit, value, raw = amount[:3]
+        if unit == "none":
             continue
-        # Bare Chinese "分" (tagged "fen") can translate either "分" (duration_min) or "点" (point),
-        # whereas "分钟" ("duration_min") is strictly duration and never matches "点".
-        candidates = [(i, val) for i, val, _ in zh_by_unit.get(u, ()) if i not in used_zh]
-        if u in ("duration_min", "point"):
-            candidates += [(i, val) for i, val, _ in zh_by_unit.get("fen", ()) if i not in used_zh]
-        match_idx = next((i for i, val in candidates if val == v), None)
+        alternates = ()
+        if unit in ("duration_min", "point"):
+            alternates = ("fen",)
+        elif unit == "item_count":
+            alternates = ("sheet_count", "volume_count", "long_item_count")
+        candidates = [(i, val) for group in (unit, *alternates)
+                      for i, val in zh_by_unit[group] if i not in used_zh]
+        match_idx = next((i for i, val in candidates if val == value), None)
         if match_idx is not None:
             used_zh.add(match_idx)
-            matched_by_ja_unit[u].append((match_idx, v))
+            matched_by_ja_unit[unit].append((amount, zh_q[match_idx]))
             continue
-        # If ZH has a DIFFERENT number explicitly bound to this exact unit, it's a mismatch/swap (do NOT fall back to bare!)
-        if any(val != v for _, val in candidates):
+        if candidates:
             swapped.append(raw)
             continue
-        # Fallback: ZH wrote the exact standalone value without a recognized unit (e.g. "20的男性" or "总计42")
-        bare_idx = next((i for i, val, _ in zh_bare if i not in used_zh and val == v), None)
-        if bare_idx is not None:
-            used_zh.add(bare_idx)
-            matched_by_ja_unit[u].append((bare_idx, v))
+        # Specific counters must survive translation. An untyped number cannot replace them.
+        if unit.endswith("_count") and unit != "item_count":
+            missing.append(raw)
+            continue
+        match_idx = next((i for i, val in zh_by_unit["none"] if i not in used_zh and val == value), None)
+        if match_idx is not None:
+            used_zh.add(match_idx)
+            matched_by_ja_unit[unit].append((amount, zh_q[match_idx]))
             continue
         missing.append(raw)
 
-    # 2. Check bare multi-digit Japanese quantities against remaining standalone ZH values
-    for u, v, raw in ja_q:
-        if u != "none":
+    for amount in ja_q:
+        if amount.unit != "none":
             continue
-        all_remaining = [(i, val) for i, (zu, val, _) in enumerate(zh_q) if i not in used_zh]
-        match_idx = next((i for i, val in all_remaining if val == v), None)
+        match_idx = next((i for i, target in enumerate(zh_q)
+                          if i not in used_zh and target.value == amount.value), None)
         if match_idx is not None:
             used_zh.add(match_idx)
         else:
-            missing.append(raw)
+            missing.append(amount.raw)
 
     if swapped:
         return ("number_mismatch", f"疑似数字与单位错位：原文含 {'、'.join(dict.fromkeys(swapped))}，简中对应单位的数值不一致。")
     if missing:
         return ("number_mismatch", f"疑似数字漏译或错位：原文含 {'、'.join(dict.fromkeys(missing))}，简中未对应体现。")
 
-    # 3. Check same-unit value ordering (e.g. "42点...12点" translated as "12点...42点" or "12分...42分")
-    for u, pairs in matched_by_ja_unit.items():
-        if len(pairs) >= 2 and len({val for _, val in pairs}) >= 2:
-            ja_order = [val for _, val in pairs]
-            zh_order = [val for _, val in sorted(pairs, key=lambda item: item[0])]
-            if ja_order != zh_order:
-                return ("number_mismatch", "疑似同单位数值顺序颠倒，请核对原文与译文的对应关系。")
+    for unit, pairs in matched_by_ja_unit.items():
+        if len({source.value for source, _ in pairs}) < 2:
+            continue
+        jp = [source for source, _ in pairs]
+        cn = sorted((target for _, target in pairs), key=lambda amount: amount.start)
+        patterns = _QUANTITY_ROLE_PATTERNS.get(unit)
+        if patterns:
+            ja_roles = _role_values(ja_norm, jp, patterns, 0)
+            zh_roles = _role_values(zh_norm, cn, patterns, 1)
+            if ja_roles and ja_roles.keys() == zh_roles.keys():
+                if ja_roles != zh_roles:
+                    return ("number_mismatch", "疑似同单位数值所指对象错位，请核对原文与译文的对应关系。")
+                continue
+        if [q.value for q in jp] != [q.value for q in cn]:
+            return ("number_mismatch", "疑似同单位数值顺序颠倒，请核对原文与译文的对应关系。")
     return None
 
 
