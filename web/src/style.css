@@ -533,6 +533,22 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
 .manga-stage { position: relative; background: #e8e2d8; line-height: 0 }
 .manga-stage img { width: 100%; height: auto; display: block; user-select: none }
 .manga-overlay-layer { position: absolute; inset: 0 }
+.manga-draw-layer { position: absolute; inset: 0; z-index: 3; cursor: crosshair; touch-action: none }
+.manga-compare.drawing { grid-template-columns: minmax(0, 1fr) }
+.manga-drawn-box {
+  position: absolute; display: block; padding: 2px 4px; border: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--ink);
+  font: 700 12px/1.2 var(--numbers); pointer-events: none;
+}
+.manga-drawn-box.active { border-style: solid }
+.manga-mask-layer {
+  position: absolute; z-index: 2; background: #da762690; pointer-events: none;
+  mask-mode: luminance; mask-repeat: no-repeat; mask-size: 100% 100%;
+}
+.manga-draw-tools, .manga-region-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px }
+.manga-draw-tools { padding: 8px 12px; margin-bottom: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); font-size: 13px }
+.manga-draw-tools label, .manga-region-tools label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px }
+.manga-draw-tools select, .manga-region-tools select { max-width: 100%; padding: 4px; border: 1px solid var(--field-line); border-radius: 5px; background: var(--paper); color: var(--ink) }
 .manga-box {
   position: absolute; padding: 0; border-radius: 4px; background: rgba(132, 43, 55, .05);
   border: 2px solid rgba(107, 52, 78, .65); transition: background .12s, box-shadow .12s;

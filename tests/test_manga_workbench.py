@@ -11,7 +11,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from zipfile import ZipFile
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 import subtitles
 
@@ -76,6 +76,77 @@ def _make_sample_project(root: Path):
 
 @unittest.skipUnless(available, "manga web dependencies are optional")
 class MangaWorkbenchTests(unittest.TestCase):
+    def test_displaced_text_is_queued_without_changing_art(self):
+        if not manga.DEFAULT_FONT.is_file():
+            self.skipTest("default Windows font unavailable")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = _make_sample_project(root)
+            page = root / "001"
+            region = project["pages"][0]["regions"][0]
+            region.update(text_box=[110, 60, 170, 120], reviewed=True)
+            mask = np.zeros((120, 140), dtype=np.uint8)
+            mask[22:53, 15:32] = 255
+            Image.fromarray(mask).save(page / "mask-001-001.png")
+            manga.render_page(root, manga.DEFAULT_FONT, 1, edited_project=project)
+            queue = subtitles.read(root / "review-queue.json")
+            self.assertEqual(queue["summary"]["layout_risk_count"], 1)
+            self.assertEqual(queue["summary"]["overflow_count"], 0)
+            self.assertEqual(queue["items"][0]["kind"], "layout_risk")
+            with Image.open(page / "original.png") as image:
+                original = np.asarray(image).copy()
+            for name in ("clean.png", "translated.png"):
+                with Image.open(page / name) as image:
+                    self.assertTrue(np.array_equal(np.asarray(image), original))
+
+    def test_layout_edits_create_masks_and_wait_for_confirmation(self):
+        if not manga.DEFAULT_FONT.is_file():
+            self.skipTest("default Windows font unavailable")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = _make_sample_project(root)
+            page = root / "001"
+            original = Image.new("RGB", (320, 420), "white")
+            draw = ImageDraw.Draw(original)
+            draw.rectangle((65, 63, 70, 82), fill="black")
+            draw.rectangle((126, 62, 132, 83), fill="black")
+            draw.rectangle((197, 68, 204, 88), fill="black")
+            original.save(page / "original.png")
+            boxes = [(54, 55, 94, 110), (115, 54, 152, 110)]
+            selected, masks = manga.edit_layout(root, project, 1, "split", region_id="001-001", boxes=boxes)
+            self.assertEqual(selected, "001-001")
+            regions = project["pages"][0]["regions"]
+            self.assertEqual([r["id"] for r in regions], ["001-001", "001-002"])
+            self.assertTrue(all(r["ja_initial"] == "こんにちは" and not r["enabled"] for r in regions))
+            added, extra = manga.edit_layout(root, project, 1, "add", boxes=[(189, 58, 228, 113)])
+            self.assertEqual(added, "001-003")
+            manga.edit_layout(root, project, 1, "move", region_id=added, position=2)
+            self.assertEqual([r["id"] for r in regions], ["001-001", "001-003", "001-002"])
+            manga.apply_region_edit(regions[0], zh="甲", enabled=True)
+            manga.render_page(root, manga.DEFAULT_FONT, 1, edited_project=project, new_masks={**masks, **extra})
+            with Image.open(page / "translated.png") as image:
+                self.assertTrue(np.array_equal(np.asarray(image), np.asarray(original)))
+            queue = subtitles.read(root / "review-queue.json")
+            self.assertEqual(queue["items"][0]["kind"], "manual_confirmation")
+            self.assertTrue((page / "mask-001-003.png").is_file())
+            manga.apply_region_edit(regions[0], reviewed=True)
+            manga.render_page(root, manga.DEFAULT_FONT, 1, edited_project=project)
+            with Image.open(page / "translated.png") as image:
+                changed = np.any(np.asarray(image) != np.asarray(original), axis=2)
+            self.assertTrue(changed[55:110, 54:94].any())
+            changed[55:110, 54:94] = False
+            self.assertFalse(changed.any())
+            selected, rebuilt = manga.edit_layout(root, project, 1, "redraw",
+                                                  region_id="001-001", boxes=[(53, 52, 96, 112)])
+            self.assertEqual(selected, "001-001")
+            self.assertEqual(regions[0]["zh"], "甲")
+            self.assertFalse(regions[0]["reviewed"])
+            manga.render_page(root, manga.DEFAULT_FONT, 1, edited_project=project, new_masks=rebuilt)
+            with Image.open(page / "translated.png") as image:
+                self.assertTrue(np.array_equal(np.asarray(image), np.asarray(original)))
+            with self.assertRaises(ValueError):
+                manga.edit_layout(root, project, 1, "split", region_id="001-001", boxes=[boxes[0], boxes[0]])
+
     def test_single_page_render_review_approval_provenance_and_exports(self):
         if not manga.DEFAULT_FONT.is_file():
             self.skipTest("default Windows font unavailable")
@@ -165,7 +236,7 @@ class MangaWorkbenchTests(unittest.TestCase):
             project = _make_sample_project(root)
             page = root / "002"
             originals = (page / "clean.png", page / "translated.png", root / "pages.json",
-                         root / "render-status.json", root / "review-queue.json")
+                         root / "render-status.json", root / "review-queue.json", page / "mask-002-001.png")
             before = [path.read_bytes() for path in originals]
             manga.apply_region_edit(project["pages"][1]["regions"][0], zh="睡得真舒服", reviewed=True)
             replace = Path.replace
@@ -177,7 +248,8 @@ class MangaWorkbenchTests(unittest.TestCase):
 
             with patch.object(Path, "replace", fail_final_commit):
                 with self.assertRaises(PermissionError):
-                    manga.render_page(root, manga.DEFAULT_FONT, 2, edited_project=project)
+                    manga.render_page(root, manga.DEFAULT_FONT, 2, edited_project=project,
+                                      new_masks={"002-001": np.full((120, 140), 255, dtype=np.uint8)})
             self.assertEqual([path.read_bytes() for path in originals], before)
 
     def test_web_api_edit_conflict_upload_and_export(self):
@@ -249,6 +321,18 @@ class MangaWorkbenchTests(unittest.TestCase):
                 with self.assertRaises(HTTPError) as ctx:
                     client.open(stale)
                 self.assertEqual(ctx.exception.code, 409)
+
+                layout = Request(
+                    f"{base}/api/manga/projects/sample-book/pages/2/layout",
+                    data=json.dumps({"revision": updated["revision"], "action": "move",
+                                     "region_id": "002-002", "position": 1}).encode(),
+                    headers={"Content-Type": "application/json"}, method="PUT",
+                )
+                with client.open(layout) as resp:
+                    moved = json.load(resp)
+                self.assertEqual([r["id"] for r in moved["regions"]], ["002-002", "002-001"])
+                with client.open(f"{base}/api/manga/projects/sample-book/pages/2/regions/002-002/mask") as resp:
+                    self.assertEqual(resp.headers.get_content_type(), "image/png")
 
                 # Reject invalid non-PDF upload
                 bad_upload = Request(

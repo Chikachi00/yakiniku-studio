@@ -26,6 +26,7 @@ from glossary import local_correction, parse_glossary, read_glossary
 ROOT = Path(__file__).resolve().parent
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp"}
 MIN_OCR_CONFIDENCE = 75
+MIN_LAYOUT_INK_COVERAGE = 0.35
 DEFAULT_FONT = Path("C:/Windows/Fonts/msyh.ttc")
 CJK = r"\u3040-\u30ff\u3400-\u9fff"
 LINE_CLOSERS = frozenset("、。，．！？!?：；）】》〉」』’”％…~～")
@@ -492,7 +493,98 @@ def apply_region_edit(region, *, ja=None, zh=None, enabled=None, direction=None,
     return region
 
 
-def render(folder, font_path, *, page_index=None, project=None, destination=None):
+def edit_layout(folder, project, page_index, action, *, boxes=(), region_id=None, ink="dark", position=None):
+    """Apply a geometry edit to one page and return the masks to publish with it."""
+    page = project["pages"][page_index - 1]
+    regions = page["regions"]
+    index = None if action == "add" else next(
+        (i for i, item in enumerate(regions) if item["id"] == region_id), None)
+    if action != "add" and index is None:
+        raise ValueError("找不到指定的气泡区域。")
+    if action == "move":
+        if not isinstance(position, int) or not 1 <= position <= len(regions):
+            raise ValueError("阅读顺序超出本页范围。")
+        regions.insert(position - 1, regions.pop(index))
+        return region_id, {}
+    if action not in ("add", "redraw", "split") or len(boxes) != (2 if action == "split" else 1):
+        raise ValueError("请选择需要保存的文字框。")
+    if ink not in ("dark", "light"):
+        raise ValueError("请选择深色字或浅色描边。")
+
+    path = Path(folder) / f"{page_index:03}/original.png"
+    with Image.open(path) as source:
+        grey = np.array(source.convert("L"))
+    height, width = grey.shape
+    for x, y, right, bottom in boxes:
+        if not (0 <= x <= right - 24 and right <= width and 0 <= y <= bottom - 24 and bottom <= height):
+            raise ValueError("文字框须在图内，宽和高至少 24 像素。")
+
+    def overlaps(first, second):
+        return (min(first[2], second[2]) > max(first[0], second[0])
+                and min(first[3], second[3]) > max(first[1], second[1]))
+
+    parent = regions[index] if index is not None else None
+    if action == "split" and (overlaps(*boxes) or not all(overlaps(box, parent["box"]) for box in boxes)):
+        raise ValueError("拆分的两框应各与原框相交，两框之间不能重叠。")
+
+    used = {item["id"] for item in regions}
+    new_ids = iter(f"{page_index:03}-{i:03}" for i in range(1, 1000)
+                   if f"{page_index:03}-{i:03}" not in used)
+    edited, masks = [], {}
+    for part, box in enumerate(boxes):
+        key = region_id if parent is not None and part == 0 else next(new_ids, None)
+        if key is None:
+            raise ValueError("本页已达气泡数量上限。")
+        x, y, right, bottom = box
+        crop = grey[y:bottom, x:right]
+        if ink == "light":
+            # Close gaps in the highlight and fill outlined glyphs, including their dark centers.
+            detail = cv2.morphologyEx(crop, cv2.MORPH_TOPHAT,
+                                      cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+            strokes = ((crop >= 180) & (detail >= 22)).astype(np.uint8) * 255
+            size = max(5, min(25, (width // 120) | 1))
+            strokes = cv2.morphologyEx(strokes, cv2.MORPH_CLOSE,
+                                       cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size)))
+            strokes = cv2.dilate(strokes, np.ones((5, 5), np.uint8))
+            contours, _ = cv2.findContours(strokes, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            mask = cv2.drawContours(np.zeros_like(strokes), contours, -1, 255, cv2.FILLED)
+        else:
+            strokes = (crop < 185).astype(np.uint8) * 255
+            _, labels, stats, _ = cv2.connectedComponentsWithStats(strokes, connectivity=8)
+            left, top, w, h, area = stats.T
+            # A drawing stroke that enters at the edge is usually outside the lettering.
+            keep = ((left > 0) & (top > 0) & (left + w < crop.shape[1]) &
+                    (top + h < crop.shape[0]) & (area >= 4))
+            keep[0] = False
+            strokes = keep[labels].astype(np.uint8) * 255
+            mask = cv2.dilate(strokes, np.ones((5, 5), np.uint8))
+        if not np.any(mask):
+            raise ValueError("框内没有找到这种颜色的字迹，请缩紧文字框或切换字色。")
+        masks[key] = mask
+
+        hint = "请核对文字和清字范围，再确认启用嵌字。"
+        if action == "redraw":
+            item = dict(parent)
+            item.pop("reviewed_at", None)
+        else:
+            item = dict(ja="", zh="", confidence=0, note="")
+            if parent is not None:
+                item.update(split_from=region_id, ja_initial=parent.get("ja_initial", parent.get("ja", "")))
+                for field in ("ja_raw_ocr", "ja_ocr"):
+                    if field in parent:
+                        item[field] = parent[field]
+        item.update(id=key, box=list(box), text_box=list(box), manual_mask=ink,
+                    direction=parent["direction"] if parent else text_direction(mask),
+                    enabled=False, reviewed=False, needs_review=hint)
+        edited.append(item)
+    if index is None:
+        regions.extend(edited)
+    else:
+        regions[index:index+1] = edited
+    return edited[0]["id"], masks
+
+
+def render(folder, font_path, *, page_index=None, project=None, destination=None, mask_overrides=None):
     folder = Path(folder)
     if project is None:
         project = subtitles.read(folder / "pages.json")
@@ -530,6 +622,9 @@ def render(folder, font_path, *, page_index=None, project=None, destination=None
             left_text, top_text, right_text, bottom_text = region["text_box"]
             if not (0 <= x <= left_text < right_text <= right <= w and 0 <= y <= top_text < bottom_text <= bottom <= h):
                 raise ValueError("气泡或嵌字框超出页面。")
+            if region.get("manual_mask") and not region.get("reviewed"):
+                blocked.append(dict(id=key, kind="manual_confirmation", reason="手动画框待人工确认，已保留原图。"))
+                continue
             inner_w, inner_h = right_text - left_text - 8, bottom_text - top_text - 8
             use_vertical = region.get("direction") == "vertical" and inner_h >= inner_w * 1.35
             fit = fit_vertical_text(text, inner_w, inner_h, font_path) if use_vertical else None
@@ -540,16 +635,26 @@ def render(folder, font_path, *, page_index=None, project=None, destination=None
             if fit is None:
                 blocked.append(dict(id=key, reason="译文超出可嵌字范围"))
                 continue
-            with Image.open(location / f"mask-{key}.png") as image:
-                mask = np.array(image.convert("L"))
+            mask = (mask_overrides or {}).get(key)
+            if mask is None:
+                with Image.open(location / f"mask-{key}.png") as image:
+                    mask = np.array(image.convert("L"))
             if mask.shape != (bottom - y, right - x):
                 raise ValueError(f"气泡 {key} 的掩码尺寸与 box 不一致，请恢复原坐标或重新生成掩码。")
+            ink_pixels = np.count_nonzero(mask)
+            inside = mask[top_text-y:bottom_text-y, left_text-x:right_text-x]
+            if ink_pixels and np.count_nonzero(inside) < ink_pixels * MIN_LAYOUT_INK_COVERAGE:
+                blocked.append(dict(id=key, kind="layout_risk", reason="嵌字框偏离原字迹，已保留原图。请在原图重画文字框。"))
+                continue
             canvas[y:bottom, x:right] = cv2.inpaint(canvas[y:bottom, x:right], mask, 3, cv2.INPAINT_TELEA)
-            overlay.append((layout_mode, region["text_box"], fit))
+            overlay.append((layout_mode, region["text_box"], fit, region.get("manual_mask") == "light"))
         result = Image.fromarray(canvas)
         result.save(output_page / "clean.png")
         draw = ImageDraw.Draw(result)
-        for mode, (left, top, right, bottom), fit in overlay:
+        for mode, (left, top, right, bottom), fit, outlined in overlay:
+            style = {"fill": "#16131a", "anchor": "mt"}
+            if outlined:
+                style.update(stroke_width=min(3, max(1, fit[1].size // 15)), stroke_fill="#fcfaf7")
             if mode == "vertical":
                 columns, font, step_y, col_advance = fit
                 total_w = col_advance * len(columns)
@@ -559,13 +664,13 @@ def render(folder, font_path, *, page_index=None, project=None, destination=None
                 for col_index, column in enumerate(columns):
                     col_x = start_x - col_index * col_advance
                     for row_index, unit in enumerate(column):
-                        draw.text((col_x, start_y + row_index * step_y), unit, font=font, fill="#16131a", anchor="mt")
+                        draw.text((col_x, start_y + row_index * step_y), unit, font=font, **style)
             else:
                 lines, font, advance = fit
                 center = (left + right) / 2
                 line_y = (top + bottom - advance * len(lines)) / 2
                 for line in lines:
-                    draw.text((center, line_y), line, font=font, fill="#16131a", anchor="mt")
+                    draw.text((center, line_y), line, font=font, **style)
                     line_y += advance
         result.save(output_page / "translated.png")
     blocked.sort(key=lambda item: str(item.get("id", "")))
@@ -574,16 +679,20 @@ def render(folder, font_path, *, page_index=None, project=None, destination=None
     return blocked
 
 
-def render_page(folder, font_path, page_index, *, edited_project=None):
+def render_page(folder, font_path, page_index, *, edited_project=None, new_masks=None):
     """Publish a rendered page and its review metadata, including any edit."""
     folder = Path(folder)
     with TemporaryDirectory(prefix=".render-", dir=folder) as temporary:
         staged = Path(temporary)
         blocked = render(folder, font_path, page_index=page_index,
-                         project=edited_project, destination=staged)
+                         project=edited_project, destination=staged, mask_overrides=new_masks)
         page_dir = Path(f"{page_index:03}")
         files = [page_dir / "clean.png", page_dir / "translated.png",
                  Path("render-status.json"), Path("review-queue.json")]
+        for key, mask in (new_masks or {}).items():
+            name = page_dir / f"mask-{key}.png"
+            Image.fromarray(mask).save(staged / name)
+            files.append(name)
         if edited_project is not None:
             subtitles.save(staged / "pages.json", edited_project)
             files.append(Path("pages.json"))
@@ -667,9 +776,10 @@ def export_book_zip(folder):
 
 
 def collect_review_items(project, blocked=()):
-    blocked_map = {item["id"]: item.get("reason", "译文超出可嵌字范围") for item in blocked}
+    blocked_map = {item["id"]: item for item in blocked}
     items = []
-    total_regions = enabled_count = reviewed_count = unreviewed_enabled = glossary_corrected = missing_total = 0
+    total_regions = enabled_count = embedded_count = reviewed_count = 0
+    unreviewed_enabled = glossary_corrected = missing_total = 0
     for page_index, page in enumerate(project["pages"], 1):
         page_file = page.get("file", f"{page_index:03}.png")
         for missing_id in page.get("missing_layout_ids", ()):
@@ -683,10 +793,13 @@ def collect_review_items(project, blocked=()):
             total_regions += 1
             enabled = bool(region.get("enabled"))
             reviewed = bool(region.get("reviewed"))
+            warning = blocked_map.get(region["id"])
             if enabled:
                 enabled_count += 1
                 if not reviewed:
                     unreviewed_enabled += 1
+                if warning is None and region.get("zh", "").strip():
+                    embedded_count += 1
             if reviewed:
                 reviewed_count += 1
             if region.get("ja_ocr"):
@@ -694,19 +807,21 @@ def collect_review_items(project, blocked=()):
             key = region["id"]
             note = (region.get("note") or "").strip()
             needs_review = (region.get("needs_review") or "").strip()
-            overflow_reason = blocked_map.get(key, "")
-            if reviewed and not overflow_reason:
+            if reviewed and not warning:
                 continue
-            if not (overflow_reason or note or needs_review or not enabled):
+            if not (warning or note or needs_review or not enabled):
                 continue
-            if overflow_reason:
-                kind, reason = "overflow", overflow_reason
+            if warning:
+                kind = warning.get("kind", "overflow")
+                reason = warning.get("reason", "译文超出可嵌字范围")
             elif "未匹配已复核" in needs_review:
                 kind, reason = "unmatched_candidate", needs_review
             elif "词表不一致" in note or "词表不一致" in needs_review:
                 kind, reason = "glossary_conflict", note or needs_review
             elif note:
                 kind, reason = "translation_note", note
+            elif region.get("manual_mask") and not reviewed:
+                kind, reason = "manual_confirmation", needs_review
             elif needs_review:
                 kind, reason = "low_confidence", needs_review
             else:
@@ -724,11 +839,14 @@ def collect_review_items(project, blocked=()):
             "regions": total_regions,
             "enabled": enabled_count,
             "disabled": total_regions - enabled_count,
+            "embedded_count": embedded_count,
             "reviewed_count": reviewed_count,
             "unreviewed_count": total_regions - reviewed_count,
             "unreviewed_enabled_count": unreviewed_enabled,
             "review_count": len(items),
             "blocked_count": len(blocked),
+            "overflow_count": sum(item.get("kind", "overflow") == "overflow" for item in blocked),
+            "layout_risk_count": sum(item.get("kind") == "layout_risk" for item in blocked),
             "missing_layout_count": missing_total,
             "glossary_corrected_count": glossary_corrected,
         },

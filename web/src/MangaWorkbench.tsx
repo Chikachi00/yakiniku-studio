@@ -5,18 +5,23 @@ import {
   CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen,
   Plus, RefreshCw, Save, Upload, X,
 } from 'lucide-react'
+import { boxPosition, MangaRegionDrawing } from './MangaRegionDrawing'
+import type { MangaBox } from './MangaRegionDrawing'
 
 type MangaPdf = { id: string; name: string; size: number; pages: number | null }
 type MangaSummaryStats = {
   pages: number
   regions: number
   enabled: number
+  embedded_count: number
   disabled: number
   reviewed_count: number
   unreviewed_count: number
   unreviewed_enabled_count: number
   review_count: number
   blocked_count: number
+  overflow_count: number
+  layout_risk_count: number
   missing_layout_count: number
   glossary_corrected_count: number
 }
@@ -50,8 +55,8 @@ type MangaRegion = {
   id: string
   layout_id?: string
   layout_kind?: string
-  box: [number, number, number, number]
-  text_box: [number, number, number, number]
+  box: MangaBox
+  text_box: MangaBox
   direction: 'vertical' | 'horizontal'
   ja: string
   zh: string
@@ -65,6 +70,8 @@ type MangaRegion = {
   ja_initial?: string
   reviewed?: boolean
   reviewed_at?: string
+  manual_mask?: 'dark' | 'light'
+  split_from?: string
 }
 type MangaPage = {
   index: number
@@ -102,6 +109,14 @@ type MangaProject = {
 type FilterMode = 'all' | 'review' | 'unreviewed' | 'reviewed'
 type LeftPane = 'original' | 'reference'
 type RightPane = 'translated' | 'clean'
+type Drawing = {
+  action: 'add' | 'redraw' | 'split'
+  region_id?: string
+  ink: 'dark' | 'light'
+  boxes: MangaBox[]
+}
+type LayoutChange = Drawing | { action: 'move'; region_id: string; position: number }
+type PageUpdate = Pick<MangaProject, 'revision' | 'blocked' | 'review_queue'> & { page_index: number }
 
 async function mangaRequest(path: string, method = 'GET', body?: object) {
   const response = await fetch(path, {
@@ -143,6 +158,8 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
   const [rightPane, setRightPane] = useState<RightPane>('translated')
   const [showBoxes, setShowBoxes] = useState(true)
   const [renderTick, setRenderTick] = useState(0)
+  const [drawing, setDrawing] = useState<Drawing | null>(null)
+  const [showMask, setShowMask] = useState(false)
 
   const [draftJa, setDraftJa] = useState('')
   const [draftZh, setDraftZh] = useState('')
@@ -168,6 +185,7 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
   const [formError, setFormError] = useState('')
 
   const importDialog = useRef<HTMLDialogElement>(null)
+  const originalCanvas = useRef<HTMLDivElement>(null)
 
   const currentPage = project?.pages[pageIndex - 1]
   const selectedRegion = useMemo(
@@ -182,6 +200,8 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     () => new Map((project?.blocked ?? []).map((item) => [item.id, item.reason])),
     [project?.blocked],
   )
+  const selectedIndex = currentPage?.regions.findIndex((r) => r.id === selectedRegion?.id) ?? -1
+  const neededBoxes = drawing?.action === 'split' ? 2 : 1
   const draftPending = Boolean(selectedRegion && (
     draftJa !== (selectedRegion.ja || '') ||
     draftZh !== (selectedRegion.zh || '') ||
@@ -190,21 +210,22 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     draftEnabled !== Boolean(selectedRegion.enabled) ||
     draftReviewed !== Boolean(selectedRegion.reviewed)
   ))
+  const pendingChanges = draftPending || Boolean(drawing?.boxes.length)
 
-  useEffect(() => onDraftPendingChange(draftPending), [draftPending, onDraftPendingChange])
+  useEffect(() => onDraftPendingChange(pendingChanges), [pendingChanges, onDraftPendingChange])
 
   useEffect(() => {
-    if (!draftPending) return
+    if (!pendingChanges) return
     function warnBeforeClosing(event: BeforeUnloadEvent) {
       event.preventDefault()
       event.returnValue = ''
     }
     window.addEventListener('beforeunload', warnBeforeClosing)
     return () => window.removeEventListener('beforeunload', warnBeforeClosing)
-  }, [draftPending])
+  }, [pendingChanges])
 
   function canLeaveRegion() {
-    return !busy && !loading && (!draftPending || window.confirm('当前气泡有未保存的修改。放弃修改并继续？'))
+    return !busy && !loading && (!pendingChanges || window.confirm('当前气泡有未保存的修改。放弃修改并继续？'))
   }
 
   function syncDraft(region?: MangaRegion) {
@@ -227,6 +248,8 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
 
   function applyProject(next: MangaProject, targetPage = 1, targetRegionId?: string) {
     setProject(next)
+    setDrawing(null)
+    setShowMask(false)
     const clampedPage = Math.max(1, Math.min(targetPage, Math.max(1, next.pages.length)))
     setPageIndex(clampedPage)
     const page = next.pages[clampedPage - 1]
@@ -333,6 +356,8 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     const chosen = page?.regions.find((r) => r.id === regionId) ?? page?.regions[0]
     if ((clamped === pageIndex && chosen?.id === selectedRegion?.id) || !canLeaveRegion()) return
     setPageIndex(clamped)
+    setDrawing(null)
+    setShowMask(false)
     if (page && !page.has_reference && leftPane === 'reference') setLeftPane('original')
     setSelectedId(chosen?.id || '')
     syncDraft(chosen)
@@ -340,26 +365,79 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
   }
 
   function selectRegion(region: MangaRegion) {
-    if (region.id === selectedRegion?.id || !canLeaveRegion()) return
+    if (drawing || region.id === selectedRegion?.id || !canLeaveRegion()) return
     setSelectedId(region.id)
+    setShowMask(false)
     syncDraft(region)
     setStatus('')
   }
 
+  function beginDrawing(action: Drawing['action']) {
+    if (!currentPage || !canLeaveRegion() || (action !== 'add' && !selectedRegion)) return
+    syncDraft(selectedRegion)
+    setStatus('')
+    setError('')
+    setShowMask(false)
+    setLeftPane('original')
+    setDrawing({ action, region_id: action === 'add' ? undefined : selectedRegion?.id,
+      boxes: [], ink: action === 'redraw' ? (selectedRegion?.manual_mask || 'dark') : 'dark' })
+    requestAnimationFrame(() => originalCanvas.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' }))
+  }
+
+  function commitPageUpdate(projectId: string, update: PageUpdate, regions?: MangaRegion[]) {
+    setProject((curr) => curr && curr.id === projectId ? {
+      ...curr,
+      revision: update.revision,
+      blocked: update.blocked,
+      review_queue: update.review_queue,
+      pages: curr.pages.map((p) => p.index === update.page_index ? {
+        ...p, has_clean: true, has_translated: true, regions: regions ?? p.regions,
+      } : p),
+    } : curr)
+    setRenderTick((t) => t + 1)
+    setLibrary((curr) => ({
+      ...curr,
+      projects: curr.projects.map((item) => item.id === projectId
+        ? { ...item, summary: update.review_queue.summary }
+        : item),
+    }))
+  }
+
+  async function saveLayout(change: LayoutChange) {
+    if (!project || !currentPage || busy || loading) return
+    if (change.action === 'move' && !canLeaveRegion()) return
+    setBusy(true)
+    setStatus('')
+    setError('')
+    try {
+      const updated = await mangaApi<PageUpdate & { regions: MangaRegion[]; selected_id: string }>(
+        `/api/manga/projects/${project.id}/pages/${currentPage.index}/layout`, 'PUT',
+        { ...change, revision: project.revision },
+      )
+      commitPageUpdate(project.id, updated, updated.regions)
+      setSelectedId(updated.selected_id)
+      syncDraft(updated.regions.find((r) => r.id === updated.selected_id))
+      setDrawing(null)
+      setFilter('all')
+      setShowBoxes(true)
+      setShowMask(change.action !== 'move')
+      setStatus(change.action === 'move' ? '已保存阅读顺序' : '已保存文字框，待确认后嵌字')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function saveRegion(markReviewed?: boolean) {
-    if (!project || !currentPage || !selectedRegion || busy) return
+    if (!project || !currentPage || !selectedRegion || busy || drawing) return
     setBusy(true)
     setError('')
     setStatus('')
     const nextReviewed = markReviewed !== undefined ? markReviewed : draftReviewed
     try {
-      const updated = await mangaApi<{
-        revision: string
-        page_index: number
-        region: MangaRegion
-        blocked: { id: string; reason: string }[]
-        review_queue: MangaProject['review_queue']
-      }>(`/api/manga/projects/${project.id}/pages/${currentPage.index}/regions/${selectedRegion.id}`, 'PUT', {
+      const updated = await mangaApi<PageUpdate & { region: MangaRegion }>(
+        `/api/manga/projects/${project.id}/pages/${currentPage.index}/regions/${selectedRegion.id}`, 'PUT', {
         revision: project.revision,
         ja: draftJa,
         zh: draftZh,
@@ -368,29 +446,11 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
         enabled: draftEnabled,
         reviewed: nextReviewed,
       })
-      setProject((curr) => curr && curr.id === project.id ? {
-        ...curr,
-        revision: updated.revision,
-        blocked: updated.blocked,
-        review_queue: updated.review_queue,
-        pages: curr.pages.map((p) => p.index === currentPage.index ? {
-          ...p,
-          has_clean: true,
-          has_translated: true,
-          regions: p.regions.map((r) => r.id === updated.region.id ? updated.region : r),
-        } : p),
-      } : curr)
+      commitPageUpdate(project.id, updated, currentPage.regions.map((r) => r.id === updated.region.id ? updated.region : r))
       syncDraft(updated.region)
-      setRenderTick((t) => t + 1)
-      setLibrary((curr) => ({
-        ...curr,
-        projects: curr.projects.map((item) => item.id === project.id
-          ? { ...item, summary: updated.review_queue.summary }
-          : item),
-      }))
-      const isBlocked = updated.blocked.some((b) => b.id === updated.region.id)
-      setStatus(isBlocked
-        ? '已保存，但译文超出气泡范围，请缩短译文或调整方向'
+      const warning = updated.blocked.find((b) => b.id === updated.region.id)
+      setStatus(warning
+        ? `已保存改稿。${warning.reason}`
         : nextReviewed ? '已保存、重渲染本页并标记完成' : '已保存并重渲染本页')
     } catch (e) {
       setError((e as Error).message)
@@ -405,18 +465,8 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     setError('')
     setStatus('')
     try {
-      const updated = await mangaApi<{
-        revision: string
-        blocked: { id: string; reason: string }[]
-        review_queue: MangaProject['review_queue']
-      }>(`/api/manga/projects/${project.id}/pages/${currentPage.index}/render`, 'POST')
-      setProject((curr) => curr && curr.id === project.id ? {
-        ...curr,
-        revision: updated.revision,
-        blocked: updated.blocked,
-        review_queue: updated.review_queue,
-      } : curr)
-      setRenderTick((t) => t + 1)
+      const updated = await mangaApi<PageUpdate>(`/api/manga/projects/${project.id}/pages/${currentPage.index}/render`, 'POST')
+      commitPageUpdate(project.id, updated)
       setStatus(`已重新渲染第 ${currentPage.index} 页`)
     } catch (e) {
       setError((e as Error).message)
@@ -540,17 +590,20 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
   const renderPageCanvas = (pane: LeftPane | RightPane, label: string) => {
     if (!project || !currentPage) return null
     const [pageW, pageH] = currentPage.size
-    const src = `/api/manga/projects/${project.id}/pages/${currentPage.index}/image/${pane}?v=${encodeURIComponent(imgVersion)}`
+    const base = `/api/manga/projects/${project.id}/pages/${currentPage.index}`
+    const version = encodeURIComponent(imgVersion)
+    const src = `${base}/image/${pane}?v=${version}`
+    const drawHere = pane === 'original' && drawing && pageW > 0 && pageH > 0
+    const maskRegion = pane === 'original' && showMask && !drawing ? selectedRegion : undefined
     return <div className="manga-canvas-card">
       <div className="manga-canvas-head">
         <strong>{label}</strong>
         <span>{currentPage.file} · {pageW}×{pageH}</span>
       </div>
-      <div className="manga-stage">
-        <img src={src} alt={`${currentPage.file} ${label}`}/>
+      <div className="manga-stage" ref={pane === 'original' ? originalCanvas : undefined}>
+        <img src={src} width={pageW} height={pageH} alt={`${currentPage.file} ${label}`} draggable={false}/>
         {showBoxes && pageW > 0 && pageH > 0 && <div className="manga-overlay-layer">
           {currentPage.regions.map((region, index) => {
-            const [x0, y0, x1, y1] = region.box
             const isSelected = region.id === selectedRegion?.id
             const isReview = reviewIds.has(region.id)
             const isReviewed = Boolean(region.reviewed)
@@ -563,12 +616,7 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
               key={region.id}
               type="button"
               className={`manga-box ${stateClass} ${isSelected ? 'selected' : ''}`}
-              style={{
-                left: `${(x0 / pageW) * 100}%`,
-                top: `${(y0 / pageH) * 100}%`,
-                width: `${((x1 - x0) / pageW) * 100}%`,
-                height: `${((y1 - y0) / pageH) * 100}%`,
-              }}
+              style={boxPosition(region.box, currentPage.size)}
               title={`${region.layout_id || `#${index + 1}`} · 置信度 ${region.confidence} · ${region.zh || region.ja}`}
               aria-label={`选择气泡 ${region.layout_id || region.id}`}
               onClick={() => selectRegion(region)}
@@ -577,6 +625,18 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
             </button>
           })}
         </div>}
+        {maskRegion && pageW > 0 && pageH > 0 && <span className="manga-mask-layer"
+          aria-label="清字范围预览"
+          style={{
+            ...boxPosition(maskRegion.box, currentPage.size),
+            maskImage: `url("${base}/regions/${maskRegion.id}/mask?v=${version}")`,
+          }}
+        />}
+        {drawHere && <MangaRegionDrawing size={currentPage.size} boxes={drawing.boxes}
+          disabled={busy || drawing.boxes.length >= neededBoxes}
+          onDraw={(box) => setDrawing((active) => active && active.boxes.length < neededBoxes
+            ? { ...active, boxes: [...active.boxes, box] } : active)}
+        />}
       </div>
     </div>
   }
@@ -630,12 +690,13 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
             <div className="meta">
               <span>共 {project.pages.length} 页</span>
               <span className="dot"/>
-              <span>已嵌字 {summary?.enabled ?? 0}/{summary?.regions ?? 0}</span>
+              <span>已嵌字 {summary?.embedded_count ?? 0}/{summary?.regions ?? 0}</span>
               <span className="dot"/>
               <span>已人工确认 {summary?.reviewed_count ?? 0}/{summary?.regions ?? 0}</span>
               <span className="dot"/>
               <span>待复核 {summary?.review_count ?? 0}</span>
-              {(summary?.blocked_count ?? 0) > 0 && <><span className="dot"/><strong className="manga-danger">溢出 {summary?.blocked_count}</strong></>}
+              {(summary?.overflow_count ?? 0) > 0 && <><span className="dot"/><strong className="manga-danger">溢出 {summary?.overflow_count}</strong></>}
+              {(summary?.layout_risk_count ?? 0) > 0 && <><span className="dot"/><strong className="manga-danger">排版偏位 {summary?.layout_risk_count}</strong></>}
             </div>
           </div>
           <div className="actions">
@@ -671,7 +732,7 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
           <div className="manga-view-controls">
             <div className="manga-seg" role="group" aria-label="左栏视图">
               <button type="button" className={leftPane === 'original' ? 'on' : ''} onClick={() => setLeftPane('original')}>日文原图</button>
-              <button type="button" className={leftPane === 'reference' ? 'on' : ''} disabled={!currentPage?.has_reference} onClick={() => setLeftPane('reference')}>中文参考</button>
+              <button type="button" className={leftPane === 'reference' ? 'on' : ''} disabled={Boolean(drawing) || !currentPage?.has_reference} onClick={() => setLeftPane('reference')}>中文参考</button>
             </div>
             <div className="manga-seg" role="group" aria-label="右栏视图">
               <button type="button" className={rightPane === 'translated' ? 'on' : ''} onClick={() => setRightPane('translated')}>汉化结果</button>
@@ -680,13 +741,29 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
             <button type="button" className={`tag ${showBoxes ? 'active' : ''}`} onClick={() => setShowBoxes((v) => !v)}>
               {showBoxes ? <Eye size={14}/> : <EyeOff size={14}/>} {showBoxes ? '隐藏气泡框' : '显示气泡框'}
             </button>
+            <button type="button" className="secondary" disabled={busy || loading || Boolean(drawing)} onClick={() => beginDrawing('add')}>
+              <Plus size={15}/> 补框
+            </button>
           </div>
         </div>
 
+        {drawing && <div className="manga-draw-tools" role="group" aria-label="画框工具">
+          <span role="status">{drawing.action === 'split' ? '按阅读顺序在原图上拖出两个文字框' : '在原图上拖出文字框'}（{drawing.boxes.length}/{neededBoxes}）</span>
+          <label>字色 <select value={drawing.ink} disabled={busy} onChange={(e) => {
+            const ink = e.target.value as Drawing['ink']
+            setDrawing({ ...drawing, ink })
+          }}><option value="dark">深色字</option><option value="light">浅色描边</option></select></label>
+          <button type="button" className="mini" disabled={busy || !drawing.boxes.length}
+            onClick={() => setDrawing({ ...drawing, boxes: drawing.boxes.slice(0, -1) })}>撤回上一框</button>
+          <button type="button" className="mini" disabled={busy} onClick={() => setDrawing(null)}>取消画框</button>
+          <button type="button" className="primary" disabled={busy || drawing.boxes.length !== neededBoxes}
+            onClick={() => void saveLayout(drawing)}>保存文字框</button>
+        </div>}
+
         <div className="manga-workgrid">
-          <section className="manga-compare" aria-label="漫画并排对照">
+          <section className={drawing ? 'manga-compare drawing' : 'manga-compare'} aria-label="漫画并排对照">
             {renderPageCanvas(leftPane, leftPane === 'reference' ? '中文参考版' : '日文原图')}
-            {renderPageCanvas(rightPane, rightPane === 'clean' ? '清字图' : '汉化嵌字')}
+            {!drawing && renderPageCanvas(rightPane, rightPane === 'clean' ? '清字图' : '汉化嵌字')}
           </section>
 
           <section className="inspector manga-inspector" aria-label="气泡逐框校对">
@@ -719,39 +796,50 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
                     <small className="manga-reason">{item.reason}</small>
                   </span>
                 </button>) : <div className="list-empty">全册待复核清单已清空</div>) : (
-                  visibleRegions.length ? visibleRegions.map((region, idx) => <button
+                  visibleRegions.length ? visibleRegions.map((region) => <button
                     key={region.id}
                     type="button"
                     className={`cue ${region.id === selectedRegion?.id ? 'current' : ''}`}
                     onClick={() => selectRegion(region)}
                   >
                     <span className="cue-time">
-                      {region.layout_id || `#${idx + 1}`}
+                      {region.layout_id || `#${(currentPage?.regions.indexOf(region) ?? -1) + 1}`}
                       {region.reviewed ? <CheckCircle2 size={12} className="manga-ok-icon" aria-label="已确认"/>
                         : reviewIds.has(region.id) ? <Flag size={12} aria-label="待复核"/> : null}
                     </span>
                     <span className="cue-text">
                       <span lang="ja">{region.ja || '（未识别日文）'}</span>
-                      <strong>{region.enabled ? (region.zh || '（空译文）') : `（留原图）${region.zh || ''}`}</strong>
+                      <strong>{region.enabled && !blockedMap.has(region.id) ? (region.zh || '（空译文）') : `（留原图）${region.zh || ''}`}</strong>
                     </span>
                   </button>) : <div className="list-empty">当前筛选条件下暂无气泡</div>
                 )}
               </div>
 
-              {selectedRegion && <fieldset className="manga-editor" disabled={busy || loading} aria-label="编辑选中气泡">
+              {selectedRegion && <fieldset className="manga-editor" disabled={busy || loading || Boolean(drawing)} aria-label="编辑选中气泡">
                 <div className="manga-editor-head">
                   <strong>{selectedRegion.layout_id || selectedRegion.id}</strong>
-                  <span className="manga-pill">OCR {selectedRegion.confidence} 分</span>
-                  {selectedRegion.reviewed
+                  <span className="manga-pill">{selectedRegion.manual_mask ? '手动画框' : `OCR ${selectedRegion.confidence} 分`}</span>
+                  {selectedRegion.reviewed && !blockedMap.has(selectedRegion.id)
                     ? <span className="manga-pill ok"><Check size={12}/> 已人工确认</span>
                     : reviewIds.has(selectedRegion.id)
                       ? <span className="manga-pill warn"><Flag size={12}/> 待复核</span>
                       : <span className="manga-pill">未人工确认</span>}
                 </div>
+                <div className="manga-region-tools" role="group" aria-label="文字框操作">
+                  <button type="button" className="mini" onClick={() => beginDrawing('redraw')}>重画框</button>
+                  <button type="button" className="mini" onClick={() => beginDrawing('split')}>拆成两框</button>
+                  <button type="button" className="mini" aria-pressed={showMask} onClick={() => { setLeftPane('original'); setShowMask(!showMask) }}>
+                    {showMask ? '隐藏清字范围' : '显示清字范围'}
+                  </button>
+                  <label>阅读顺序 <select aria-label="阅读顺序" value={selectedIndex + 1}
+                    onChange={(e) => void saveLayout({ action: 'move', region_id: selectedRegion.id, position: Number(e.target.value) })}>
+                    {currentPage?.regions.map((region, idx) => <option key={region.id} value={idx + 1}>{idx + 1}</option>)}
+                  </select></label>
+                </div>
                 {blockedMap.has(selectedRegion.id) && <p className="form-error">{blockedMap.get(selectedRegion.id)}</p>}
                 {draftPending && <small role="status">有未保存的修改</small>}
                 <div className="manga-provenance">
-                  <span>原始 OCR：{selectedRegion.ja_initial ?? selectedRegion.ja_ocr ?? selectedRegion.ja ?? '—'}</span>
+                  <span>{selectedRegion.split_from ? '拆分前 OCR' : '原始 OCR'}：{(selectedRegion.ja_initial ?? selectedRegion.ja_ocr ?? selectedRegion.ja) || '—'}</span>
                   {selectedRegion.ja_raw_ocr && <span>清洗前：{selectedRegion.ja_raw_ocr}</span>}
                   {(selectedRegion.initial_needs_review || selectedRegion.needs_review) && (
                     <span>初始提示：{selectedRegion.initial_needs_review || selectedRegion.needs_review}</span>

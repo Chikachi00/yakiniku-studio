@@ -14,9 +14,9 @@ from typing import Literal
 from urllib.parse import quote
 from uuid import uuid4
 
-from fastapi import HTTPException, Query, Request, Response
+from fastapi import Body, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 from glossary import parse_glossary
 import local_translation
@@ -45,6 +45,21 @@ class MangaRegionPatch(BaseModel):
     direction: Literal["vertical", "horizontal"] | None = None
     note: str | None = Field(default=None, max_length=1000)
     reviewed: bool | None = None
+
+
+class MangaDrawPatch(BaseModel):
+    revision: str = Field(min_length=1, max_length=128)
+    action: Literal["add", "redraw", "split"]
+    region_id: str | None = Field(default=None, max_length=24)
+    boxes: list[tuple[StrictInt, StrictInt, StrictInt, StrictInt]] = Field(min_length=1, max_length=2)
+    ink: Literal["dark", "light"] = "dark"
+
+
+class MangaMovePatch(BaseModel):
+    revision: str = Field(min_length=1, max_length=128)
+    action: Literal["move"]
+    region_id: str = Field(min_length=1, max_length=24)
+    position: StrictInt = Field(ge=1, le=999)
 
 
 def _pdf_id(name):
@@ -445,6 +460,44 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
         if not path.is_file():
             raise HTTPException(404, "该页不存在此图像。")
         return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/manga/projects/{project_id}/pages/{page_index}/regions/{region_id}/mask")
+    def manga_region_mask(project_id: str, page_index: int, region_id: str):
+        folder = _resolve_project(project_id)
+        if page_index < 1 or not re.fullmatch(rf"{page_index:03}-[0-9]{{3}}", region_id):
+            raise HTTPException(404, "找不到此气泡的清字范围。")
+        path = folder / f"{page_index:03}/mask-{region_id}.png"
+        if not path.is_file():
+            raise HTTPException(404, "找不到此气泡的清字范围。")
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.put("/api/manga/projects/{project_id}/pages/{page_index}/layout")
+    def update_manga_layout(project_id: str, page_index: int,
+                            body: MangaDrawPatch | MangaMovePatch = Body(discriminator="action")):
+        manga = _load_manga_module()
+        folder = _resolve_project(project_id)
+        with lock:
+            project = subtitles.read(folder / "pages.json")
+            if subtitles.fingerprint(project) != body.revision:
+                raise HTTPException(409, "工程已有新改动，请刷新后再保存。")
+            if not 1 <= page_index <= len(project["pages"]):
+                raise HTTPException(404, "页码超出范围。")
+            try:
+                selected, masks = manga.edit_layout(folder, project, page_index, **body.model_dump(exclude={"revision"}))
+                blocked = manga.render_page(folder, manga.DEFAULT_FONT, page_index,
+                                            edited_project=project, new_masks=masks)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            except OSError as error:
+                raise HTTPException(500, "未能保存文字框，请检查工程文件后重试。") from error
+            return {
+                "revision": subtitles.fingerprint(project),
+                "page_index": page_index,
+                "regions": project["pages"][page_index - 1]["regions"],
+                "selected_id": selected,
+                "blocked": blocked,
+                "review_queue": manga.collect_review_items(project, blocked),
+            }
 
     @app.put("/api/manga/projects/{project_id}/pages/{page_index}/regions/{region_id}")
     def update_manga_region(project_id: str, page_index: int, region_id: str, body: MangaRegionPatch):
