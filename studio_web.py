@@ -33,6 +33,7 @@ import manga_web
 import manual_review
 import semantic_review
 import share_video
+import speaker_cluster
 import subtitle_repair
 import subtitles
 from cue_split import MIN_PART_MS, apply_split, split_hints
@@ -87,6 +88,10 @@ class RadioEpisode(BaseModel):
 class RadioEpisodeChange(BaseModel):
     revision: str
     episode: RadioEpisode | None
+
+
+class SpeakerClusterRequest(BaseModel):
+    speakers: int = Field(default=2, ge=2, le=4, strict=True)
 
 
 class GlossaryEntry(BaseModel):
@@ -442,6 +447,40 @@ def create_app(root, output=None):
             path = get_project(project)
             merged = subtitles.merged_cues(*load_editing(path), require_chinese=False)
             return {"scan": dialogue_scan(path), "findings": dialogue_findings(path, merged)}
+
+    @app.get("/api/projects/{project}/speaker-clusters")
+    def get_speaker_clusters(project: str):
+        with lock:
+            path = get_project(project)
+            cache_file = path / "speaker-clusters.json"
+            if cache_file.is_file():
+                return subtitles.read(cache_file)
+            return {"groups": [], "assignments": {}, "low_confidence_count": 0}
+
+    @app.post("/api/projects/{project}/speaker-clusters")
+    async def compute_speaker_clusters(project: str, body: SpeakerClusterRequest):
+        with lock:
+            path = get_project(project)
+            files = media_files()
+            info = summary(path, files)
+            file = files.get(info["media"])
+            if file is None or not info["audio_only"]:
+                raise HTTPException(422, "仅支持可播放的音频工程进行说话人候选分组。")
+            source = subtitles.read(path / "source.ja.json")
+            merged = subtitles.merged_cues(*load_editing(path), require_chinese=False)
+        if len(merged) < 2:
+            raise HTTPException(422, "字幕条数不足，至少需要 2 条字幕才能分组。")
+        try:
+            result = await run_in_threadpool(
+                speaker_cluster.cluster_project,
+                ffmpeg, file, source.get("audio_track", 0), source, merged,
+                n_speakers=body.speakers,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            raise HTTPException(422, f"说话人分组失败：{error}") from error
+        with lock:
+            subtitles.save(path / "speaker-clusters.json", result)
+        return result
 
     @app.get("/api/library")
     def library():

@@ -809,3 +809,35 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
 .manga-thumb-dot.err { background: var(--error-ink) }
 .manga-thumb-dot.warn { background: var(--review-edge) }
 .manga-thumb-dot.ok { background: #3f7a4c }
+
+
+/* Audio speaker clustering assistant panel */
+.speaker-cluster-panel {
+  display: grid; gap: 10px; margin-bottom: 14px; padding: 12px 14px;
+  background: var(--paper); border: 1px solid var(--line); border-radius: 12px;
+}
+.speaker-cluster-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px }
+.speaker-cluster-count { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 650; color: var(--muted) }
+.speaker-cluster-count select {
+  min-height: 34px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--field-line);
+  background: var(--neutral-soft); color: var(--ink);
+}
+.speaker-cluster-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px }
+.speaker-cluster-card {
+  display: grid; gap: 8px; padding: 10px 12px; border-radius: 9px;
+  background: var(--ground); border: 1px solid var(--line);
+}
+.speaker-cluster-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px }
+.speaker-cluster-card-head strong { font-size: 14px; color: var(--plum) }
+.speaker-cluster-card-head span { font-size: 12px; color: var(--muted) }
+.speaker-cluster-input { display: grid; gap: 4px; font-size: 12px; font-weight: 650; color: var(--muted) }
+.speaker-cluster-input input {
+  width: 100%; min-height: 34px; padding: 5px 8px; border-radius: 6px;
+  border: 1px solid var(--field-line); background: var(--paper); color: var(--ink);
+}
+.speaker-sample-list { display: grid; gap: 5px }
+.speaker-sample-item { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px }
+.speaker-sample-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); min-width: 0; flex: 1 }
+.speaker-cluster-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px }
+.speaker-cluster-opts { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted) }
+.speaker-cluster-opts label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer }

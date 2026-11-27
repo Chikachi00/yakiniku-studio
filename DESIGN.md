@@ -67,6 +67,7 @@ flowchart LR
 | `local_translation.py` | 管理 `llama-server.exe` 本地环回进程与 Hy-MT1.5-1.8B 推理协议、GPU/CPU 回退及高频口语误译守护规则 |
 | `batch_translation.py` | 分批翻译调度器与检查点状态机（`requests/` → `accepted/` → `translated/`），支持本地模型、手动回填与 Gemini API 三种模式 |
 | `dialogue_review.py` | 音频工程「对白疑点」独立分析（Kotoba 复识分歧、疑似接话/叠话），输出只读参考标记，不覆盖译稿 |
+| `speaker_cluster.py` | 零额外模型依赖的离线声学说话人聚类辅助（FFmpeg 16 kHz PCM + NumPy MFCC/基频 K-means++），生成候选分组与代表句供回听确认与批量角色映射 |
 | `overlap_review.py` | 基于 `sherpa-onnx` pyannote 3.0 ONNX 模型的本地同时说话（叠话）片段检测 |
 | `semantic_review.py` | 日中语义与质量审校引擎（繁简归一化、数值/小数/单位/角色数量匹配、反问与否定反转、截断检测），同时服务字幕与漫画 |
 | `subtitle_repair.py` | 自动漏句补入决策（比对 Kotoba 与 faster-whisper 文本/时间/语音活动，过滤重叠与相邻重复）与词表安全替换 |

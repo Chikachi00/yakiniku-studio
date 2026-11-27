@@ -15,6 +15,7 @@ import { WaveformTrack } from './WaveformTrack'
 import { EpisodeEditor } from './EpisodeEditor'
 import type { EpisodeDraft, RadioCatalog } from './EpisodeEditor'
 import { ShareVideo } from './ShareVideo'
+import { SpeakerClusterPanel } from './SpeakerClusterPanel'
 import { SeriesGlossary } from './SeriesGlossary'
 import { MangaWorkbench } from './MangaWorkbench'
 import { GlossaryLibrary } from './GlossaryLibrary'
@@ -107,6 +108,7 @@ function App() {
   const [volume, setVolume] = useState(100)
   const [touchVolumeOpen, setTouchVolumeOpen] = useState(false)
   const [overlay, setOverlay] = useState(true)
+  const [speakerClusterOpen, setSpeakerClusterOpen] = useState(false)
   const [captionOpen, setCaptionOpen] = useState(false)
   const [captionDraft, setCaptionDraft] = useState<{ project: string; layout: CaptionLayout }>()
   const [mediaShape, setMediaShape] = useState<{ id: string; aspect: number }>()
@@ -136,6 +138,7 @@ function App() {
     setEpisodeOpen(false)
     setGlossaryOpen(false)
     setShareOpen(false)
+    setSpeakerClusterOpen(false)
     setCaptionDraft((current) => current?.project === data.id ? current : {
       project: data.id, layout: readLayout(data.id, data.caption_layout, data.audio_only),
     })
@@ -776,6 +779,8 @@ function App() {
                   onClick={() => { setGlossaryOpen(false); setEpisodeOpen((current) => !current) }}>分集设置</button>}
                 {episode && <button className="secondary" type="button" aria-expanded={glossaryOpen} disabled={busy || projectLocked}
                   onClick={() => { setEpisodeOpen(false); setGlossaryOpen((current) => !current) }}>系列词表</button>}
+                {project.audio_only && project.media && <button className="secondary" type="button" aria-expanded={speakerClusterOpen}
+                  disabled={busy || projectLocked} onClick={() => setSpeakerClusterOpen((current) => !current)}>角色分组</button>}
                 {project.audio_only && project.media && <button className="secondary" type="button" aria-expanded={shareOpen}
                   disabled={busy || projectLocked} onClick={async () => {
                     if (shareOpen) { setShareOpen(false); return }
@@ -794,6 +799,41 @@ function App() {
               close={() => setEpisodeOpen(false)} save={saveEpisode}/>}
             {glossaryOpen && episode && <SeriesGlossary key={episode.series_id} series={episode.series_id}
               title={radio.series[episode.series_id]} onSaved={() => void refreshTermHints(project.id)}/>}
+            {speakerClusterOpen && project.audio_only && <SpeakerClusterPanel
+              key={project.id}
+              projectId={project.id}
+              existingSpeakers={speakers}
+              format={time}
+              onListen={(first, last) => void previewWindow(first, last)}
+              onJump={(cueId) => {
+                const target = project.cues.find((c) => c.id === cueId)
+                if (target) {
+                  setSelected(target.id)
+                  setEditing(true)
+                  seek(target.start)
+                }
+              }}
+              onApplyMapping={(assignments, mapping, options) => {
+                const changedIds: string[] = []
+                const nextCues = project.cues.map((cue) => {
+                  const info = assignments[cue.id]
+                  if (!info) return cue
+                  if (options.skipLowConfidence && info.low_confidence) return cue
+                  const mapped = mapping[info.cluster]
+                  if (!mapped) return cue
+                  if (!options.overwriteExisting && (cue.speaker || '').trim()) return cue
+                  if ((cue.speaker || '').trim() === mapped) return cue
+                  changedIds.push(cue.id)
+                  return { ...cue, speaker: mapped }
+                })
+                if (changedIds.length) {
+                  setProject((curr) => curr && curr.id === project.id ? { ...curr, cues: nextCues } : curr)
+                  setDirty((prev) => Array.from(new Set([...prev, ...changedIds])))
+                }
+                return changedIds.length
+              }}
+              onClose={() => setSpeakerClusterOpen(false)}
+            />}
             {shareOpen && <ShareVideo key={project.id} projectId={project.id} start={project.start} end={project.end}
               clock={clock} revision={project.revision} layout={caption} format={time}
               onChangeLayout={changeCaption}

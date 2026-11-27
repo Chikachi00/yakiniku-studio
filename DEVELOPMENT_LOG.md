@@ -704,3 +704,16 @@
 - **验收与回归**：
   - [tests/test_manga_workbench.py](tests/test_manga_workbench.py) 扩展缩略图尺寸/MIME 与单框 `sfx_accent` 渲染、422 非法预设校验及清空覆盖单测；全量后端测试 **108/108 通过**，前端 `tsc --noEmit && vite build` 通过（`2.03s`）。
   - 在真实 56 页漫画（`black-jack-v1-round1` 隔离副本）实测拉取全部 56 张缩略图总耗时 **`3.62 秒`**（均体积 **`7.7 KB`**）；为第 1 页 `001-002` 应用 `sfx_accent` 后成功渲染绛红字迹且第 2 页逐字节未变。
+
+
+## 69. 2026-11-27 v1.1 顺序 4：离线说话人聚类辅助（候选分组、回听确认与批量映射角色）
+
+- **纯 NumPy + FFmpeg 离线声学聚类引擎**（[speaker_cluster.py](speaker_cluster.py)）：
+  - 无需额外下载声纹模型，单次 FFmpeg 解码工程音频窗为 16 kHz 单声道 PCM，对每条字幕提取能量门控语音帧的 24 维 Log-Mel → 12 维 MFCC（均值与标准差）、频谱质心及自相关基频 F0（75–380 Hz），经标准化多起点确定性 K-means++ 聚为 2–4 组（默认 2 人），按首次出场顺序命名「说话人 A / B …」，输出每组中位基频、3 条最长高置信代表句及低置信短句标记。
+- **后端接口与前端工作台面板**（[studio_web.py](studio_web.py)、[SpeakerClusterPanel.tsx](web/src/SpeakerClusterPanel.tsx)、[main.tsx](web/src/main.tsx)、[style.css](web/src/style.css)）：
+  - 新增 `GET / POST /api/projects/{project}/speaker-clusters`（结果缓存至工程目录 `speaker-clusters.json`），仅对可播放音频工程启用。
+  - 音频工作台顶栏新增「角色分组」开关面板：支持选择预估人数（默认 2 人）、一键生成候选分组、**代表句直接「回听」与「定位」**、为每组填写角色名并「批量映射角色」，默认开启「仅填充空白角色」且支持「跳过低置信短句」，绝不自动覆盖已有手工标注。
+- **单测与真实广播剧对照实测**：
+  - 新增 [tests/test_speaker_cluster.py](tests/test_speaker_cluster.py)（合成双说话人分离与超短静音低置信兜底），全量后端测试增至 **110/110 通过**（`3.32s`），前端 `tsc --noEmit && vite build` 通过。
+  - **真实两人对话实测**（`teppei-noriko-650-75s`，13 条，男女双人）：聚类耗时 **`0.26 秒`**，零低置信误判，清晰分为 `说话人 A`（5 句，中位基频 `175.8 Hz`，Noriko）与 `说话人 B`（8 句，中位基频 `131.6 Hz`，Teppei），**13/13 准确分离**；辅助流程（`0.26s` 聚类 + 各回听 1 句约 `6s` + 填 2 个角色名并一键映射约 `6s` = 约 **12 秒**）相比逐句手填（约 **45 秒**）提速约 **3.8×**（按百句两人广播剧推算约 20 秒 vs 6 分钟）。
+  - **多人同性广播剧边界实测**（`omocoro-voice-drama-ep01-04m-validation`，88 条，5 位男性角色）：聚类耗时 **`0.81 秒`**；双人子集（`原宿` `160.8 Hz` vs `ARuFa` `258.1 Hz`）命中 **`7/8（87.5%）`**，但 5 位同性角色混聚 3 组时全量命中降至 **`60.0%`**。结论：**暂不扩展至多人叠话自动聚类**，保持为面向两人/音色区分明显广播剧的轻量辅助工具（人工回听确认兜底）。
