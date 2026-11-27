@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, Keyboard, Maximize2, Pause, Play, Plus, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Type, Volume2, VolumeX, X } from 'lucide-react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, Keyboard, Maximize2, Pause, Play, Plus, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Trash2, Type, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -31,7 +31,8 @@ type Gap = Pick<Cue, 'id' | 'start' | 'end' | 'ja'> & { kind?: 'gap' | 'short-ga
 type DialogueScan = { state: 'idle' | 'running' | 'done' | 'error'; error?: string }
 type TermHints = Record<string, { source: string; suggested: string; terms: { ja: string; zh: string }[] }>
 type SemanticHints = Record<string, { kind: string; detail: string; related?: string }[]>
-type Project = Summary & { revision: string; cues: Cue[]; candidates: Gap[]; dialogue?: Gap[]; dialogue_scan?: DialogueScan; caption_layout?: CaptionLayout | null; term_hints?: TermHints; semantic?: SemanticHints }
+type DeletedCue = { id: string; start: number; end: number; ja: string; zh: string }
+type Project = Summary & { revision: string; cues: Cue[]; deleted_cues?: DeletedCue[]; candidates: Gap[]; dialogue?: Gap[]; dialogue_scan?: DialogueScan; caption_layout?: CaptionLayout | null; term_hints?: TermHints; semantic?: SemanticHints }
 type Library = { projects: Summary[]; videos: Media[]; jobs: Job[]; local_translation?: boolean; unreadable_audio?: string[]; radio?: RadioCatalog }
 type Job = { id: string; project: string; media_name: string; state: 'running' | 'done' | 'error' | 'interrupted';
   label: string; step: number; completed: number; total: number; available: boolean; error?: string }
@@ -49,7 +50,24 @@ const time = (ms: number, fractions = false) => {
   const clock = seconds >= 3600
     ? `${pad(Math.floor(seconds / 3600))}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`
     : `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`
-  return fractions ? `${clock}.${String(Math.floor(ms % 1000)).padStart(3, '0')}` : clock
+  return fractions ? `${clock}.${String(Math.floor(Math.max(0, ms) % 1000)).padStart(3, '0')}` : clock
+}
+
+const parseTimeInput = (raw: string): number | null => {
+  const value = raw.trim().replace(',', '.')
+  if (!value) return null
+  const parts = value.split(':')
+  if (parts.length === 1) {
+    const sec = Number(parts[0])
+    return Number.isFinite(sec) && sec >= 0 ? Math.round(sec * 1000) : null
+  }
+  if (parts.length === 2 || parts.length === 3) {
+    const nums = parts.map(Number)
+    if (nums.some((n) => !Number.isFinite(n) || n < 0)) return null
+    const sec = parts.length === 2 ? nums[0] * 60 + nums[1] : nums[0] * 3600 + nums[1] * 60 + nums[2]
+    return Math.round(sec * 1000)
+  }
+  return null
 }
 
 const titleOf = (value: string) => value.replace(/\.[\w]+$/, '').split(' - ')[0].replace('漫步Aqours', '漫步 Aqours')
@@ -302,21 +320,28 @@ function App() {
     setStatus('')
   }
 
-  async function save() {
-    if (!project || !dirty.length) return true
+  async function saveRevision(): Promise<string | null> {
+    if (!project) return null
+    if (!dirty.length) return project.revision
     setError('')
     try {
       const next = await api<Pick<Project, 'revision' | 'dialogue' | 'term_hints' | 'semantic'>>(`/api/projects/${project.id}`, 'PUT', {
         revision: project.revision, cues: project.cues.filter((c) => dirty.includes(c.id)),
       })
-      setProject((curr) => curr?.id === project.id ? { ...curr, ...next } : curr)
+      setProject((curr) => curr?.id === project.id
+        ? { ...curr, ...next, cues: [...curr.cues].sort((a, b) => a.start - b.start) }
+        : curr)
       setDirty([])
       setStatus('已保存')
-      return true
+      return next.revision
     } catch (e) {
       setError((e as Error).message)
-      return false
+      return null
     }
+  }
+
+  async function save() {
+    return Boolean(await saveRevision())
   }
 
   async function download(name: string) {
@@ -447,6 +472,81 @@ function App() {
     finally { setBusy(false) }
   }
 
+  function adjustCueTime(cue: Cue, field: 'start' | 'end', nextMs: number) {
+    const rounded = Math.max(0, Math.round(nextMs))
+    if (field === 'start') {
+      const clamped = Math.min(rounded, Math.max(0, cue.end - 100))
+      if (clamped !== cue.start) change(cue.id, { start: clamped })
+    } else {
+      const clamped = Math.max(rounded, cue.start + 100)
+      if (clamped !== cue.end) change(cue.id, { end: clamped })
+    }
+  }
+
+  async function mergeCueWithNext(cue: Cue, nextCue: Cue) {
+    if (!project || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const revision = await saveRevision()
+      if (!revision) return
+      const result = await api<{ id: string; project: Project }>(`/api/projects/${project.id}/merge`, 'POST', {
+        revision, id: cue.id, next_id: nextCue.id,
+      })
+      setProject(result.project)
+      setStatus('已与下句合并并保存')
+      const kept = result.project.cues.find((entry) => entry.id === result.id)
+      if (kept) {
+        focusCue(kept, true)
+        requestAnimationFrame(() => document.getElementById(`cue-${kept.id}`)?.scrollIntoView({ block: 'nearest' }))
+      }
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  async function deleteCue(cue: Cue) {
+    if (!project || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const revision = await saveRevision()
+      if (!revision) return
+      const result = await api<{ id: string; project: Project }>(`/api/projects/${project.id}/delete-cue`, 'POST', {
+        revision, id: cue.id,
+      })
+      setProject(result.project)
+      setStatus('已删除字幕（可在底部恢复）')
+      const next = result.project.cues.find((entry) => entry.id === result.id)
+      if (next) {
+        focusCue(next, true)
+        requestAnimationFrame(() => document.getElementById(`cue-${next.id}`)?.scrollIntoView({ block: 'nearest' }))
+      }
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  async function restoreCue(cueId: string) {
+    if (!project || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const revision = await saveRevision()
+      if (!revision) return
+      const result = await api<{ id: string; project: Project }>(`/api/projects/${project.id}/restore-cue`, 'POST', {
+        revision, id: cueId,
+      })
+      setProject(result.project)
+      setView('all')
+      setStatus('已恢复字幕')
+      const restored = result.project.cues.find((entry) => entry.id === result.id)
+      if (restored) {
+        focusCue(restored, true)
+        requestAnimationFrame(() => document.getElementById(`cue-${restored.id}`)?.scrollIntoView({ block: 'nearest' }))
+      }
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
   async function accept(gap: Gap) {
     if (!project || busy) return
     setBusy(true)
@@ -527,6 +627,8 @@ function App() {
   }
 
   const current = project?.cues.find((cue) => cue.id === selected)
+  const currentIndex = current && project ? project.cues.findIndex((cue) => cue.id === current.id) : -1
+  const nextCueInOrder = currentIndex >= 0 && project && currentIndex + 1 < project.cues.length ? project.cues[currentIndex + 1] : undefined
   const semanticHints = current && !current.resolved ? project?.semantic?.[current.id] ?? [] : []
   const termHint = current && project?.term_hints?.[current.id]
   const visibleTermHint = termHint?.source === current?.ja ? termHint : undefined
@@ -980,8 +1082,51 @@ function App() {
                       {project.audio_only && project.media && !current.flag && !current.note && !semanticHints.length &&
                         <button className="mini" onClick={() => void previewWindow(current.start, current.end)}><Play size={12}/> 回听原句</button>}
                       <button className="mini" disabled={busy || projectLocked || current.end - current.start < 200}
-                        onClick={() => void beginSplit(current)}><Scissors size={13}/> 拆分字幕</button>
+                        onClick={() => void beginSplit(current)}><Scissors size={13}/> 拆分</button>
+                      <button className="mini" disabled={busy || projectLocked || !nextCueInOrder}
+                        title={nextCueInOrder ? `与下一句（${time(nextCueInOrder.start)}）合并` : '已是最后一条字幕'}
+                        onClick={() => nextCueInOrder && void mergeCueWithNext(current, nextCueInOrder)}><GitMerge size={13}/> 合并下句</button>
+                      <button className="mini cue-delete-btn" disabled={busy || projectLocked || project.cues.length <= 1}
+                        title={project.cues.length <= 1 ? '至少保留一条字幕' : '删除此条字幕（可随时恢复）'}
+                        onClick={() => void deleteCue(current)}><Trash2 size={13}/> 删除</button>
                       <button className="icon" aria-label="收起编辑" onClick={() => setEditing(false)}><X size={15}/></button></div>
+                    <div className="cue-timing" aria-label="字幕起止时间微调">
+                      <div className="cue-time-field">
+                        <span>开始</span>
+                        <button type="button" className="mini" disabled={busy || projectLocked} aria-label="开始提前 100 毫秒"
+                          onClick={() => adjustCueTime(current, 'start', current.start - 100)}>-0.1s</button>
+                        <input key={`start-${current.id}-${current.start}`} type="text" aria-label="开始时间"
+                          disabled={busy || projectLocked} defaultValue={time(current.start, true)}
+                          onBlur={(e) => {
+                            const parsed = parseTimeInput(e.target.value)
+                            if (parsed !== null) adjustCueTime(current, 'start', parsed)
+                            else e.target.value = time(current.start, true)
+                          }}
+                          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}/>
+                        <button type="button" className="mini" disabled={busy || projectLocked} aria-label="开始延后 100 毫秒"
+                          onClick={() => adjustCueTime(current, 'start', current.start + 100)}>+0.1s</button>
+                        <button type="button" className="mini" disabled={busy || projectLocked} title="设为当前播放头时间"
+                          onClick={() => adjustCueTime(current, 'start', clock)}>取当前</button>
+                      </div>
+                      <div className="cue-time-field">
+                        <span>结束</span>
+                        <button type="button" className="mini" disabled={busy || projectLocked} aria-label="结束提前 100 毫秒"
+                          onClick={() => adjustCueTime(current, 'end', current.end - 100)}>-0.1s</button>
+                        <input key={`end-${current.id}-${current.end}`} type="text" aria-label="结束时间"
+                          disabled={busy || projectLocked} defaultValue={time(current.end, true)}
+                          onBlur={(e) => {
+                            const parsed = parseTimeInput(e.target.value)
+                            if (parsed !== null) adjustCueTime(current, 'end', parsed)
+                            else e.target.value = time(current.end, true)
+                          }}
+                          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}/>
+                        <button type="button" className="mini" disabled={busy || projectLocked} aria-label="结束延后 100 毫秒"
+                          onClick={() => adjustCueTime(current, 'end', current.end + 100)}>+0.1s</button>
+                        <button type="button" className="mini" disabled={busy || projectLocked} title="设为当前播放头时间"
+                          onClick={() => adjustCueTime(current, 'end', clock)}>取当前</button>
+                      </div>
+                      <span className="cue-duration">时长 {((current.end - current.start) / 1000).toFixed(2)}s</span>
+                    </div>
                     <label>日文<textarea aria-label="日文" rows={2} lang="ja" disabled={busy || projectLocked} value={current.ja} onChange={(e) => change(current.id, { ja: e.target.value })}/></label>
                     <label>简中<textarea aria-label="简中" rows={2} disabled={busy || projectLocked} value={current.zh} onChange={(e) => change(current.id, { zh: e.target.value })}/></label>
                     {visibleTermHint && <div className="cue-term-hints" aria-label="系列词表提示">
@@ -1023,6 +1168,15 @@ function App() {
                       <button className="mini gemini-edit-button" disabled={busy || projectLocked} onClick={() => openReview(current)}>Gemini 校对</button>
                     </div>
                   </div>)}
+                  {Boolean(project.deleted_cues?.length) && view !== 'gaps' && <details className="deleted-cues">
+                    <summary><RotateCcw size={12}/> 已删除字幕（{project.deleted_cues?.length}）</summary>
+                    <ul>{project.deleted_cues?.map((item) => <li key={item.id}>
+                      <span>{time(item.start, true)}</span>
+                      <span lang="ja" title={item.ja}>{item.ja}</span>
+                      <button type="button" className="mini" disabled={busy || projectLocked}
+                        onClick={() => void restoreCue(item.id)}>恢复</button>
+                    </li>)}</ul>
+                  </details>}
                 </div>
               </section>
               <Timeline project={project} selected={selected} clock={clock} seek={seek} focus={focusCue} findings={findings} review={reviewAt}/>

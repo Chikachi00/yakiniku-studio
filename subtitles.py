@@ -341,14 +341,19 @@ def translate(a):
 
 
 def merged_cues(rows, edits, *, require_chinese=True):
+    deleted = set(edits.get("deleted", []))
     merged = []
     for r, edit in zip(rows, edits["cues"]):
+        if r["id"] in deleted:
+            continue
         cue = dict(r, ja=edit["ja_edit"].strip() or r["ja"], zh=edit["zh"].strip(),
                    start_ms=edit.get("start_ms", r["start_ms"]), end_ms=edit.get("end_ms", r["end_ms"]))
         if edit.get("speaker"):
             cue["speaker"] = edit["speaker"]
         merged.append(cue)
-    merged.extend(edits.get("insertions", []))
+    for item in edits.get("insertions", []):
+        if item["id"] not in deleted:
+            merged.append(dict(item))
     merged.sort(key=lambda r: r["start_ms"])
     validate(merged)
     if require_chinese:

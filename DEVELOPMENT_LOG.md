@@ -723,3 +723,18 @@
 
 - 完成 `v1.1` 全轮发布前复检：后端单元测试 **110/110 通过**（`3.32s`），`.\doctor.ps1 --strict` 全部 **17/17 OK**，前端 `tsc --noEmit && vite build` 零报错通过；在线 HTTP 冒烟全项通过（`/`、`GET /api/diagnostics`、9:16 `1080×1920` 与 16:9 `1280×720` 分享单帧预览、2 人说话人聚类 `POST/GET`、漫画 4 套单框拟声词预设与 `6.1 KB` 缩略图）。
 - 同步 [PRODUCT.md](PRODUCT.md) 质量基线与里程碑，正式封板并推送 **`v1.1.0`** 标签。
+
+
+## 71. 2026-11-27 v1.2 P0-1：字幕时间轴编辑（起止时间微调、相邻句合并、删句与恢复）
+
+- **非破坏式数据模型与后端操作**（[subtitles.py](subtitles.py)、[cue_split.py](cue_split.py)、[studio_web.py](studio_web.py)）：
+  - 严格保持 `source.ja.json` 不可变；在 `web-edits/translation.json` 中新增逻辑删除列表 `deleted`（兼容原始 `cues` 与 `insertions`），`subtitles.merged_cues()` 自动过滤已删条目并校验剩余时间轴合法性。
+  - 新增 `apply_merge()`、`apply_delete()`、`apply_restore()`：支持合并紧邻两句（起止时间取并集、日中文本按句末标点智能拼接、备注去重合并、说话人回退继承、并入句转入 `deleted` 保留可恢复能力），禁止删除工程最后一条有效字幕。
+  - `PUT /api/projects/{project}` 支持按毫秒修改单句 `start` / `end`（校验 `>= 0` 且时长 `>= 100ms`），`GET /api/projects/{project}` 返回 `deleted_cues`；新增 `POST /api/projects/{project}/merge`、`POST /api/projects/{project}/delete-cue`、`POST /api/projects/{project}/restore-cue`（均带乐观锁 `revision` 校验）。
+  - 同步加固 `merge_retried_translation()` 与 `publish_local_translation()` 对逻辑删除 ID 的安全跳过。
+- **前端时间轴编辑交互**（[web/src/main.tsx](web/src/main.tsx)、[web/src/style.css](web/src/style.css)）：
+  - 字幕编辑面板新增「合并下句」与「删除」操作（执行前自动通过 `saveRevision()` 落盘未保存修改并获取最新 `revision`），并新增起止时间微调条（支持 `-0.1s` / `+0.1s` 步进、手输 `mm:ss.mmm` 或秒数、`取当前` 一键捕获播放头时间、实时时长显示与时间轴联动）。
+  - 字幕审校区底部新增可折叠「已删除字幕」恢复列表，支持随时一键恢复并聚焦定位。
+- **验收与回归**：
+  - [tests/test_cue_split.py](tests/test_cue_split.py) 新增相邻句合并、逻辑删除与恢复、HTTP 全链路（422 非法时长校验、时间微调、合并、删除末句保护、恢复及 SRT/ASS 导出、`source.ja.json` 不可变校验）单测；全量后端测试 **113/113 通过**（`3.62s`），前端 `tsc --noEmit && vite build` 通过（`1.92s`）。
+  - 在真实 361 条字幕工程（`aqours-2018-08m00s-15m-real-2026-11-25` 隔离副本）实测时间微调 → 合并（361→360）→ 删除（360→359）→ 恢复（359→360）→ 导出 `ja.srt`（`25.7 KB`）与 `ja-zh.ass`（`41.3 KB`）全通过，`source.ja.json` SHA-256 逐字节未变。

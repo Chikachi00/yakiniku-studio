@@ -36,7 +36,7 @@ import share_video
 import speaker_cluster
 import subtitle_repair
 import subtitles
-from cue_split import MIN_PART_MS, apply_split, split_hints
+from cue_split import MIN_PART_MS, apply_delete, apply_merge, apply_restore, apply_split, split_hints
 from glossary import cue_term_hints, glossary_tsv, merge_terms, parse_glossary, read_glossary, series_terms
 from glossary_store import GlossaryStore
 from web_jobs import JobStore, append_log, has_draft, job_diagnostics, media_snapshot, public_job, tail_lines
@@ -71,6 +71,8 @@ class Edit(BaseModel):
     note: str = Field(max_length=4000)
     resolved: bool = False
     speaker: str | None = Field(default=None, max_length=60)
+    start: int | None = Field(default=None, ge=0, strict=True)
+    end: int | None = Field(default=None, ge=1, strict=True)
 
 
 class Edits(BaseModel):
@@ -134,6 +136,17 @@ class SplitRequest(BaseModel):
     at_ms: int
     left: SplitText
     right: SplitText
+
+
+class MergeRequest(BaseModel):
+    revision: str
+    id: str
+    next_id: str | None = None
+
+
+class CueActionRequest(BaseModel):
+    revision: str
+    id: str
 
 
 class ReviewTarget(BaseModel):
@@ -845,6 +858,21 @@ def create_app(root, output=None):
                     flags.setdefault(cue_id, issue["detail"])
             note_by_id = {item["id"]: item.get("note", "") for item in edits["cues"] + edits.get("insertions", [])}
             resolved = set(edits.get("web_resolved", []))
+            deleted_ids = set(edits.get("deleted", []))
+            deleted_cues = []
+            if deleted_ids:
+                source_by_id = {r["id"]: r for r in rows}
+                for item in edits["cues"] + edits.get("insertions", []):
+                    if item["id"] not in deleted_ids:
+                        continue
+                    src = source_by_id.get(item["id"])
+                    start_ms = item.get("start_ms", src["start_ms"] if src else 0)
+                    end_ms = item.get("end_ms", src["end_ms"] if src else start_ms + MIN_PART_MS)
+                    ja = (item.get("ja_edit") or "").strip() if "ja_edit" in item else item.get("ja", "").strip()
+                    if not ja and src:
+                        ja = src["ja"]
+                    deleted_cues.append(dict(id=item["id"], start=start_ms, end=end_ms, ja=ja, zh=item.get("zh", "").strip()))
+                deleted_cues.sort(key=lambda item: item["start"])
             style_file = path / "caption-layout.json"
             info = summary(path)
             return dict(**info, revision=subtitles.fingerprint(edits),
@@ -854,7 +882,7 @@ def create_app(root, output=None):
                      flag=flags.get(row["id"], ""), resolved=row["id"] in resolved,
                      suggestion=correction_for(row, reviews.get(row["id"])))
                 for row in merged
-            ], candidates=review_candidates(path, merged),
+            ], deleted_cues=deleted_cues, candidates=review_candidates(path, merged),
                 dialogue=dialogue_findings(path, merged) if info["audio_only"] else [],
                 dialogue_scan=dialogue_scan(path) if info["audio_only"] else {"state": "idle"},
                 term_hints=term_hints(path, merged, info), semantic=semantic_review.findings(merged))
@@ -882,14 +910,24 @@ def create_app(root, output=None):
             rows, edits = load_editing(path)
             ensure_revision(edits, body.revision)
             by_id = {item["id"]: item for item in edits["cues"] + edits.get("insertions", [])}
+            source_by_id = {r["id"]: r for r in rows}
+            deleted = set(edits.get("deleted", []))
             resolved = set(edits.get("web_resolved", []))
             for change in body.cues:
                 row = by_id.get(change.id)
-                if row is None or not change.ja.strip():
+                if row is None or change.id in deleted or not change.ja.strip():
                     raise HTTPException(422, "字幕 ID 或日语内容无效。")
                 row["ja_edit" if "ja_edit" in row else "ja"] = " ".join(change.ja.splitlines()).strip()
                 row["zh"] = " ".join(change.zh.splitlines()).strip()
                 row["note"] = change.note.strip()
+                if change.start is not None or change.end is not None:
+                    src = source_by_id.get(change.id)
+                    start_ms = change.start if change.start is not None else row.get("start_ms", src["start_ms"] if src else 0)
+                    end_ms = change.end if change.end is not None else row.get("end_ms", src["end_ms"] if src else 0)
+                    if start_ms < 0 or end_ms - start_ms < MIN_PART_MS:
+                        raise HTTPException(422, f"字幕起止时间无效，时长至少需 {MIN_PART_MS} 毫秒。")
+                    row["start_ms"] = start_ms
+                    row["end_ms"] = end_ms
                 if change.speaker is not None:
                     speaker = " ".join(change.speaker.split())
                     if speaker:
@@ -901,7 +939,10 @@ def create_app(root, output=None):
                 else:
                     resolved.discard(change.id)
             edits["web_resolved"] = sorted(resolved)
-            merged = subtitles.merged_cues(rows, edits, require_chinese=False)
+            try:
+                merged = subtitles.merged_cues(rows, edits, require_chinese=False)
+            except ValueError as error:
+                raise HTTPException(422, f"字幕时间轴或内容无效：{error}") from error
             save_editing(path, edits)
             return {"revision": subtitles.fingerprint(edits), "dialogue": dialogue_findings(path, merged),
                     "term_hints": term_hints(path, merged), "semantic": semantic_review.findings(merged)}
@@ -936,6 +977,45 @@ def create_app(root, output=None):
                 raise HTTPException(422, str(error)) from error
             save_editing(path, edits)
             return {"id": new_id, "project": details(project)}
+
+    @app.post("/api/projects/{project}/merge")
+    def merge_cue(project: str, body: MergeRequest):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            ensure_revision(edits, body.revision)
+            try:
+                kept_id = apply_merge(rows, edits, body.id, body.next_id)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            save_editing(path, edits)
+            return {"id": kept_id, "project": details(project)}
+
+    @app.post("/api/projects/{project}/delete-cue")
+    def delete_cue(project: str, body: CueActionRequest):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            ensure_revision(edits, body.revision)
+            try:
+                next_id = apply_delete(rows, edits, body.id)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            save_editing(path, edits)
+            return {"id": next_id, "project": details(project)}
+
+    @app.post("/api/projects/{project}/restore-cue")
+    def restore_cue(project: str, body: CueActionRequest):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            ensure_revision(edits, body.revision)
+            try:
+                restored_id = apply_restore(rows, edits, body.id)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            save_editing(path, edits)
+            return {"id": restored_id, "project": details(project)}
 
     @app.post("/api/projects/{project}/candidates")
     def accept_candidate(project: str, body: Candidate):
@@ -1104,7 +1184,9 @@ def create_app(root, output=None):
         updates = False
         for edit in manual_edits["cues"] + manual_edits.get("insertions", []):
             candidate = translated.get(edit["id"])
-            current = manual_text[edit["id"]]
+            current = manual_text.get(edit["id"])
+            if current is None:
+                continue
             if not current["zh"] and candidate and current["ja"] == candidate["ja"]:
                 edit["zh"] = candidate["zh"]
                 updates = True
@@ -1130,7 +1212,9 @@ def create_app(root, output=None):
             flagged_ids = {cue_id for issue in unresolved for cue_id in issue["ids"]}
             for edit in edits["cues"] + edits.get("insertions", []):
                 cue_id = edit["id"]
-                current = merged[cue_id]
+                current = merged.get(cue_id)
+                if current is None:
+                    continue
                 candidate = translated.get(cue_id)
                 if current["zh"] or not candidate or any(
                         current[key] != candidate[key] for key in ("ja", "start_ms", "end_ms")):
