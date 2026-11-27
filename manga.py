@@ -395,15 +395,39 @@ def _count_exclamation_glyphs(text_ink):
     return matched
 
 
-def fix_visual_exclamation_ocr(text, text_ink, *, direction="vertical"):
-    """Replace vertical OCR 'リリ' -> '!!' ONLY when the ink pixels confirm exclamation dots (protects nickname 'リリ')."""
-    if direction != "vertical" or "リリ" not in text:
-        return text
-    if _count_exclamation_glyphs(text_ink) < 2:
-        return text
-    if re.fullmatch(r"リ{2,3}", text):
-        return "!" * len(text)
-    return re.sub(r"(?<=[\u3041-\u3096\u4e00-\u9fffー…!?！？])リリ(?=[!?！？…\s]*$)", "!!", text)
+OCR_EXCLAMATION_SUFFIX = re.compile(r"リ(?:\s*リ){1,2}[!！\s]*$")
+
+
+def visual_exclamation_tail(text, text_ink):
+    """Find a bar-and-dot suffix in the last reading column and return an OCR check crop."""
+    match = OCR_EXCLAMATION_SUFFIX.search(text)
+    if match is None:
+        return None
+    stem = normalize_ocr(text[:match.start()])
+    if stem:
+        columns, _ = split_vertical_columns(text_ink.astype(np.uint8))
+        if not columns:
+            return None
+        left, right = columns[-1]["x0"], columns[-1]["x1"]
+    else:
+        left, right = 0, text_ink.shape[1]
+    column = text_ink[:, left:right]
+    active = np.any(column != 0, axis=1)
+    bands = np.flatnonzero(np.diff(np.r_[False, active, False]))
+    if len(bands) < 4:
+        return None
+    top, bottom = bands[-4], bands[-1]
+    count = _count_exclamation_glyphs(column[top:bottom])
+    if count != match[0].count("リ"):
+        return None
+    return stem, count, (left, top, right, bottom)
+
+
+def _same_ocr_stem(expected, recognized):
+    def key(text):
+        text = re.sub(r"\s+", "", normalize_ocr(text))
+        return "".join(chr(ord(char) - 0x60) if "ァ" <= char <= "ヶ" else char for char in text)
+    return key(expected) == key(recognized)
 
 
 def split_vertical_columns(text_ink):
@@ -1075,7 +1099,8 @@ def render_page(folder, font_path, page_index, *, edited_project=None, new_masks
     """Publish rendered images and review metadata, including any edit or atomic mask deletion."""
     folder = Path(folder)
     added_masks = {k: v for k, v in (new_masks or {}).items() if v is not None}
-    deleted_masks = [k for k, v in (new_masks or {}).items() if v is None]
+    deleted_masks = [Path(f"{page_index:03}") / f"mask-{key}.png"
+                     for key, value in (new_masks or {}).items() if value is None]
     with TemporaryDirectory(prefix=".render-", dir=folder) as temporary:
         staged = Path(temporary)
         blocked = render(folder, font_path, page_index=page_index,
@@ -1092,7 +1117,7 @@ def render_page(folder, font_path, page_index, *, edited_project=None, new_masks
             files.append(Path("pages.json"))
 
         previous = staged / "previous"
-        for name in files:
+        for name in [*deleted_masks, *files]:
             target = folder / name
             if target.is_file():
                 backup = previous / name
@@ -1101,6 +1126,9 @@ def render_page(folder, font_path, page_index, *, edited_project=None, new_masks
 
         published = []
         try:
+            for name in deleted_masks:
+                (folder / name).unlink(missing_ok=True)
+                published.append(name)
             for name in files:
                 (staged / name).replace(folder / name)
                 published.append(name)
@@ -1110,10 +1138,8 @@ def render_page(folder, font_path, page_index, *, edited_project=None, new_masks
                 if backup.is_file():
                     backup.replace(folder / name)
                 else:
-                    (folder / name).unlink()
+                    (folder / name).unlink(missing_ok=True)
             raise
-        for key in deleted_masks:
-            (folder / f"{page_index:03}" / f"mask-{key}.png").unlink(missing_ok=True)
     return blocked
 
 
@@ -1331,8 +1357,6 @@ def build(args):
                 item = items[result["id"]]
                 raw_text = " ".join(result["text"].split())
                 cleaned = normalize_ocr(result["text"])
-                _, text_ink, _ = bubble_meta.get(result["id"], (None, None, None))
-                cleaned = fix_visual_exclamation_ocr(cleaned, text_ink, direction=item.get("direction", "vertical"))
                 item.update(ja=cleaned, confidence=result["confidence"])
                 if raw_text != cleaned:
                     item["ja_raw_ocr"] = raw_text
@@ -1443,6 +1467,36 @@ def build(args):
                         had_trailing_dots=plan["had_trailing_dots"],
                         last_col_trimmed=plan["last_col_trimmed"],
                     )
+            exclamation_jobs = []
+            exclamation_checks = {}
+            for key, item in items.items():
+                if item["direction"] != "vertical" or not OCR_EXCLAMATION_SUFFIX.search(item["ja"]):
+                    continue
+                with Image.open(bubble_meta[key][2]) as source_crop:
+                    crop = np.array(source_crop.convert("L"))
+                tail = visual_exclamation_tail(item["ja"], crop < 161)
+                if tail is None:
+                    continue
+                stem, count, (left, top, right, bottom) = tail
+                crop[top:bottom, left:right] = 255
+                if not stem and not np.any(crop < 161):
+                    item.setdefault("ja_raw_ocr", item["ja"])
+                    item["ja"] = "!" * count
+                else:
+                    check = scratch / f"{key}-exclamation-check.png"
+                    Image.fromarray(crop).save(check)
+                    exclamation_jobs.append(dict(id=key, image=str(check), direction="vertical"))
+                    exclamation_checks[key] = stem, count
+            if exclamation_jobs:
+                subtitles.save(request, exclamation_jobs)
+                for result in json.loads(subprocess.check_output(command, encoding="utf-8", timeout=300)):
+                    item = items[result["id"]]
+                    stem, count = exclamation_checks[result["id"]]
+                    if _same_ocr_stem(stem, result["text"]):
+                        item.setdefault("ja_raw_ocr", item["ja"])
+                        item["ja"] = stem + "!" * count
+                    elif not item.get("needs_review"):
+                        item["needs_review"] = "句末感叹号字形与日文识别不一致，请核对原图。"
     glossary = parse_glossary(read_glossary(args.glossary)) if args.glossary else []
     if glossary:
         for item in items.values():

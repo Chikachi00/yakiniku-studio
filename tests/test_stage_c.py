@@ -1,8 +1,10 @@
 import asyncio
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from glossary_store import GlossaryStore, manga_term_hints
 import studio_web
@@ -255,23 +257,28 @@ class StageCTests(unittest.TestCase):
         katakana_ink = np.zeros((80, 60), dtype=np.uint8)
         katakana_ink[10:35, 10:15] = 255
         katakana_ink[10:55, 22:27] = 255  # vertical strokes without detached dots
-        self.assertEqual(manga.fix_visual_exclamation_ocr("リリ", katakana_ink, direction="vertical"), "リリ")
+        self.assertIsNone(manga.visual_exclamation_tail("リリ", katakana_ink))
 
         excl_ink = np.zeros((80, 60), dtype=np.uint8)
         excl_ink[10:42, 12:18] = 255; excl_ink[48:55, 12:18] = 255  # first "!"
         excl_ink[10:42, 32:38] = 255; excl_ink[48:55, 32:38] = 255  # second "!"
-        self.assertEqual(manga.fix_visual_exclamation_ocr("リリ", excl_ink, direction="vertical"), "!!")
-        self.assertEqual(manga.fix_visual_exclamation_ocr("待ってリリ", excl_ink, direction="vertical"), "待って!!")
+        self.assertEqual(manga.visual_exclamation_tail("リリ", excl_ink), ("", 2, (0, 10, 60, 55)))
+        mixed = np.zeros((120, 60), dtype=np.uint8)
+        mixed[:60] = excl_ink[:60]
+        mixed[70:110, 14:36] = 255
+        self.assertIsNone(manga.visual_exclamation_tail("急げ!!リリ", mixed > 0))
+        self.assertTrue(manga._same_ocr_stem("分カってます", "分 かってます"))
+        self.assertFalse(manga._same_ocr_stem("急げ!!", "急げ!!リリ"))
 
         # 2. Complex background inpaint removes dark stroke with ZERO out-of-mask pixel modifications
         rng = np.random.default_rng(42)
-        patch = rng.integers(110, 175, size=(80, 80, 3), dtype=np.uint8)
-        patch[35:45, 20:60] = 15  # dark text stroke on textured grey background
+        image_patch = rng.integers(110, 175, size=(80, 80, 3), dtype=np.uint8)
+        image_patch[35:45, 20:60] = 15  # dark text stroke on textured grey background
         mask = np.zeros((80, 80), dtype=np.uint8)
         mask[34:46, 19:61] = 255
-        cleaned = manga._inpaint_region(patch, mask)
+        cleaned = manga._inpaint_region(image_patch, mask)
         self.assertGreater(float(cleaned[35:45, 20:60].mean()), 110.0)
-        self.assertTrue(np.array_equal(cleaned[mask == 0], patch[mask == 0]))
+        self.assertTrue(np.array_equal(cleaned[mask == 0], image_patch[mask == 0]))
 
         # 3. Delete mis-drawn box via layout API restores clean artwork and removes mask file
         with TemporaryDirectory() as tmp:
@@ -298,14 +305,35 @@ class StageCTests(unittest.TestCase):
                 }],
             }
             subtitles.save(book / "pages.json", pages)
+            manga.render(book, manga.DEFAULT_FONT)
             app = studio_web.create_app(root)
             code, proj = _call(app, "GET", "/api/manga/projects/book-del")
             self.assertEqual(code, 200)
-            code, deleted = _call(app, "PUT", "/api/manga/projects/book-del/pages/1/layout", {
+            endpoint = "/api/manga/projects/book-del/pages/1/layout"
+            body = {
                 "revision": proj["revision"],
                 "action": "delete",
                 "region_id": "001-001",
-            })
+            }
+            if sys.platform == "win32":
+                mask = pdir / "mask-001-001.png"
+                with mask.open("rb"):
+                    self.assertEqual(_call(app, "PUT", endpoint, body)[0], 500)
+                self.assertEqual(subtitles.read(book / "pages.json"), pages)
+                self.assertTrue(mask.is_file())
+            replace = Path.replace
+
+            def fail_metadata_publish(source, target):
+                if target == book / "pages.json":
+                    raise PermissionError("forced publication failure")
+                return replace(source, target)
+
+            with patch.object(Path, "replace", fail_metadata_publish):
+                self.assertEqual(_call(app, "PUT", endpoint, body)[0], 500)
+            self.assertEqual(subtitles.read(book / "pages.json"), pages)
+            self.assertTrue((pdir / "mask-001-001.png").is_file())
+            self.assertTrue(manga.export_book_zip(book).startswith(b"PK"))
+            code, deleted = _call(app, "PUT", endpoint, body)
             self.assertEqual(code, 200)
             self.assertEqual(deleted["regions"], [])
             self.assertEqual(deleted["selected_id"], "")

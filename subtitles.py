@@ -1,7 +1,6 @@
 """Build editable Japanese, Chinese and bilingual subtitles on the original timeline."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from difflib import SequenceMatcher
 import hashlib
 import json
 import math
@@ -113,83 +112,88 @@ def gemini_audio_review(a):
     print(destination)
 
 
-SEAM_PUNCT = re.compile(r"[\s\-。、，．.,!?！？…「」『』()（）・ー―—~～]+")
+SEAM_PUNCT = re.compile(r"[\s、「」『』]+")
+SEAM_WORD_TOLERANCE_MS = 300
 
 
 def _seam_norm(text):
-    return SEAM_PUNCT.sub("", normalized(text))
+    text = re.sub(r"^\s*[-―—]\s*", "", normalized(text))
+    return SEAM_PUNCT.sub("", text).rstrip("。.!！")
 
 
-def _is_question(text):
-    return "?" in text or "？" in text
+def _seam_words(row):
+    return [word for word in row.get("words", []) if _seam_norm(word["text"])]
 
 
-def _is_contained_duplicate(prev_ja, cur_ja, prev_end_ms, cur_end_ms):
-    """Return True only when cur_ja adds no new dialogue beyond prev_ja (safe to drop)."""
-    p, c = _seam_norm(prev_ja), _seam_norm(cur_ja)
-    if not p or not c:
-        return False
-    if c == p:
-        return _is_question(prev_ja) == _is_question(cur_ja)
-    # Only drop when cur_ja is strictly contained inside prev_ja (never drop a longer continuation).
-    if len(c) >= 3 and len(c) < len(p) and c in p and cur_end_ms <= prev_end_ms + 300:
-        return True
-    # Very narrow ASR drift guard: same ending character, same question mood, almost identical length & text.
-    if (len(p) >= 6 and len(c) >= 6 and c[-1] == p[-1]
-            and _is_question(prev_ja) == _is_question(cur_ja)
-            and abs(len(p) - len(c)) <= 1
-            and cur_end_ms <= prev_end_ms + 300
-            and SequenceMatcher(None, p, c).ratio() >= 0.90):
-        return True
+def _seam_word_text(words):
+    return _seam_norm("".join(word["text"] for word in words))
+
+
+def _same_seam_span(start, end, other_start, other_end):
+    return (abs(start - other_start) <= SEAM_WORD_TOLERANCE_MS
+            and abs(end - other_end) <= SEAM_WORD_TOLERANCE_MS
+            and 2 * (min(end, other_end) - max(start, other_start)) >= max(end - start, other_end - other_start))
+
+
+def _matching_seam_words(words, text, start, end):
+    for first, word in enumerate(words):
+        if abs(word["start_ms"] - start) > SEAM_WORD_TOLERANCE_MS:
+            continue
+        for last in range(first, len(words)):
+            if words[last]["end_ms"] > end + SEAM_WORD_TOLERANCE_MS:
+                break
+            if (_same_seam_span(start, end, word["start_ms"], words[last]["end_ms"])
+                    and _seam_word_text(words[first:last+1]) == text):
+                return True
     return False
 
 
-def _overlapping_prefix_is_duplicate(prev_ja, row, cut_ms):
-    prev_norm = _seam_norm(prev_ja)
-    if not prev_norm:
-        return False
-    overlap_words = [w for w in row.get("words", []) if w["start_ms"] < cut_ms]
-    if not overlap_words:
-        return False
-    prefix_norm = _seam_norm("".join(w["text"] for w in overlap_words))
-    if len(prefix_norm) < 2:
-        return False
-    if prev_norm.endswith(prefix_norm) or prefix_norm in prev_norm:
-        return True
-    tail = prev_norm[-(len(prefix_norm) + 4):]
-    return SequenceMatcher(None, tail, prefix_norm).ratio() >= 0.68
+def _merge_seam_overlap(previous, row):
+    """Drop only identical speech covering the same time, or trim its confirmed prefix."""
+    prior, text = _seam_norm(previous["ja"]), _seam_norm(row["ja"])
+    if prior and prior == text and _same_seam_span(
+            previous["start_ms"], previous["end_ms"], row["start_ms"], row["end_ms"]):
+        return None
+    previous_words, words = _seam_words(previous), _seam_words(row)
+    if (not words or not previous_words or _seam_word_text(words) != text
+            or _seam_word_text(previous_words) != prior):
+        return row
+    if len(text) >= 3 and _matching_seam_words(previous_words, text, words[0]["start_ms"], words[-1]["end_ms"]):
+        return None
+    cut = previous["end_ms"]
+    for count in range(len(words) - 1, 0, -1):
+        prefix = _seam_word_text(words[:count])
+        start, end = words[0]["start_ms"], words[count - 1]["end_ms"]
+        if (len(prefix) >= 2 and prior.endswith(prefix) and start < cut
+                and abs(end - cut) <= SEAM_WORD_TOLERANCE_MS
+                and _matching_seam_words(previous_words, prefix, start, end)):
+            # Keep every unmatched word, including any that start before the preceding cue ends.
+            rest = row["words"][row["words"].index(words[count]):]
+            return dict(row, start_ms=rest[0]["start_ms"], ja="".join(word["text"] for word in rest).strip(), words=rest)
+    return row
 
 
 def dedupe_chunk_cues(rows):
-    """Sort chunked cues, remove or trim duplicate 5-minute seam overlaps, keep distinct replies & extensions, and renumber IDs."""
+    """Reconcile adjacent ASR chunks and discard transient chunk provenance on export."""
     ordered = sorted(rows, key=lambda row: (row["start_ms"], row["end_ms"]))
     kept = []
+    active = []
     for raw in ordered:
         row = dict(raw)
-        if kept and row["start_ms"] < kept[-1]["end_ms"]:
-            prev = kept[-1]
-            overlap = min(prev["end_ms"], row["end_ms"]) - row["start_ms"]
-            dur = max(1, row["end_ms"] - row["start_ms"])
-            if _is_contained_duplicate(prev["ja"], row["ja"], prev["end_ms"], row["end_ms"]):
-                if row["end_ms"] <= prev["end_ms"] + 300 or overlap >= dur * 0.55:
-                    continue
-            if _overlapping_prefix_is_duplicate(prev["ja"], row, prev["end_ms"]):
-                cut_ms = prev["end_ms"]
-                words = [
-                    dict(w, start_ms=max(cut_ms, w["start_ms"]))
-                    for w in row.get("words", [])
-                    if w["end_ms"] > cut_ms and w["end_ms"] > max(cut_ms, w["start_ms"])
-                ]
-                if words:
-                    trimmed_ja = "".join(w["text"] for w in words).strip()
-                    if trimmed_ja:
-                        row["ja"] = trimmed_ja
-                    row["words"] = words
-                row["start_ms"] = cut_ms
-                if row["end_ms"] <= row["start_ms"] or not row["ja"].strip():
-                    continue
-        kept.append(row)
+        active = [prev for prev in active if prev["end_ms"] > row["start_ms"]]
+        chunk = row.get("_chunk")
+        if chunk is not None:
+            for prev in reversed(active):
+                if prev.get("_chunk") in (chunk - 1, chunk + 1) and prev["end_ms"] > row["start_ms"]:
+                    row = _merge_seam_overlap(prev, row)
+                    if row is None:
+                        break
+        if row is not None:
+            kept.append(row)
+            active.append(row)
+    kept.sort(key=lambda row: (row["start_ms"], row["end_ms"]))
     for index, row in enumerate(kept, 1):
+        row.pop("_chunk", None)
         row["id"] = f"u{index:04}"
     return kept
 
@@ -245,7 +249,7 @@ def transcribe(a):
             cached = read(chunk_file)
             if cached.get("first") == first and isinstance(cached.get("cues"), list):
                 duration_ms = max(duration_ms, int(cached.get("duration_ms", 0)))
-                rows.extend(cached["cues"])
+                rows.extend(dict(row, _chunk=chunk_index) if long_audio else row for row in cached["cues"])
                 continue
         last = min(first + TRANSCRIPTION_BLOCK_SECONDS, a.duration) if long_audio else a.duration
         left = max(0, first - 3) if long_audio else 0
@@ -276,7 +280,7 @@ def transcribe(a):
                                                end_ms=block_offset+round(w.end*1000)) for w in seg.words or []]))
         if chunk_file is not None:
             save(chunk_file, dict(first=first, last=last, duration_ms=chunk_duration_ms, cues=chunk_rows))
-        rows.extend(chunk_rows)
+        rows.extend(dict(row, _chunk=chunk_index) if long_audio else row for row in chunk_rows)
     if long_audio:
         rows = dedupe_chunk_cues(rows)
     validate(rows)

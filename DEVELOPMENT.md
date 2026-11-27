@@ -26,7 +26,7 @@
 ```
 
 常用参数、离线模型下载与环境体检：
-- `.\setup.ps1 -NoVenv`：跳过 `.venv`，直接安装到当前 Python 环境。
+- `.\setup.ps1 -NoVenv`：安装到系统 Python，并把该选择保存到 `runtime.json`，启动工作台、命令行工具和自检时沿用该模式。重新运行默认的 `.\setup.ps1` 会切回项目虚拟环境。
 - `.\download-models.ps1`：单独下载并校验离线模型与 `llama.cpp`（支持 `--profile subtitle|manga|all`、`--only whisper,kotoba,hymt,llama,tessdata,pyannote`、`--llama-backend vulkan|cpu|auto`、`--hf-endpoint https://hf-mirror.com`、`--dry-run`；内置 `.part` 断点续传、GGUF 文件头校验与已存在跳过）。
 - `.\doctor.ps1`：随时一键体检本机 Python、FFmpeg（含 `libx264`）、Node/npm、前后端依赖、`web/dist`、各离线模型/语言包、GPU 加速与本机字体，并输出 4 项能力就绪摘要与精确修复建议（支持 `--json` 与 `--strict`）；网页工作台顶栏也提供只读「环境自检」入口（`GET /api/diagnostics`）。
 - `.\setup.ps1 -ForceRuntime`：换机迁移或重装 Python / FFmpeg 后，强制刷新 `data/cache/runtime.json` 中的可执行路径（自动保留 `recheck_device`、`local_translation_gpu_layers` 等自定义配置）。
@@ -53,7 +53,7 @@ npm.cmd --prefix manga_ocr ci
 
 ## 2. 启动脚本与 `runtime.json` 配置
 
-项目根目录提供六个 PowerShell 脚本。若仓库根目录存在 `.venv\Scripts\python.exe`，所有启动器会**优先使用项目 `.venv`**；否则读取 `data/cache/runtime.json`，并在字段缺失或跨机失效时自动告警回退至系统 `PATH`：
+五个 PowerShell 启动器共用同一解释器选择规则。默认优先使用可运行的项目 `.venv`，其次使用 `data/cache/runtime.json` 指定的解释器，再回退到系统 Python。用 `-NoVenv` 安装后，启动器跳过虚拟环境。
 
 | 脚本 | 用途 |
 | --- | --- |

@@ -51,14 +51,13 @@ function Resolve-PythonSpec {
     function Probe-PythonExe {
         param([string]$Exe, [string[]]$PrefixArgs = @())
         try {
-            $out = & $Exe @PrefixArgs -c "import sys; print(sys.executable); print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')" 2>$null
+            $out = & $Exe @PrefixArgs -c "import json, sys; print(json.dumps([sys.executable, '.'.join(map(str, sys.version_info[:3])), sys.prefix != sys.base_prefix]))" 2>$null
             if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
-            $lines = @($out | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ })
-            if ($lines.Count -lt 2) { return $null }
-            $ver = [version]$lines[1]
+            $info = $out | ConvertFrom-Json
+            if ($NoVenv -and $info[2]) { return $null }
             return [pscustomobject]@{
-                Path = $lines[0]
-                Version = $ver
+                Path = $info[0]
+                Version = [version]$info[1]
             }
         } catch {
             return $null
@@ -94,8 +93,7 @@ function Resolve-PythonSpec {
     }
 
     foreach ($cmdName in @('python', 'python3')) {
-        $cmd = Get-Command $cmdName -ErrorAction SilentlyContinue
-        if ($cmd) {
+        foreach ($cmd in (Get-Command $cmdName -CommandType Application -All -ErrorAction SilentlyContinue)) {
             $info = Probe-PythonExe $cmd.Source
             if ($info -and $info.Version -ge [version]'3.12.0') { return $info }
         }
@@ -222,6 +220,7 @@ foreach ($key in $existingRuntime.Keys) {
     $nextRuntime[$key] = $existingRuntime[$key]
 }
 $nextRuntime['python'] = Normalize-PathSlash $targetPython
+$nextRuntime['no_venv'] = [bool]$NoVenv
 if ($ffmpegExe) {
     $nextRuntime['ffmpeg'] = Normalize-PathSlash $ffmpegExe
 } elseif ($nextRuntime.Contains('ffmpeg') -and -not (Test-ExecutablePath ([string]$nextRuntime['ffmpeg']))) {
