@@ -680,3 +680,16 @@
   - 使用真实广播剧 `omocoro-voice-drama-ep01-04m-validation`（`11.3s–26.3s`，15 秒含角色名与中日双语字幕、上传测试封面与片头署名）实测 HTTP 端到端单帧预览与 MP4 导出：
     - **9:16 竖屏**：单帧预览 `1080×1920`，成片 `1080×1920` / `25fps` / `15.0s` / `497.8 KB`（导出耗时 `2.06s`），抽帧核对与单帧预览版式、封面、静态波形、片头署名及中日双语字幕完全一致，`captions.srt` 包含双语台词。
     - **16:9 横屏复测**：单帧预览 `1280×720`，成片 `1280×720` / `25fps` / `15.0s` / `457.2 KB`（导出耗时 `1.65s`），零回归。
+
+
+## 67. 2026-11-27 v1.1 顺序 3：漫画全册跨页搜索替换（逐条勾选、批量保存与仅重嵌受影响页）
+
+- **后端多页原子重渲染与批量替换接口**（[manga.py](manga.py)、[manga_web.py](manga_web.py)）：
+  - `manga.render()` 新增 `page_indices` 参数，新增 `manga.render_pages()` 事务发布与失败回滚机制（沿用临时目录暂存 + 旧文件备份 + `OSError` 回滚，仅重渲染指定页，不触碰其余页的 `clean.png` 与 `translated.png`）。
+  - 新增 `POST /api/manga/projects/{project_id}/batch-replace` 接口：执行乐观锁 `revision` 校验（冲突返回 `409`）、去重与存在性校验、通过 `apply_region_edit()` 保留 `ja_initial` / `zh_initial` 溯源，仅对实际发生文本改动的页执行一次原子重渲染，并同步刷新 `blocked`、`review_queue` 与 `term_hints`。
+- **前端全册搜索替换面板**（[MangaSearchReplace.tsx](web/src/MangaSearchReplace.tsx)、[MangaWorkbench.tsx](web/src/MangaWorkbench.tsx)、[style.css](web/src/style.css)）：
+  - 漫画工作台顶部操作区新增「全册替换」开关面板，支持按**简中译文**或**日文原文**跨页查找、可选区分大小写、统计命中气泡数与涉及页数。
+  - 逐条展示页码与气泡编号、**替换前后高亮对比预览**、**逐条勾选/全选取消**以及一键「定位」跳转至对应页面和气泡；点击「批量替换已选」受未保存草稿保护，仅重嵌受影响页并回报具体页码。
+- **验收与回归**：
+  - [tests/test_manga_workbench.py](tests/test_manga_workbench.py) 新增 3 页漫画批量替换单测（验证 422 掩码异常整批原子回滚、仅重嵌勾选的 1/3 页、第 2 页逐字节与 `mtime_ns` 未变、保留 `zh_initial` 溯源与 409 修订冲突）；全量后端测试增至 **108/108 通过**（`3.33s`），前端 `tsc --noEmit && vite build` 通过（`1.97s`）。
+  - 在真实 **56 页**漫画工程（`black-jack-v1-round1` 隔离副本）上通过 HTTP 实测跨页查找「我们」并仅勾选第 8、10 页批量替换：耗时 **`1.16 秒`**，仅第 8、10 页成图重嵌，其余 **54 页** `translated.png` 的 SHA-256 与 `mtime_ns` 均完全未变，整册 56 页 PDF（`27.0 MB`）导出正常。

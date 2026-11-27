@@ -53,6 +53,18 @@ class MangaConfirmCleanPatch(BaseModel):
     revision: str = Field(min_length=1, max_length=128)
 
 
+class MangaRegionReplaceItem(BaseModel):
+    page_index: StrictInt = Field(ge=1, le=500)
+    region_id: str = Field(min_length=1, max_length=24)
+    ja: str | None = Field(default=None, max_length=4000)
+    zh: str | None = Field(default=None, max_length=4000)
+
+
+class MangaBatchReplacePatch(BaseModel):
+    revision: str = Field(min_length=1, max_length=128)
+    updates: list[MangaRegionReplaceItem] = Field(min_length=1, max_length=500)
+
+
 class MangaRegionPatch(BaseModel):
     revision: str = Field(min_length=1, max_length=128)
     ja: str | None = Field(default=None, max_length=4000)
@@ -763,6 +775,72 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary
                 "regions": page.get("regions", []),
                 "blocked": blocked,
                 "review_queue": queue,
+            }
+
+    @app.post("/api/manga/projects/{project_id}/batch-replace")
+    def batch_replace_manga(project_id: str, body: MangaBatchReplacePatch):
+        manga = _load_manga_module()
+        folder = _resolve_project(project_id)
+        with lock:
+            project = subtitles.read(folder / "pages.json")
+            if subtitles.fingerprint(project) != body.revision:
+                raise HTTPException(409, "工程已有新改动，请刷新后再批量替换。")
+            pages = project.get("pages", [])
+            seen = set()
+            resolved_items = []
+            for item in body.updates:
+                key = (item.page_index, item.region_id)
+                if key in seen:
+                    raise HTTPException(422, f"重复的气泡更新项：第 {item.page_index} 页 {item.region_id}。")
+                seen.add(key)
+                if not (1 <= item.page_index <= len(pages)):
+                    raise HTTPException(404, f"页码超出范围：{item.page_index}。")
+                if item.ja is None and item.zh is None:
+                    raise HTTPException(422, f"第 {item.page_index} 页 {item.region_id} 未提供替换文本。")
+                page = pages[item.page_index - 1]
+                region = next((r for r in page.get("regions", []) if r.get("id") == item.region_id), None)
+                if region is None:
+                    raise HTTPException(404, f"找不到第 {item.page_index} 页的气泡 {item.region_id}。")
+                resolved_items.append((item, region))
+
+            affected_pages = []
+            updated_count = 0
+            for item, region in resolved_items:
+                changed = (
+                    (item.ja is not None and item.ja != region.get("ja", ""))
+                    or (item.zh is not None and item.zh != region.get("zh", ""))
+                )
+                if not changed:
+                    continue
+                try:
+                    manga.apply_region_edit(region, ja=item.ja, zh=item.zh)
+                except ValueError as error:
+                    raise HTTPException(422, str(error)) from error
+                updated_count += 1
+                if item.page_index not in affected_pages:
+                    affected_pages.append(item.page_index)
+            affected_pages.sort()
+
+            if affected_pages:
+                try:
+                    blocked = manga.render_pages(folder, manga.DEFAULT_FONT, affected_pages, edited_project=project)
+                except ValueError as error:
+                    raise HTTPException(422, str(error)) from error
+                except OSError as error:
+                    raise HTTPException(500, "未能保存批量替换和成图，请检查工程文件后重试。") from error
+            else:
+                blocked, _ = _read_status_and_queue(folder, project)
+
+            queue = manga.collect_review_items(project, blocked)
+            _, g_terms = _project_glossary(folder)
+            return {
+                "revision": subtitles.fingerprint(project),
+                "updated_count": updated_count,
+                "affected_pages": affected_pages,
+                "pages": {str(idx): pages[idx - 1].get("regions", []) for idx in affected_pages},
+                "blocked": blocked,
+                "review_queue": queue,
+                "term_hints": manga_term_hints(project, g_terms),
             }
 
     @app.get("/api/manga/projects/{project_id}/export/{kind}")

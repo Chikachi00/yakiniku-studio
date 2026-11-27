@@ -155,7 +155,7 @@ flowchart LR
 | **分享视频** | `GET/PUT /api/projects/{p}/share-video`、`POST .../cover`、`POST .../preview`、`POST .../render`、`GET .../status` | 配置读写、封面上传、单帧预览图生成、异步 MP4 压制与下载 |
 | **Gemini 校对包** | `POST /api/projects/{p}/gemini-review/packet`、`POST .../import` | 打包单句/候选音频帧材料，校验并预览导入结果 |
 | **漫画工作台** | `GET /api/manga/library`、`POST /api/manga/upload`、`POST /api/manga/projects`、`GET /api/manga/jobs/{id}` | 漫画库枚举、PDF 上传与异步构建任务 |
-| **漫画逐页编辑与样式** | `GET /api/manga/projects/{p}`、`PUT .../pages/{i}/layout`、`PUT .../regions/{r}`、`POST .../render`、`POST .../style-preview`、`PUT .../style`、`GET .../export/{kind}` | 页面/原图/成品/掩码读取、画框与顺序更新、单框保存重嵌、气泡样式实时预览、整册重嵌与 PDF/ZIP 下载 |
+| **漫画逐页编辑与样式** | `GET /api/manga/projects/{p}`、`PUT .../pages/{i}/layout`、`PUT .../regions/{r}`、`POST .../batch-replace`、`POST .../render`、`POST .../style-preview`、`PUT .../style`、`GET .../export/{kind}` | 页面/原图/成品/掩码读取、画框与顺序更新、单框保存与跨页批量替换（仅原子重嵌受影响页）、气泡样式实时预览、整册重嵌与 PDF/ZIP 下载 |
 
 ---
 

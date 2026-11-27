@@ -3,10 +3,12 @@ import type { ChangeEvent, FormEvent } from 'react'
 import {
   BookMarked, BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
   CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen, Keyboard,
-  Plus, RefreshCw, Save, Type, Upload, X,
+  Plus, RefreshCw, Save, Search, Type, Upload, X,
 } from 'lucide-react'
 import { boxPosition, MangaRegionDrawing } from './MangaRegionDrawing'
 import type { MangaBox } from './MangaRegionDrawing'
+import { MangaSearchReplace } from './MangaSearchReplace'
+import type { BatchReplaceItem } from './MangaSearchReplace'
 import { MangaStylePanel } from './MangaStylePanel'
 import type { MangaStyle, MangaTypeface } from './MangaStylePanel'
 import type { SharedGlossary } from './GlossaryLibrary'
@@ -212,6 +214,7 @@ export function MangaWorkbench({
   const [projectGlossaryOpen, setProjectGlossaryOpen] = useState(false)
   const [projectGlossaryDraft, setProjectGlossaryDraft] = useState('')
   const [projectGlossaryPick, setProjectGlossaryPick] = useState('')
+  const [searchReplaceOpen, setSearchReplaceOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [uploading, setUploading] = useState<'ja' | 'zh' | null>(null)
   const [formError, setFormError] = useState('')
@@ -549,6 +552,63 @@ export function MangaWorkbench({
             syncDraft(remaining)
           }
         }
+      }
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function batchReplaceRegions(updates: BatchReplaceItem[]) {
+    if (!project || busy || !updates.length || !canLeaveRegion()) return
+    setBusy(true)
+    setError('')
+    setStatus('')
+    try {
+      const result = await mangaApi<{
+        revision: string
+        updated_count: number
+        affected_pages: number[]
+        pages: Record<string, MangaRegion[]>
+        blocked: { id: string; reason: string }[]
+        review_queue: MangaProject['review_queue']
+        term_hints?: Record<string, MangaTermHint>
+      }>(`/api/manga/projects/${project.id}/batch-replace`, 'POST', {
+        revision: project.revision,
+        updates,
+      })
+      const affectedSet = new Set(result.affected_pages)
+      setProject((curr) => curr && curr.id === project.id ? {
+        ...curr,
+        revision: result.revision,
+        blocked: result.blocked,
+        review_queue: result.review_queue,
+        term_hints: result.term_hints ?? curr.term_hints,
+        pages: curr.pages.map((p) => affectedSet.has(p.index) ? {
+          ...p,
+          has_clean: true,
+          has_translated: true,
+          regions: result.pages[String(p.index)] ?? p.regions,
+        } : p),
+      } : curr)
+      setRenderTick((t) => t + 1)
+      setLibrary((curr) => ({
+        ...curr,
+        projects: curr.projects.map((item) => item.id === project.id
+          ? { ...item, summary: result.review_queue.summary }
+          : item),
+      }))
+      const updatedCurrentRegions = result.pages[String(pageIndex)]
+      if (updatedCurrentRegions && selectedRegion) {
+        const refreshed = updatedCurrentRegions.find((r) => r.id === selectedRegion.id)
+        if (refreshed) syncDraft(refreshed)
+      }
+      if (result.updated_count > 0) {
+        const pageLabels = result.affected_pages.map((p) => `第 ${p} 页`).join('、')
+        setStatus(`已批量替换 ${result.updated_count} 处，仅重嵌 ${pageLabels}`)
+      } else {
+        setStatus('所选条目与原文相同，未产生改动')
       }
     } catch (e) {
       setError((e as Error).message)
@@ -904,6 +964,10 @@ export function MangaWorkbench({
           </div>
           <div className="actions">
             {status && <span className="manga-status" role="status">{status}</span>}
+            <button className="secondary" type="button" aria-expanded={searchReplaceOpen}
+              disabled={busy || loading || Boolean(drawing)} onClick={() => setSearchReplaceOpen((v) => !v)}>
+              <Search size={15}/><span>全册替换</span>
+            </button>
             <button className="secondary" type="button" aria-expanded={projectGlossaryOpen}
               disabled={busy || loading || Boolean(drawing)} onClick={() => setProjectGlossaryOpen((v) => !v)}>
               <BookMarked size={15}/><span>工程词表</span>
@@ -925,6 +989,14 @@ export function MangaWorkbench({
             </details>
           </div>
         </div>
+
+        {searchReplaceOpen && <MangaSearchReplace
+          pages={project.pages}
+          busy={busy}
+          onJump={(targetPage, regionId) => jumpToPage(targetPage, regionId)}
+          onApply={batchReplaceRegions}
+          onClose={() => setSearchReplaceOpen(false)}
+        />}
 
         {projectGlossaryOpen && <section className="series-glossary" aria-label="漫画工程词表">
           <h2>本册词表与通用术语库联动</h2>

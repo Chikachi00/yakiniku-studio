@@ -995,7 +995,7 @@ def _inpaint_region(patch, mask):
     return cv2.inpaint(patch, binary_mask, radius, cv2.INPAINT_NS)
 
 
-def render(folder, font_path, *, page_index=None, project=None, destination=None, mask_overrides=None):
+def render(folder, font_path, *, page_index=None, page_indices=None, project=None, destination=None, mask_overrides=None):
     folder = Path(folder)
     if project is None:
         project = subtitles.read(folder / "pages.json")
@@ -1005,14 +1005,19 @@ def render(folder, font_path, *, page_index=None, project=None, destination=None
     lettering = project_style(project)
     selected_font, weight = style_font(lettering, font_path)
     pages = project["pages"]
+    if page_index is not None and page_indices is not None:
+        raise ValueError("不能同时指定单页和多页渲染参数。")
     if page_index is not None:
-        if not (isinstance(page_index, int) and 1 <= page_index <= len(pages)):
+        page_indices = [page_index]
+    if page_indices is not None:
+        unique_pages = sorted({int(idx) for idx in page_indices})
+        if not unique_pages or any(not (1 <= idx <= len(pages)) for idx in unique_pages):
             raise ValueError("页码超出工程范围。")
         status_path = folder / "render-status.json"
         existing = subtitles.read(status_path).get("blocked", []) if status_path.is_file() else []
-        prefix = f"{page_index:03}-"
-        blocked = [item for item in existing if not str(item.get("id", "")).startswith(prefix)]
-        targets = [(page_index, pages[page_index - 1])]
+        prefixes = tuple(f"{idx:03}-" for idx in unique_pages)
+        blocked = [item for item in existing if not str(item.get("id", "")).startswith(prefixes)]
+        targets = [(idx, pages[idx - 1]) for idx in unique_pages]
     else:
         blocked = []
         targets = list(enumerate(pages, 1))
@@ -1092,6 +1097,47 @@ def render(folder, font_path, *, page_index=None, project=None, destination=None
     blocked.sort(key=lambda item: str(item.get("id", "")))
     subtitles.save(destination / "render-status.json", {"blocked": blocked})
     subtitles.save(destination / "review-queue.json", collect_review_items(project, blocked))
+    return blocked
+
+
+def render_pages(folder, font_path, page_indices, *, edited_project=None):
+    """Atomically render only the specified 1-based page indices and publish metadata + pages.json."""
+    folder = Path(folder)
+    unique_pages = sorted({int(idx) for idx in page_indices})
+    if not unique_pages:
+        raise ValueError("未指定需要重渲染的页码。")
+    with TemporaryDirectory(prefix=".render-", dir=folder) as temporary:
+        staged = Path(temporary)
+        blocked = render(folder, font_path, page_indices=unique_pages,
+                         project=edited_project, destination=staged)
+        files = [Path("render-status.json"), Path("review-queue.json")]
+        for page_dir in sorted(path for path in staged.iterdir() if path.is_dir()):
+            files.extend(page_dir.relative_to(staged) / name for name in ("clean.png", "translated.png"))
+        if edited_project is not None:
+            subtitles.save(staged / "pages.json", edited_project)
+            files.append(Path("pages.json"))
+
+        previous = staged / "previous"
+        for name in files:
+            target = folder / name
+            if target.is_file():
+                backup = previous / name
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                copy2(target, backup)
+
+        published = []
+        try:
+            for name in files:
+                (staged / name).replace(folder / name)
+                published.append(name)
+        except OSError:
+            for name in reversed(published):
+                backup = previous / name
+                if backup.is_file():
+                    backup.replace(folder / name)
+                else:
+                    (folder / name).unlink(missing_ok=True)
+            raise
     return blocked
 
 

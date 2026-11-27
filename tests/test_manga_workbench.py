@@ -425,6 +425,111 @@ class MangaWorkbenchTests(unittest.TestCase):
                 server.should_exit = True
                 thread.join(timeout=5)
 
+    def test_batch_replace_only_rerenders_affected_pages_and_rolls_back(self):
+        import studio_web
+        import uvicorn
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manga_out = root / "data/output/manga"
+            proj_dir = manga_out / "three-page-book"
+            # Build a 3-page project where page 1 and page 3 will be replaced, page 2 untouched.
+            pages = []
+            for p_idx, text in ((1, "小弟弟早上好"), (2, "小弟弟不改这页"), (3, "小弟弟再见")):
+                pdir = proj_dir / f"{p_idx:03}"
+                pdir.mkdir(parents=True, exist_ok=True)
+                img = Image.new("RGB", (320, 240), (255, 255, 255))
+                img.save(pdir / "original.png")
+                mask = Image.new("L", (140, 120), 0)
+                mask_arr = np.array(mask)
+                mask_arr[30:90, 40:100] = 255
+                Image.fromarray(mask_arr).save(pdir / f"mask-{p_idx:03}-001.png")
+                pages.append({
+                    "file": f"{p_idx:03}.png",
+                    "size": [320, 240],
+                    "regions": [{
+                        "id": f"{p_idx:03}-001",
+                        "box": [40, 40, 180, 160],
+                        "text_box": [48, 48, 172, 152],
+                        "direction": "vertical",
+                        "ja": "僕くん",
+                        "zh": text,
+                        "enabled": True,
+                        "confidence": 92,
+                        "reviewed": False,
+                        "note": "",
+                    }],
+                })
+            subtitles.save(proj_dir / "pages.json", {"schema": 1, "pages": pages})
+            manga.render(proj_dir, manga.DEFAULT_FONT)
+
+            app = studio_web.create_app(root, output=root / "data/output/subtitles")
+            server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error"))
+            thread = threading.Thread(target=server.run, daemon=True)
+            thread.start()
+            while not server.started:
+                threading.Event().wait(0.02)
+            port = server.servers[0].sockets[0].getsockname()[1]
+            base = f"http://127.0.0.1:{port}"
+            client = build_opener(ProxyHandler({}))
+            try:
+                with client.open(f"{base}/api/manga/projects/three-page-book") as resp:
+                    proj = json.load(resp)
+                rev = proj["revision"]
+
+                p1_before = (proj_dir / "001/translated.png").read_bytes()
+                p2_before = (proj_dir / "002/translated.png").read_bytes()
+                p2_mtime = (proj_dir / "002/translated.png").stat().st_mtime_ns
+                p3_before = (proj_dir / "003/translated.png").read_bytes()
+                pages_json_before = (proj_dir / "pages.json").read_bytes()
+
+                def post_batch(payload):
+                    req = Request(
+                        f"{base}/api/manga/projects/three-page-book/batch-replace",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    return client.open(req)
+
+                # Corrupt page 3 mask -> batch replace must fail 422 and roll back page 1 & pages.json
+                mask3 = proj_dir / "003/mask-003-001.png"
+                orig_mask3 = mask3.read_bytes()
+                Image.new("L", (1, 1), 0).save(mask3)
+                updates = [
+                    {"page_index": 1, "region_id": "001-001", "zh": "阿弟早上好"},
+                    {"page_index": 3, "region_id": "003-001", "zh": "阿弟再见"},
+                ]
+                with self.assertRaises(HTTPError) as failed:
+                    post_batch({"revision": rev, "updates": updates})
+                self.assertEqual(failed.exception.code, 422)
+                self.assertEqual((proj_dir / "001/translated.png").read_bytes(), p1_before)
+                self.assertEqual((proj_dir / "002/translated.png").read_bytes(), p2_before)
+                self.assertEqual((proj_dir / "pages.json").read_bytes(), pages_json_before)
+
+                # Restore mask 3 -> batch replace succeeds, only pages 1 & 3 re-rendered, page 2 untouched
+                mask3.write_bytes(orig_mask3)
+                with post_batch({"revision": rev, "updates": updates}) as resp:
+                    res = json.load(resp)
+                self.assertEqual(res["updated_count"], 2)
+                self.assertEqual(res["affected_pages"], [1, 3])
+                self.assertNotEqual(res["revision"], rev)
+                self.assertEqual(res["pages"]["1"][0]["zh"], "阿弟早上好")
+                self.assertEqual(res["pages"]["1"][0]["zh_initial"], "小弟弟早上好")
+                self.assertEqual(res["pages"]["3"][0]["zh"], "阿弟再见")
+                self.assertNotEqual((proj_dir / "001/translated.png").read_bytes(), p1_before)
+                self.assertNotEqual((proj_dir / "003/translated.png").read_bytes(), p3_before)
+                self.assertEqual((proj_dir / "002/translated.png").read_bytes(), p2_before)
+                self.assertEqual((proj_dir / "002/translated.png").stat().st_mtime_ns, p2_mtime)
+
+                # Stale revision returns 409
+                with self.assertRaises(HTTPError) as stale:
+                    post_batch({"revision": rev, "updates": updates})
+                self.assertEqual(stale.exception.code, 409)
+            finally:
+                server.should_exit = True
+                thread.join(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()
