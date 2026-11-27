@@ -421,7 +421,7 @@ def run_diagnostics(
         id="model_whisper", category="models", label="主转写模型（faster-whisper-small）",
         level="recommended", status="ok" if whisper_ok else "warn",
         detail=whisper_detail if whisper_ok else "本地未缓存（首次转写将尝试联网下载）",
-        fix="" if whisper_ok else "离线使用请下载 Systran/faster-whisper-small 到 data/cache/models/faster-whisper-small/",
+        fix="" if whisper_ok else "运行 .\\download-models.ps1 --only whisper，或手动下载 Systran/faster-whisper-small 到 data/cache/models/faster-whisper-small/",
     ))
 
     kotoba_ok, kotoba_detail = _check_whisper_dir(cache / "models/kotoba-whisper-v2.0-faster")
@@ -429,7 +429,7 @@ def run_diagnostics(
         id="model_kotoba", category="models", label="空档与对白复识模型（Kotoba v2.0）",
         level="recommended", status="ok" if kotoba_ok else "warn",
         detail=kotoba_detail if kotoba_ok else "本地未缓存（空档复识将尝试联网下载）",
-        fix="" if kotoba_ok else "离线使用请下载 kotoba-tech/kotoba-whisper-v2.0-faster 到 data/cache/models/kotoba-whisper-v2.0-faster/",
+        fix="" if kotoba_ok else "运行 .\\download-models.ps1 --only kotoba，或手动下载 kotoba-tech/kotoba-whisper-v2.0-faster 到 data/cache/models/kotoba-whisper-v2.0-faster/",
     ))
 
     llama_name = "llama-server.exe" if os.name == "nt" else "llama-server"
@@ -439,7 +439,7 @@ def run_diagnostics(
         id="llama_server", category="models", label="本地翻译引擎（llama-server）",
         level="recommended", status="ok" if llama_ok else "warn",
         detail=f"已就绪（{llama_bin}）" if llama_ok else f"未找到 {llama_bin}",
-        fix="" if llama_ok else "从 https://github.com/ggml-org/llama.cpp/releases 下载 Windows Vulkan/CPU 包并解压到 data/cache/local-translation/llama/",
+        fix="" if llama_ok else "运行 .\\download-models.ps1 --only llama，或从 https://github.com/ggml-org/llama.cpp/releases 解压到 data/cache/local-translation/llama/",
     ))
 
     hymt_ok, hymt_detail = _check_gguf(cache / "models" / MODEL_FILE)
@@ -447,7 +447,7 @@ def run_diagnostics(
         id="model_hymt", category="models", label="本地翻译模型（HY-MT1.5-1.8B Q4）",
         level="recommended", status="ok" if hymt_ok else "warn",
         detail=hymt_detail,
-        fix="" if hymt_ok else f"从 https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF 下载并保存为 data/cache/models/{MODEL_FILE}",
+        fix="" if hymt_ok else f"运行 .\\download-models.ps1 --only hymt，或从 https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF 保存为 data/cache/models/{MODEL_FILE}",
     ))
 
     overlap_path = cache / "models/pyannote-segmentation-3.0/model.int8.onnx"
@@ -462,7 +462,7 @@ def run_diagnostics(
     else:
         overlap_status = "info"
         overlap_detail = "未配置（可选功能，不影响主流程）"
-        overlap_fix = "如需叠话检测，将 sherpa-onnx pyannote 3.0 的 model.int8.onnx 放入 data/cache/models/pyannote-segmentation-3.0/"
+        overlap_fix = "如需叠话检测，可运行 .\\download-models.ps1 --only pyannote"
     checks.append(CheckItem(
         id="model_overlap", category="models", label="叠话检测模型（pyannote 3.0，可选）",
         level="optional", status=overlap_status, detail=overlap_detail, fix=overlap_fix,
@@ -475,7 +475,7 @@ def run_diagnostics(
         id="manga_tessdata", category="models", label="漫画日语 OCR 语言包（可选）",
         level="optional", status="ok" if tess_ok else "info",
         detail="jpn.traineddata 与 jpn_vert.traineddata 已就绪" if tess_ok else f"未放置：{', '.join(missing_tess)}",
-        fix="" if tess_ok else "从 https://github.com/tesseract-ocr/tessdata_fast/tree/4.1.0 下载 jpn.traineddata 与 jpn_vert.traineddata 放入 data/cache/manga/tessdata/",
+        fix="" if tess_ok else "运行 .\\download-models.ps1 --only tessdata，或从 https://github.com/tesseract-ocr/tessdata_fast/tree/4.1.0 放入 data/cache/manga/tessdata/",
     ))
 
     # 7. GPU / CUDA & system fonts

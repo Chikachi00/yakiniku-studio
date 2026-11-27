@@ -2,6 +2,12 @@
 param(
     [switch]$WithManga,
     [switch]$UseVenv,
+    [switch]$DownloadModels,
+    [ValidateSet('subtitle', 'manga', 'all')]
+    [string]$ModelProfile,
+    [string]$HfEndpoint,
+    [ValidateSet('vulkan', 'cpu', 'auto')]
+    [string]$LlamaBackend = 'vulkan',
     [string]$Python,
     [string]$Ffmpeg,
     [string]$Node,
@@ -254,9 +260,28 @@ if (-not $SkipFrontend) {
     }
 }
 
+# 7. Optional offline models & binaries download
+if ($DownloadModels) {
+    $resolvedProfile = if ($ModelProfile) { $ModelProfile } elseif ($WithManga) { 'all' } else { 'subtitle' }
+    $dlArgs = @('-X', 'utf8', (Join-Path $root 'download_models.py'), '--root', $root, '--profile', $resolvedProfile, '--llama-backend', $LlamaBackend)
+    if ($HfEndpoint) {
+        $dlArgs += @('--hf-endpoint', $HfEndpoint)
+    }
+    if ($DryRun) {
+        $dlArgs += '--dry-run'
+        Write-Host "==> 预览离线模型下载计划（profile=$resolvedProfile）" -ForegroundColor Cyan
+        & $targetPython @dlArgs
+    } else {
+        Invoke-StepCommand -Label "下载并校验离线模型（profile=$resolvedProfile）" -Exe $targetPython -CmdArgs $dlArgs
+    }
+}
+
 Write-Host ''
 if (-not $WithManga) {
     Write-Host '提示：如需启用漫画汉化工作台，可追加运行 .\setup.ps1 -WithManga' -ForegroundColor Yellow
+}
+if (-not $DownloadModels) {
+    Write-Host '提示：如需自动下载离线模型与 llama.cpp，可运行 .\download-models.ps1（含漫画加 --profile all，国内可加 --hf-endpoint https://hf-mirror.com）' -ForegroundColor Yellow
 }
 
 if ($DryRun) {

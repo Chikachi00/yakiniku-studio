@@ -19,12 +19,16 @@
 # 完整安装（包含漫画汉化 Python 依赖与 manga_ocr）
 .\setup.ps1 -WithManga
 
-# 如需隔离到仓库内 .venv 虚拟环境，可加 -UseVenv；仅预览步骤可加 -DryRun
-.\setup.ps1 -WithManga -UseVenv
-.\setup.ps1 -WithManga -DryRun
+# 一键安装并自动下载离线模型与 llama.cpp（国内可加 -HfEndpoint https://hf-mirror.com）
+.\setup.ps1 -WithManga -UseVenv -DownloadModels
+.\setup.ps1 -WithManga -UseVenv -DownloadModels -HfEndpoint https://hf-mirror.com
+
+# 如需仅预览步骤，可加 -DryRun
+.\setup.ps1 -WithManga -DownloadModels -DryRun
 ```
 
-常用参数与环境体检：
+常用参数、离线模型下载与环境体检：
+- `.\download-models.ps1`：单独下载并校验离线模型与 `llama.cpp`（支持 `--profile subtitle|manga|all`、`--only whisper,kotoba,hymt,llama,tessdata,pyannote`、`--llama-backend vulkan|cpu|auto`、`--hf-endpoint https://hf-mirror.com`、`--dry-run`；内置 `.part` 断点续传、GGUF 文件头校验与已存在跳过）。
 - `.\doctor.ps1`：随时一键体检本机 Python、FFmpeg（含 `libx264`）、Node/npm、前后端依赖、`web/dist`、各离线模型/语言包、GPU 加速与本机字体，并输出 4 项能力就绪摘要与精确修复建议（支持 `--json` 与 `--strict`）。
 - `.\setup.ps1 -ForceRuntime`：换机迁移或重装 Python / FFmpeg 后，强制刷新 `data/cache/runtime.json` 中的可执行路径（自动保留 `recheck_device`、`local_translation_gpu_layers` 等自定义配置）。
 - 手动分步安装命令：
@@ -50,11 +54,12 @@ npm.cmd --prefix manga_ocr ci
 
 ## 2. 启动脚本与 `runtime.json` 配置
 
-项目根目录提供五个 PowerShell 脚本，启动器均会优先读取 `data/cache/runtime.json`，当字段缺失或指向另一台电脑的失效路径时会自动告警并回退至 `.venv` 或系统 `PATH`：
+项目根目录提供六个 PowerShell 脚本，启动器均会优先读取 `data/cache/runtime.json`，当字段缺失或指向另一台电脑的失效路径时会自动告警并回退至 `.venv` 或系统 `PATH`：
 
 | 脚本 | 用途 |
 | --- | --- |
-| `.\setup.ps1` | 首次安装与换机初始化（探测工具、建目录、写 `runtime.json`、装依赖、构建前端并体检） |
+| `.\setup.ps1` | 首次安装与换机初始化（探测工具、建目录、写 `runtime.json`、装依赖、构建前端、可选下模型并体检） |
+| `.\download-models.ps1` | 下载并校验离线模型、Tesseract 语言包与最新 `llama.cpp`（`download_models.py`，支持断点续传与 HF 镜像） |
 | `.\doctor.ps1` | 一键环境体检（`env_doctor.py`，仅用 Python 标准库，安装依赖前即可运行） |
 | `.\start-web.ps1` | 启动 FastAPI 网页工作台（`studio_web.py`），默认监听 `http://127.0.0.1:8765/` |
 | `.\yakiniku.ps1` | 字幕转写、空档复识、分批翻译、审校与导出 CLI（`subtitles.py`） |
