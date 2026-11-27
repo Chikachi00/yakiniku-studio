@@ -146,6 +146,63 @@ class ShareVideoTests(unittest.TestCase):
         self.assertTrue(all(d <= 2.001 for d in durations))
         self.assertAlmostEqual(sum(durations), 45.0, places=2)
 
+    def test_vertical_9_16_preview_cover_waveform_and_bilingual_captions(self):
+        from io import BytesIO
+        from PIL import Image
+        from pydantic import ValidationError
+
+        # Backward compatibility: default aspect is 16:9; invalid aspect rejected.
+        self.assertEqual(sample_settings().aspect, "16:9")
+        with self.assertRaises(ValidationError):
+            sample_settings(aspect="4:3")
+
+        source = sample_source(start_ms=0, duration_ms=15_000)
+        layout = default_audio_layout()
+        layout["layers"].append({
+            "id": "card-v", "kind": "card", "name": "观前说明", "font": "Microsoft YaHei",
+            "size": 44, "fill": "#80b8ee", "stroke": "#222222", "outline": 2, "shadow": 1,
+            "align": "center", "x": 0.5, "y": 0.4, "bold": True, "enabled": True,
+            "text": "竖屏片头说明", "startMs": 0, "endMs": 1500,
+        })
+        rows = [
+            dict(start_ms=2000, end_ms=8000, ja="ラジオドラマのテスト台詞です", zh="这是一段真实广播剧的双语竖屏测试字幕", speaker="原宿"),
+        ]
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            buf = BytesIO()
+            Image.new("RGB", (600, 600), "#d97a66").save(buf, "PNG")
+            cover_key = share_video.save_cover(directory / "covers", buf.getvalue())
+
+            settings_v = sample_settings(
+                aspect="9:16", scope="full", cover=cover_key,
+                credit="翻译 / 校对：测试组", credit_ms=4000, captions="layout",
+            )
+            share_video.check_settings(settings_v, source, directory)
+            timeline, active = share_video.build_timeline(rows, source, settings_v, layout)
+
+            base_with_cover = share_video.base_image(
+                settings_v, directory, "广播剧第1话", "オモコロ · 第 1 集", [150, 900, 450, 700], has_layers=True,
+            )
+            self.assertEqual(base_with_cover.size, (1080, 1920))
+            # Cover area (540x540 at 270, 148) visibly contains the uploaded cover color.
+            self.assertGreater(base_with_cover.getpixel((540, 400))[0], 180)
+            # Bottom caption band exists at y=1500.
+            self.assertEqual(base_with_cover.getpixel((10, 1500)), (33, 23, 35))
+
+            # Card matte frame at 500ms is full 1080x1920.
+            card_frame = share_video.compose_frame(base_with_cover, share_video.state_at(timeline, 500), active)
+            self.assertEqual(card_frame.size, (1080, 1920))
+
+            # Bilingual dialogue + credit frame at 3000ms is 1080x1920 and differs from base.
+            dialogue_frame = share_video.compose_frame(base_with_cover, share_video.state_at(timeline, 3000), active)
+            self.assertEqual(dialogue_frame.size, (1080, 1920))
+            self.assertNotEqual(share_video.jpeg(dialogue_frame), share_video.jpeg(base_with_cover))
+
+            # Also verify no-cover & no-caption vertical mode renders cleanly at 1080x1920.
+            settings_plain = sample_settings(aspect="9:16", scope="full", cover=None, captions="none")
+            base_plain = share_video.base_image(settings_plain, directory, "纯音频封面", "", [300, 700], has_layers=False)
+            self.assertEqual(base_plain.size, (1080, 1920))
+
 
 if __name__ == "__main__":
     unittest.main()

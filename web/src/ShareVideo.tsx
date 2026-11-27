@@ -3,6 +3,7 @@ import { Download, Play, Type } from 'lucide-react'
 import type { CaptionLayout } from './CaptionSettings'
 
 type Settings = {
+  aspect: '16:9' | '9:16'
   scope: 'clip' | 'full'
   start_ms: number; end_ms: number; title: string; credit: string; credit_ms: number
   cover: string | null
@@ -10,7 +11,7 @@ type Settings = {
 }
 type Job = {
   id: string; state: 'running' | 'done' | 'error'; has_captions: boolean
-  scope?: 'clip' | 'full'; duration_ms?: number; error?: string
+  scope?: 'clip' | 'full'; aspect?: '16:9' | '9:16'; duration_ms?: number; error?: string
 }
 type Props = {
   projectId: string
@@ -170,13 +171,15 @@ export function ShareVideo({
   const seconds = (ms: number) => Number.isFinite(ms) ? ms / 1000 : ''
   const activeSummary = layout.layers.filter((layer) => layer.enabled)
     .map((layer) => `${layer.name}（${layer.font} ${layer.size}px）`).join(' · ')
-  const resultLabel = job?.scope === 'full' ? '整集 MP4' : '片段 MP4'
+  const resultLabel = `${job?.aspect === '9:16' ? '竖屏' : ''}${job?.scope === 'full' ? '整集 MP4' : '片段 MP4'}`
+  const activeAspect = result && showResult ? (job?.aspect ?? settings.aspect) : settings.aspect
+  const isVertical = activeAspect === '9:16'
 
   return <section className="share-video" aria-label="分享视频">
     <div className="share-preview">
-      <div className="share-frame">
+      <div className={isVertical ? 'share-frame vertical' : 'share-frame'}>
         {result && showResult ? <video src={result + '/video.mp4'} controls playsInline preload="metadata" aria-label="成片"/>
-          : still && valid ? <img src={still} width="1280" height="720" alt="封面与字幕预览"/>
+          : still && valid ? <img src={still} width={isVertical ? 1080 : 1280} height={isVertical ? 1920 : 720} alt="封面与字幕预览"/>
           : <p className="share-placeholder" role="status">{!valid ? '请设置有效的导出范围与参数' : previewError || '正在生成预览'}</p>}
       </div>
       <div className="share-scrub">
@@ -193,6 +196,12 @@ export function ShareVideo({
     </div>
     <div className="share-settings">
       <fieldset disabled={lock}>
+        <div className="share-scope" role="group" aria-label="画面比例">
+          <button type="button" className={settings.aspect === '16:9' ? 'tag active' : 'tag'} aria-pressed={settings.aspect === '16:9'}
+            onClick={() => change({ aspect: '16:9' })}>横屏 16:9（1280×720）</button>
+          <button type="button" className={settings.aspect === '9:16' ? 'tag active' : 'tag'} aria-pressed={settings.aspect === '9:16'}
+            onClick={() => change({ aspect: '9:16' })}>竖屏 9:16（1080×1920）</button>
+        </div>
         <div className="share-scope" role="group" aria-label="导出范围">
           <button type="button" className={settings.scope === 'clip' ? 'tag active' : 'tag'} aria-pressed={settings.scope === 'clip'}
             onClick={() => change({ scope: 'clip' })}>片段（1–180 秒）</button>
@@ -285,7 +294,9 @@ export function ShareVideo({
           setShowResult(false)
           setJob(next)
           setSaved(settings)
-        })}>{running ? '正在导出' : settings.scope === 'full' ? '导出整集 MP4' : '导出片段 MP4'}</button>
+        })}>{running ? '正在导出' : settings.aspect === '9:16'
+          ? (settings.scope === 'full' ? '导出竖屏整集 MP4' : '导出竖屏片段 MP4')
+          : (settings.scope === 'full' ? '导出整集 MP4' : '导出片段 MP4')}</button>
       </div>
       {(error || job?.error) && <p className="form-error" role="alert">{error || job?.error}</p>}
       {status && <p className="share-duration" role="status">{status}</p>}

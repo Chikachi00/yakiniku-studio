@@ -17,7 +17,11 @@ from caption_layout import default_audio_layout, dialogue_intervals, validate as
 import subtitles
 
 
-SIZE = (1280, 720)
+SIZES = {
+    "16:9": (1280, 720),
+    "9:16": (1080, 1920),
+}
+SIZE = SIZES["16:9"]
 FPS = 25
 FRAME_MS = 1000 // FPS
 MAX_CLIP_MS = 180_000
@@ -44,6 +48,7 @@ FONT_ALIASES = {
 
 
 class Settings(BaseModel):
+    aspect: Literal["16:9", "9:16"] = "16:9"
     scope: Literal["clip", "full"] = "clip"
     start_ms: int = Field(ge=0, strict=True)
     end_ms: int = Field(ge=0, strict=True)
@@ -53,6 +58,10 @@ class Settings(BaseModel):
     cover: str | None = Field(default=None, pattern="^[0-9a-f]{24}$")
     captions: Literal["layout", "bilingual", "zh", "ja", "none"] = "layout"
     speakers: bool = True
+
+
+def canvas_size(settings):
+    return SIZES.get(getattr(settings, "aspect", "16:9"), SIZE)
 
 
 class Preview(BaseModel):
@@ -270,9 +279,81 @@ def jpeg(image):
     return output.getvalue()
 
 
+def _draw_waveform(draw, peaks, left, right, wave_y, *, max_bars, max_amp, bar_width):
+    draw.line((left, wave_y, right, wave_y), fill="#784c67", width=1 if bar_width <= 3 else 2)
+    bars = min(max_bars, len(peaks))
+    for i in range(bars):
+        first, last = i * len(peaks) // bars, (i + 1) * len(peaks) // bars
+        amplitude = max(1, round((max(peaks[first:last]) / 1000) ** 0.5 * max_amp))
+        x = round(left + (i + 0.5) * (right - left) / bars)
+        draw.line((x, wave_y - amplitude, x, wave_y + amplitude), fill="#eab1c8", width=bar_width)
+
+
+def _base_image_vertical(settings, directory, title, series, peaks, has_layers):
+    width, height = SIZES["9:16"]
+    canvas = Image.new("RGB", (width, height), "#2d202e")
+    draw = ImageDraw.Draw(canvas)
+    left, right = 72, width - 72
+    content_w = right - left
+    offset = 0 if has_layers else 260
+    heading = settings.title.strip() or title.strip() or ("广播剧整集" if settings.scope == "full" else "广播剧选段")
+
+    if settings.cover:
+        cover_size = 540
+        cover_x = (width - cover_size) // 2
+        cover_y = 148 + offset
+        draw.rectangle(
+            (cover_x - 3, cover_y - 3, cover_x + cover_size + 2, cover_y + cover_size + 2),
+            outline="#4a324d", width=2,
+        )
+        with Image.open(directory / "covers" / f"{settings.cover}.jpg") as cover:
+            art = ImageOps.fit(cover.convert("RGB"), (cover_size, cover_size), Image.Resampling.LANCZOS)
+            canvas.paste(art, (cover_x, cover_y))
+        cursor_y = cover_y + cover_size + 44
+        if series:
+            series_face = font(30)
+            series_lines = wrap(series, series_face, content_w)[:2]
+            for i, line in enumerate(series_lines):
+                draw.text((width // 2, cursor_y + i * 38), line, fill="#eab1c8", font=series_face, anchor="mt")
+            cursor_y += len(series_lines) * 38 + 20
+        for fit in (54, 46, 38, 32):
+            face = font(fit, True)
+            lines = wrap(heading, face, content_w)
+            if len(lines) * (fit + 10) <= 210:
+                break
+        for i, line in enumerate(lines[:4]):
+            draw.text((width // 2, cursor_y + i * (fit + 10)), line, fill="#fff6ed", font=face, anchor="mt")
+        wave_y = 1125 + offset
+        _draw_waveform(draw, peaks, left, right, wave_y, max_bars=96, max_amp=54, bar_width=4)
+    else:
+        cursor_y = 320 + offset
+        if series:
+            series_face = font(34)
+            series_lines = wrap(series, series_face, content_w)[:2]
+            for i, line in enumerate(series_lines):
+                draw.text((width // 2, cursor_y + i * 44), line, fill="#eab1c8", font=series_face, anchor="mt")
+            cursor_y += len(series_lines) * 44 + 34
+        for fit in (64, 54, 46, 38):
+            face = font(fit, True)
+            lines = wrap(heading, face, content_w)
+            if len(lines) * (fit + 12) <= 320:
+                break
+        for i, line in enumerate(lines[:5]):
+            draw.text((width // 2, cursor_y + i * (fit + 12)), line, fill="#fff6ed", font=face, anchor="mt")
+        wave_y = 960 + offset
+        _draw_waveform(draw, peaks, left, right, wave_y, max_bars=96, max_amp=68, bar_width=4)
+
+    if has_layers:
+        draw.rectangle((0, 1240, width, height), fill="#211723")
+        draw.line((0, 1240, width, 1240), fill="#4a324d", width=2)
+    return canvas
+
+
 def base_image(settings, directory, title, series, peaks, has_layers=None):
     if has_layers is None:
         has_layers = settings.captions != "none"
+    if getattr(settings, "aspect", "16:9") == "9:16":
+        return _base_image_vertical(settings, directory, title, series, peaks, has_layers)
     canvas = Image.new("RGB", SIZE, "#2d202e")
     draw = ImageDraw.Draw(canvas)
     left = 64
@@ -284,13 +365,7 @@ def base_image(settings, directory, title, series, peaks, has_layers=None):
         left = 432
     right = 1216
     wave_y = 350 + offset
-    draw.line((left, wave_y, right, wave_y), fill="#784c67", width=1)
-    bars = min(112, len(peaks))
-    for i in range(bars):
-        first, last = i * len(peaks) // bars, (i + 1) * len(peaks) // bars
-        amplitude = max(1, round((max(peaks[first:last]) / 1000) ** 0.5 * 38))
-        x = round(left + (i + 0.5) * (right - left) / bars)
-        draw.line((x, wave_y - amplitude, x, wave_y + amplitude), fill="#eab1c8", width=3)
+    _draw_waveform(draw, peaks, left, right, wave_y, max_bars=112, max_amp=38, bar_width=3)
     if series:
         for i, line in enumerate(wrap(series, font(27), right - left)[:2]):
             draw.text((left, 67 + offset + i * 32), line, fill="#eab1c8", font=font(27), anchor="lt")
@@ -401,12 +476,15 @@ def state_at(timeline, at_ms):
 
 
 def _draw_styled_layer(canvas, layer, text):
-    size = max(12, min(96, round(layer["size"])))
+    width, height = canvas.size
+    vertical = height > width
+    scale = 1.25 if vertical else 1.0
+    size = max(12, min(96, round(layer["size"] * scale)))
     face = font(size, layer["bold"], layer["font"])
-    outline = max(0, round(layer["outline"]))
-    shadow = max(0, round(layer["shadow"]))
-    margin = 16
-    max_width = SIZE[0] - margin * 2
+    outline = max(0, round(layer["outline"] * scale))
+    shadow = max(0, round(layer["shadow"] * scale))
+    margin = 48 if vertical else 16
+    max_width = width - margin * 2
     lines = wrap(text, face, max_width)
     if not lines:
         return canvas
@@ -417,10 +495,10 @@ def _draw_styled_layer(canvas, layer, text):
 
     align = layer["align"]
     horiz = ALIGN_OFFSET[align]
-    left = round(layer["x"] * SIZE[0] - horiz * block_w)
-    top = round(layer["y"] * SIZE[1] - block_h / 2)
-    left = max(margin, min(SIZE[0] - margin - block_w, left))
-    top = max(margin, min(SIZE[1] - margin - block_h, top))
+    left = round(layer["x"] * width - horiz * block_w)
+    top = round(layer["y"] * height - block_h / 2)
+    left = max(margin, min(width - margin - block_w, left))
+    top = max(margin, min(height - margin - block_h, top))
 
     def x_for(line_w):
         if align == "center":
@@ -430,7 +508,7 @@ def _draw_styled_layer(canvas, layer, text):
         return left
 
     if shadow > 0:
-        overlay = Image.new("RGBA", SIZE, (0, 0, 0, 0))
+        overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         shadow_draw = ImageDraw.Draw(overlay)
         for i, (line, line_w) in enumerate(zip(lines, widths)):
             if not line:
@@ -452,14 +530,19 @@ def _draw_styled_layer(canvas, layer, text):
 def _draw_credit(canvas, credit_text, active_layers):
     if not credit_text:
         return canvas
+    width, height = canvas.size
+    vertical = height > width
     family = next((layer["font"] for layer in active_layers if layer.get("font")), "Microsoft YaHei")
-    face = font(21, False, family)
-    lines = wrap(credit_text, face, SIZE[0] - 128)[:2]
+    face = font(26 if vertical else 21, False, family)
+    pad_x = 72 if vertical else 64
+    top_y = 48 if vertical else 16
+    line_step = 32 if vertical else 24
+    lines = wrap(credit_text, face, width - pad_x * 2)[:2]
     if not lines:
         return canvas
     draw = ImageDraw.Draw(canvas)
     for i, line in enumerate(lines):
-        draw.text((SIZE[0] - 64, 16 + i * 24), line, fill="#f3dce6", font=face, anchor="rt",
+        draw.text((width - pad_x, top_y + i * line_step), line, fill="#f3dce6", font=face, anchor="rt",
                   stroke_width=2, stroke_fill="#1c121e")
     return canvas
 
@@ -468,7 +551,7 @@ def compose_frame(base, state, active_layers):
     credit_text, has_card, items = state
     if not credit_text and not has_card and not items:
         return base
-    canvas = Image.new("RGB", SIZE, "#000000") if has_card else base.copy()
+    canvas = Image.new("RGB", base.size, "#000000") if has_card else base.copy()
     for idx, text in items:
         canvas = _draw_styled_layer(canvas, active_layers[idx], text)
     if credit_text:

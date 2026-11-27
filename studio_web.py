@@ -695,7 +695,7 @@ def create_app(root, output=None):
                 ready.rename(destination)
             range_start, range_end = share_video.effective_range(settings, source)
             result = dict(job, state="done", has_captions=bool(captions), scope=settings.scope,
-                          duration_ms=range_end - range_start)
+                          aspect=settings.aspect, duration_ms=range_end - range_start)
         except ValueError as error:
             result = dict(job, state="error", error=str(error))
         except (OSError, subprocess.SubprocessError):

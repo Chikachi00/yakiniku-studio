@@ -74,7 +74,7 @@ flowchart LR
 | `glossary.py` | 解析 `.glossary.tsv` 与系列词表 JSON，执行按优先级合并、命中检索与完整话题标签优先匹配 |
 | `glossary_store.py` | 跨工程通用术语库存储（`data/output/.glossary-library.json`）与漫画逐框术语提示计算（`manga_term_hints()`），统一服务字幕与漫画工作台 |
 | `caption_layout.py` | 最多 8 层的字幕与自定义文字样式模型（`caption-layout.json`）及 ASS 样式脚本序列化 |
-| `share_video.py` | 将音频字幕与 `caption-layout.json` 渲染为 `1280×720`、`25fps` H.264/AAC MP4；对 >`2000ms` 静态尾段自动 `<=2.0s` 切片并配合 `-vf fps=25` 避免 FFmpeg 尾帧截断 |
+| `share_video.py` | 将音频字幕与 `caption-layout.json` 渲染为 `1280×720`（16:9）或 `1080×1920`（9:16）、`25fps` H.264/AAC MP4；对 >`2000ms` 静态尾段自动 `<=2.0s` 切片并配合 `-vf fps=25` 避免 FFmpeg 尾帧截断 |
 | `manual_review.py` | 免 API Key 的 Gemini 校对材料包打包（`audio.wav` + `frame.jpg` + `prompt.txt`）与返回 JSON 的工程/字幕 ID 一致性校验 |
 | `gemini_api.py` / `gemini_audio.py` | Gemini Developer API 封装与 60 秒以内短音频片段原声复核 |
 | `manga.py` | 漫画汉化全链路引擎（PDF 拆页、参考图配准、气泡与文字区域检测、Tesseract OCR、清字掩码生成、Hy-MT 翻译、安全区与字迹偏离检查、本机字体排版渲染、PDF/ZIP 打包） |
