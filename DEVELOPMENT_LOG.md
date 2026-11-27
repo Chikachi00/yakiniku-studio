@@ -618,3 +618,18 @@
   - 在全新隔离目录实测无参数默认 `.\setup.ps1`（总耗时 **`29 秒`**）并拉起 `start-web.ps1` 完成双工作台端到端验证：`GET /api/diagnostics` 200、字幕「打开 → 编辑保存 → 导出 `ja-zh.srt` / `ja-zh.ass`」通过、漫画「打开 → 改稿重渲染 → 删除误框 → 确认无告警框 → 导出 PDF / ZIP」通过。
 - **C 剩余项补齐**（[manga.py](manga.py)、[manga_web.py](manga_web.py)、[MangaWorkbench.tsx](web/src/MangaWorkbench.tsx)）：新增删除误画框（`action="delete"`，删框同时清理掩码并恢复原图）、`normalize_ocr` 保守修正竖排 `!! → リリ`（保护 `リリー`/`ゴリラ`/`ミリリットル` 等真实片假名）、以及复杂/暗色背景清字增强（`edit_layout` 暗背景黑帽对比度提字 + `_inpaint_region` 高方差背景自适应半径 `INPAINT_NS`）。
 - **回归与验收**：补充 4 项专项单测，全量后端单元测试 **104/104 通过**，前端 `tsc --noEmit && vite build` 通过；完成 `long-43m`、`omocoro-ep01`、`omocoro-ep02`、`aqours-hakodate` 四组回归对照统计并更新 [a2-verify.json](data/output/subtitles/long-43m-a1-validation/a2-verify.json)。
+
+
+## 61. 2026-11-27 二轮独立复测收口：去重零丢句、删框事务回滚、视觉感叹号 OCR 与干净环境全链路实测
+
+针对二轮复测发现的 5 项具体问题与 B3 全链路验收记录完成修复与实测：
+
+- **分块去重防漏句加固**（[subtitles.py](subtitles.py)）：将 `_is_contained_duplicate()` 收紧为「仅当后句完全被前句包含、不携带新文字」或「句末语气字与问号一致、长度差 <= 1、相似度 >= 0.90 的极窄识别抖动」才剔除。验证「もう帰っていいよ」与「もう帰っていいの」双句完整保留、「行きましょう」与「行きましょう、明日の朝に」不再丢弃新增的「明日の朝に」，同时 43.5 分钟 05:00 接缝仍准确去重为 `924 -> 923` 条。
+- **删框原子回滚防工程损坏**（[manga.py](manga.py)）：`edit_layout(action="delete")` 不再提前删除磁盘 `mask-*.png`，改为返回 `{region_id: None}` 交给 `render_page()` 在所有暂存图与 `pages.json` 事务发布成功后再删除掩码。新增单测构造同页另一气泡掩码尺寸异常导致 422 失败，确认 `pages.json`、`mask-001-001.png` 均原样保留且整册 ZIP 导出仍正常通过。
+- **保护真实昵称「リリ」的视觉感叹号 OCR 修正**（[manga.py](manga.py)）：移除 `normalize_ocr()` 中盲目的 `リリ -> !!` 文本改写，新增基于字迹像素连通域的 `fix_visual_exclamation_ocr()`（仅当竖排字迹中检测到 >= 2 组「竖条 + 下方独立圆点」感叹号结构时才将 `リリ` 修正为 `!!`），保护真实昵称「リリ」不被误改。
+- **复杂背景清字严格零越界**（[manga.py](manga.py)）：移除 `_inpaint_region()` 中额外的 3×3 掩码膨胀，严格仅在原掩码像素内执行自适应半径 `INPAINT_NS`，保证掩码外像素改动数为 **0**。
+- **修复已有 `.venv` 时 `-NoVenv` 仍选中 `.venv`**（[setup.ps1](setup.ps1)）：`-NoVenv` 现同时跳过 `.venv\Scripts\python.exe` 与指向 `.venv` 的旧 `runtime.json`，实测已存在 `.venv` 时执行 `.\setup.ps1 -NoVenv -DryRun` 准确跳过 `.venv`。
+- **A2 分项盲审回归与 B3 干净 `.venv` 双工作台全链路实测**：
+  - 完成 `omocoro-ep01`、`omocoro-ep02`、`aqours-hakodate` 按漏句/专名/未入队错译/误报分项的回归统计（写入 [a2-verify.json](data/output/subtitles/long-43m-a1-validation/a2-verify.json)）。
+  - 在全新隔离目录执行默认 `.\setup.ps1`（耗时 **`29.5 秒`**），仅用该 `.venv`（清空 `PYTHONPATH`，无 `data/cache/*-libs`）拉起 `start-web.ps1`，实测通过 `GET /api/diagnostics`（`200`，四项能力全就绪）、**真实音频新建转写→翻译→编辑→导出 SRT/ASS**（`TeppeiNoriko650-55s.mp3` 0–20s，`41.0 秒`）以及 **真实漫画 PDF 上传→导入 OCR/翻译/嵌字→编辑→导出 PDF/ZIP**（`10-2-J.pdf` 第 3 页，6 气泡，`12.4 秒`，PDF `520 KB` / ZIP `9.83 MB`）。
+  - 后端全量单元测试增至 **105/105 全部通过**。

@@ -120,17 +120,28 @@ def _seam_norm(text):
     return SEAM_PUNCT.sub("", normalized(text))
 
 
-def _is_seam_duplicate(prev_ja, cur_ja):
+def _is_question(text):
+    return "?" in text or "？" in text
+
+
+def _is_contained_duplicate(prev_ja, cur_ja, prev_end_ms, cur_end_ms):
+    """Return True only when cur_ja adds no new dialogue beyond prev_ja (safe to drop)."""
     p, c = _seam_norm(prev_ja), _seam_norm(cur_ja)
     if not p or not c:
         return False
     if c == p:
+        return _is_question(prev_ja) == _is_question(cur_ja)
+    # Only drop when cur_ja is strictly contained inside prev_ja (never drop a longer continuation).
+    if len(c) >= 3 and len(c) < len(p) and c in p and cur_end_ms <= prev_end_ms + 300:
         return True
-    if len(c) >= 2 and (p.endswith(c) or p.startswith(c)):
+    # Very narrow ASR drift guard: same ending character, same question mood, almost identical length & text.
+    if (len(p) >= 6 and len(c) >= 6 and c[-1] == p[-1]
+            and _is_question(prev_ja) == _is_question(cur_ja)
+            and abs(len(p) - len(c)) <= 1
+            and cur_end_ms <= prev_end_ms + 300
+            and SequenceMatcher(None, p, c).ratio() >= 0.90):
         return True
-    if len(c) >= 3 and (c in p or p in c):
-        return True
-    return SequenceMatcher(None, p, c).ratio() >= 0.72
+    return False
 
 
 def _overlapping_prefix_is_duplicate(prev_ja, row, cut_ms):
@@ -150,7 +161,7 @@ def _overlapping_prefix_is_duplicate(prev_ja, row, cut_ms):
 
 
 def dedupe_chunk_cues(rows):
-    """Sort chunked cues, remove or trim duplicate 5-minute seam overlaps, keep distinct replies, and renumber IDs."""
+    """Sort chunked cues, remove or trim duplicate 5-minute seam overlaps, keep distinct replies & extensions, and renumber IDs."""
     ordered = sorted(rows, key=lambda row: (row["start_ms"], row["end_ms"]))
     kept = []
     for raw in ordered:
@@ -159,8 +170,8 @@ def dedupe_chunk_cues(rows):
             prev = kept[-1]
             overlap = min(prev["end_ms"], row["end_ms"]) - row["start_ms"]
             dur = max(1, row["end_ms"] - row["start_ms"])
-            if _is_seam_duplicate(prev["ja"], row["ja"]):
-                if row["end_ms"] <= prev["end_ms"] or overlap >= dur * 0.55:
+            if _is_contained_duplicate(prev["ja"], row["ja"], prev["end_ms"], row["end_ms"]):
+                if row["end_ms"] <= prev["end_ms"] + 300 or overlap >= dur * 0.55:
                     continue
             if _overlapping_prefix_is_duplicate(prev["ja"], row, prev["end_ms"]):
                 cut_ms = prev["end_ms"]

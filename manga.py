@@ -349,19 +349,61 @@ def normalize_ocr(text):
     text = re.sub(r"([…!?！？])\s*1\s*([!！])", r"\1!\2", text)
     text = re.sub(r"(?<!\|)\|\s*1?\s*([!！])", r"!\1", text)
     text = re.sub(r"…\s*1(?=[!！?？\s]|$)", "…!", text)
-    # Vertical manga double exclamation marks "!!" are frequently misread by jpn_vert as "リリ".
-    # Guard strictly against katakana words (e.g. リリー, ゴリラ, ミリリットル).
-    if re.fullmatch(r"リ{2,3}", text):
-        text = "!" * len(text)
-    else:
-        text = re.sub(r"(?<=[\u3041-\u3096\u4e00-\u9fffー…!?！？])リリ(?=[!?！？…\s]*$)", "!!", text)
-        text = re.sub(r"(?<=[!?！？])リ(?=[!?！？\s]*$)", "!", text)
-        text = re.sub(r"(?<=[\u3041-\u3096\u4e00-\u9fff])リ(?=[!！]$)", "!", text)
+    # Only normalize an isolated "リ" glued directly after ! or ? (never alter real nicknames like "リリ").
+    text = re.sub(r"(?<=[!?！？])リ(?=[!?！？\s]*$)", "!", text)
     # Only convert prolonged sound mark "ー" to "一" in counter "一ヶ月" when not part of a katakana word.
     text = re.sub(r"(?<![\u30a1-\u30fa])ー(?=[ヶかカ]月)", "一", text)
     text = re.sub(rf"(?<=[{CJK}])\s+(?=[{CJK}])", "", text)
     text = re.sub(r"\s+([、。，．！？…!?])", r"\1", text)
     return text.strip()
+
+
+def _count_exclamation_glyphs(text_ink):
+    """Count visual exclamation marks (tall narrow bar + small detached dot directly beneath)."""
+    if text_ink is None or not np.any(text_ink):
+        return 0
+    binary = (text_ink > 0).astype(np.uint8)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+    bars = []
+    dots = []
+    for idx in range(1, count):
+        x, y, w, h, area = (int(stats[idx, c]) for c in (
+            cv2.CC_STAT_LEFT, cv2.CC_STAT_TOP, cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT, cv2.CC_STAT_AREA))
+        if area < 6:
+            continue
+        if h >= 12 and h >= w * 1.8:
+            bars.append((x, y, w, h))
+        elif w <= 24 and h <= 24 and max(w, h) <= min(w, h) * 2.0:
+            dots.append((x, y, w, h))
+    used_dots = set()
+    matched = 0
+    for bx, by, bw, bh in bars:
+        b_cx = bx + bw / 2.0
+        b_bot = by + bh
+        for di, (dx, dy, dw, dh) in enumerate(dots):
+            if di in used_dots:
+                continue
+            d_cx = dx + dw / 2.0
+            gap = dy - b_bot
+            if (0 < gap <= max(6, bh * 0.75)
+                    and dh <= bh * 0.45
+                    and dw <= max(bw * 1.6, 8)
+                    and abs(d_cx - b_cx) <= max(bw, dw, 6)):
+                used_dots.add(di)
+                matched += 1
+                break
+    return matched
+
+
+def fix_visual_exclamation_ocr(text, text_ink, *, direction="vertical"):
+    """Replace vertical OCR 'リリ' -> '!!' ONLY when the ink pixels confirm exclamation dots (protects nickname 'リリ')."""
+    if direction != "vertical" or "リリ" not in text:
+        return text
+    if _count_exclamation_glyphs(text_ink) < 2:
+        return text
+    if re.fullmatch(r"リ{2,3}", text):
+        return "!" * len(text)
+    return re.sub(r"(?<=[\u3041-\u3096\u4e00-\u9fffー…!?！？])リリ(?=[!?！？…\s]*$)", "!!", text)
 
 
 def split_vertical_columns(text_ink):
@@ -826,11 +868,9 @@ def edit_layout(folder, project, page_index, action, *, boxes=(), region_id=None
         return region_id, {}
     if action == "delete":
         regions.pop(index)
-        mask_path = Path(folder) / f"{page_index:03}/mask-{region_id}.png"
-        if mask_path.is_file():
-            mask_path.unlink(missing_ok=True)
         next_selected = regions[min(index, len(regions) - 1)]["id"] if regions else ""
-        return next_selected, {}
+        # Defer disk mask removal to render_page() so a failed render leaves the project intact.
+        return next_selected, {region_id: None}
     if action not in ("add", "redraw", "split") or len(boxes) != (2 if action == "split" else 1):
         raise ValueError("请选择需要保存的文字框。")
     if ink not in ("dark", "light"):
@@ -918,16 +958,17 @@ def edit_layout(folder, project, page_index, action, *, boxes=(), region_id=None
 
 
 def _inpaint_region(patch, mask):
-    """Clean lettering mask with background-aware inpainting (fast TELEA on flat bubbles, adaptive NS on complex art)."""
-    bg = patch[mask == 0]
+    """Clean lettering strictly within mask bounds (fast TELEA on flat bubbles, adaptive NS on complex art)."""
+    binary_mask = (mask > 0).astype(np.uint8) * 255
+    bg = patch[binary_mask == 0]
     bg_std = float(np.std(bg)) if bg.size else 0.0
     if bg_std <= 20.0:
-        return cv2.inpaint(patch, mask, 3, cv2.INPAINT_TELEA)
-    dist = cv2.distanceTransform((mask > 0).astype(np.uint8), cv2.DIST_L2, 3)
+        return cv2.inpaint(patch, binary_mask, 3, cv2.INPAINT_TELEA)
+    dist = cv2.distanceTransform((binary_mask > 0).astype(np.uint8), cv2.DIST_L2, 3)
     max_half = float(dist.max()) if dist.size else 3.0
-    radius = max(4, min(7, int(round(max_half * 0.65))))
-    clean_mask = cv2.dilate((mask > 0).astype(np.uint8) * 255, np.ones((3, 3), np.uint8))
-    return cv2.inpaint(patch, clean_mask, radius, cv2.INPAINT_NS)
+    radius = max(3, min(5, int(round(max_half * 0.5))))
+    # Never dilate beyond original mask so pixels outside the mask remain 0-diff.
+    return cv2.inpaint(patch, binary_mask, radius, cv2.INPAINT_NS)
 
 
 def render(folder, font_path, *, page_index=None, project=None, destination=None, mask_overrides=None):
@@ -1031,16 +1072,18 @@ def render(folder, font_path, *, page_index=None, project=None, destination=None
 
 
 def render_page(folder, font_path, page_index, *, edited_project=None, new_masks=None):
-    """Publish rendered images and review metadata, including any edit."""
+    """Publish rendered images and review metadata, including any edit or atomic mask deletion."""
     folder = Path(folder)
+    added_masks = {k: v for k, v in (new_masks or {}).items() if v is not None}
+    deleted_masks = [k for k, v in (new_masks or {}).items() if v is None]
     with TemporaryDirectory(prefix=".render-", dir=folder) as temporary:
         staged = Path(temporary)
         blocked = render(folder, font_path, page_index=page_index,
-                         project=edited_project, destination=staged, mask_overrides=new_masks)
+                         project=edited_project, destination=staged, mask_overrides=added_masks)
         files = [Path("render-status.json"), Path("review-queue.json")]
         for page_dir in sorted(path for path in staged.iterdir() if path.is_dir()):
             files.extend(page_dir.relative_to(staged) / name for name in ("clean.png", "translated.png"))
-        for key, mask in (new_masks or {}).items():
+        for key, mask in added_masks.items():
             name = Path(f"{page_index:03}") / f"mask-{key}.png"
             Image.fromarray(mask).save(staged / name)
             files.append(name)
@@ -1069,6 +1112,8 @@ def render_page(folder, font_path, page_index, *, edited_project=None, new_masks
                 else:
                     (folder / name).unlink()
             raise
+        for key in deleted_masks:
+            (folder / f"{page_index:03}" / f"mask-{key}.png").unlink(missing_ok=True)
     return blocked
 
 
@@ -1286,6 +1331,8 @@ def build(args):
                 item = items[result["id"]]
                 raw_text = " ".join(result["text"].split())
                 cleaned = normalize_ocr(result["text"])
+                _, text_ink, _ = bubble_meta.get(result["id"], (None, None, None))
+                cleaned = fix_visual_exclamation_ocr(cleaned, text_ink, direction=item.get("direction", "vertical"))
                 item.update(ja=cleaned, confidence=result["confidence"])
                 if raw_text != cleaned:
                     item["ja_raw_ocr"] = raw_text

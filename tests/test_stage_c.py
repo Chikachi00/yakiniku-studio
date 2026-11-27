@@ -243,15 +243,27 @@ class StageCTests(unittest.TestCase):
         from PIL import Image
         import manga
 
-        # 1. !! -> リリ OCR normalization preserves real katakana words
-        self.assertEqual(manga.normalize_ocr("リリ"), "!!")
-        self.assertEqual(manga.normalize_ocr("待ってリリ"), "待って!!")
+        # 1. Text-only normalize_ocr preserves real nickname "リリ" and katakana words
+        self.assertEqual(manga.normalize_ocr("リリ"), "リリ")
+        self.assertEqual(manga.normalize_ocr("待ってリリ"), "待ってリリ")
         self.assertEqual(manga.normalize_ocr("えっ!?リ"), "えっ!?!")
         self.assertEqual(manga.normalize_ocr("リリーさん"), "リリーさん")
         self.assertEqual(manga.normalize_ocr("ゴリラ"), "ゴリラ")
         self.assertEqual(manga.normalize_ocr("ミリリットル"), "ミリリットル")
 
-        # 2. Complex background inpaint works without crashing and removes dark stroke
+        # 1b. Visual exclamation-dot check converts "リリ" -> "!!" ONLY when detached bottom dots exist
+        katakana_ink = np.zeros((80, 60), dtype=np.uint8)
+        katakana_ink[10:35, 10:15] = 255
+        katakana_ink[10:55, 22:27] = 255  # vertical strokes without detached dots
+        self.assertEqual(manga.fix_visual_exclamation_ocr("リリ", katakana_ink, direction="vertical"), "リリ")
+
+        excl_ink = np.zeros((80, 60), dtype=np.uint8)
+        excl_ink[10:42, 12:18] = 255; excl_ink[48:55, 12:18] = 255  # first "!"
+        excl_ink[10:42, 32:38] = 255; excl_ink[48:55, 32:38] = 255  # second "!"
+        self.assertEqual(manga.fix_visual_exclamation_ocr("リリ", excl_ink, direction="vertical"), "!!")
+        self.assertEqual(manga.fix_visual_exclamation_ocr("待ってリリ", excl_ink, direction="vertical"), "待って!!")
+
+        # 2. Complex background inpaint removes dark stroke with ZERO out-of-mask pixel modifications
         rng = np.random.default_rng(42)
         patch = rng.integers(110, 175, size=(80, 80, 3), dtype=np.uint8)
         patch[35:45, 20:60] = 15  # dark text stroke on textured grey background
@@ -259,6 +271,7 @@ class StageCTests(unittest.TestCase):
         mask[34:46, 19:61] = 255
         cleaned = manga._inpaint_region(patch, mask)
         self.assertGreater(float(cleaned[35:45, 20:60].mean()), 110.0)
+        self.assertTrue(np.array_equal(cleaned[mask == 0], patch[mask == 0]))
 
         # 3. Delete mis-drawn box via layout API restores clean artwork and removes mask file
         with TemporaryDirectory() as tmp:
@@ -299,6 +312,53 @@ class StageCTests(unittest.TestCase):
             self.assertFalse((pdir / "mask-001-001.png").exists())
             restored = np.array(Image.open(pdir / "translated.png").convert("RGB"))
             self.assertLess(float(restored[50:70, 50:70].mean()), 50.0)
+
+        # 4. Atomic delete rollback: if render_page fails on another region, deleted region's mask stays intact & ZIP works
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            book = root / "data/output/manga/book-rollback"
+            pdir = book / "001"
+            pdir.mkdir(parents=True)
+            img = np.full((240, 240, 3), 240, dtype=np.uint8)
+            Image.fromarray(img).save(pdir / "original.png")
+            Image.fromarray(img).save(pdir / "clean.png")
+            Image.fromarray(img).save(pdir / "translated.png")
+            Image.fromarray(np.full((60, 60), 255, dtype=np.uint8)).save(pdir / "mask-001-001.png")
+            # Deliberately mismatched mask size for 001-002 to force render_page() ValueError
+            Image.fromarray(np.full((10, 10), 255, dtype=np.uint8)).save(pdir / "mask-001-002.png")
+            pages = {
+                "schema": 1,
+                "style": dict(manga.DEFAULT_STYLE),
+                "pages": [{
+                    "file": "001.png",
+                    "size": [240, 240],
+                    "regions": [
+                        {"id": "001-001", "box": [20, 20, 80, 80], "text_box": [25, 25, 75, 75],
+                         "direction": "horizontal", "ja": "甲", "zh": "甲",
+                         "enabled": True, "confidence": 90, "reviewed": False},
+                        {"id": "001-002", "box": [120, 20, 180, 80], "text_box": [125, 25, 175, 75],
+                         "direction": "horizontal", "ja": "乙", "zh": "乙",
+                         "enabled": True, "confidence": 90, "reviewed": False},
+                    ],
+                }],
+            }
+            subtitles.save(book / "pages.json", pages)
+            app = studio_web.create_app(root)
+            code, proj = _call(app, "GET", "/api/manga/projects/book-rollback")
+            self.assertEqual(code, 200)
+            code, err = _call(app, "PUT", "/api/manga/projects/book-rollback/pages/1/layout", {
+                "revision": proj["revision"],
+                "action": "delete",
+                "region_id": "001-001",
+            })
+            self.assertEqual(code, 422)
+            # pages.json still has 001-001 AND mask-001-001.png was NOT deleted
+            after_pages = subtitles.read(book / "pages.json")
+            self.assertEqual([r["id"] for r in after_pages["pages"][0]["regions"]], ["001-001", "001-002"])
+            self.assertTrue((pdir / "mask-001-001.png").is_file())
+            # ZIP export still succeeds without crashing
+            zip_bytes = manga.export_book_zip(book)
+            self.assertGreater(len(zip_bytes), 100)
 
 
 if __name__ == "__main__":

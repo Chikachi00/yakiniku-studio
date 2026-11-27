@@ -66,6 +66,26 @@ class ShortReviewTests(unittest.TestCase):
         self.assertEqual([c["id"] for c in cleaned], ["u0001", "u0002"])
         validate(cleaned)
 
+    def test_dedupe_chunk_cues_preserves_mood_change_and_longer_continuation(self):
+        # 1. Distinct mood/particle ("よ" vs "の") must NOT be dropped as fuzzy duplicate
+        mood_pair = [
+            dict(id="u1", start_ms=1000, end_ms=3200, ja="もう帰っていいよ", words=[]),
+            dict(id="u2", start_ms=1200, end_ms=3300, ja="もう帰っていいの", words=[]),
+        ]
+        kept_mood = dedupe_chunk_cues(mood_pair)
+        self.assertEqual([c["ja"] for c in kept_mood], ["もう帰っていいよ", "もう帰っていいの"])
+        validate(kept_mood)
+
+        # 2. Longer continuation carrying new text ("明日の朝に") must NEVER be dropped
+        ext_pair = [
+            dict(id="u1", start_ms=1000, end_ms=3000, ja="行きましょう", words=[]),
+            dict(id="u2", start_ms=1100, end_ms=4200, ja="行きましょう、明日の朝に", words=[]),
+        ]
+        kept_ext = dedupe_chunk_cues(ext_pair)
+        self.assertEqual(len(kept_ext), 2)
+        self.assertIn("明日の朝に", kept_ext[1]["ja"])
+        validate(kept_ext)
+
     def test_chunked_transcribe_persists_completed_chunks_and_resumes_after_interrupt(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

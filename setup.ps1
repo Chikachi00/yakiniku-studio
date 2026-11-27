@@ -79,7 +79,8 @@ function Resolve-PythonSpec {
 
     if ($PreferExisting -and $ExistingRuntime -and $ExistingRuntime.python) {
         $cfg = [string]$ExistingRuntime.python
-        if (Test-ExecutablePath $cfg) {
+        $inVenv = $cfg.Replace('\', '/').ToLowerInvariant().StartsWith((Join-Path $RootDir '.venv').Replace('\', '/').ToLowerInvariant() + '/')
+        if ((-not ($AvoidVenv -and $inVenv)) -and (Test-ExecutablePath $cfg)) {
             $info = Probe-PythonExe $cfg
             if ($info -and $info.Version -ge [version]'3.12.0') { return $info }
         }
@@ -158,7 +159,7 @@ if (Test-Path -LiteralPath $runtimePath) {
 $preferExisting = -not $ForceRuntime
 $venvDir = Join-Path $root '.venv'
 $venvPy = Join-Path $venvDir 'Scripts/python.exe'
-$pyInfo = Resolve-PythonSpec -Explicit $Python -ExistingRuntime ([pscustomobject]$existingRuntime) -PreferExisting $preferExisting -RootDir $root -AvoidVenv:($enableVenv -and -not (Test-Path -LiteralPath $venvPy))
+$pyInfo = Resolve-PythonSpec -Explicit $Python -ExistingRuntime ([pscustomobject]$existingRuntime) -PreferExisting $preferExisting -RootDir $root -AvoidVenv:((-not $enableVenv) -or (-not (Test-Path -LiteralPath $venvPy)))
 if (-not $pyInfo) {
     throw '未找到可用的 Python 3.12+。请先安装 Python 3.12+ 并加入 PATH：https://www.python.org/downloads/'
 }
