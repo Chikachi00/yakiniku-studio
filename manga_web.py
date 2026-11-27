@@ -73,6 +73,7 @@ class MangaRegionPatch(BaseModel):
     direction: Literal["vertical", "horizontal"] | None = None
     note: str | None = Field(default=None, max_length=1000)
     reviewed: bool | None = None
+    style_preset: str | None = Field(default=None, max_length=32)
 
 
 class MangaDrawPatch(BaseModel):
@@ -430,6 +431,10 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary
             "typefaces": [{"id": key, "label": value[0]} for key, value in manga.TYPEFACES.items()
                           if manga.typeface_path(key)],
             "recommended_style": manga.recommended_style(),
+            "region_style_presets": [
+                {"id": key, "label": value["label"]}
+                for key, value in manga.REGION_STYLE_PRESETS.items()
+            ],
         }
 
     @app.post("/api/manga/upload")
@@ -597,6 +602,32 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary
                 raise HTTPException(500, "无法应用整册样式，请检查工程文件后重试。") from error
             return _serialize_project(project_id, folder)
 
+    @lru_cache(maxsize=256)
+    def _render_thumb(path_str: str, size: int, mtime_ns: int) -> bytes:
+        from PIL import Image
+        with Image.open(path_str) as img:
+            thumb = img.convert("RGB")
+            thumb.thumbnail((132, 188), Image.Resampling.LANCZOS)
+            buf = BytesIO()
+            thumb.save(buf, format="JPEG", quality=78, optimize=True)
+            return buf.getvalue()
+
+    @app.get("/api/manga/projects/{project_id}/pages/{page_index}/thumb")
+    def get_manga_page_thumb(project_id: str, page_index: int, kind: str = Query(default="translated")):
+        if kind not in IMAGE_KINDS:
+            raise HTTPException(404, "不支持的图像类型。")
+        folder = _resolve_project(project_id)
+        if page_index < 1:
+            raise HTTPException(404, "页码无效。")
+        path = folder / f"{page_index:03}" / f"{kind}.png"
+        if not path.is_file():
+            path = folder / f"{page_index:03}" / "original.png"
+        if not path.is_file():
+            raise HTTPException(404, "该页不存在缩略图。")
+        stat = path.stat()
+        payload = _render_thumb(str(path), stat.st_size, stat.st_mtime_ns)
+        return Response(content=payload, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
     @app.get("/api/manga/projects/{project_id}/pages/{page_index}/image/{kind}")
     def get_manga_page_image(project_id: str, page_index: int, kind: str):
         if kind not in IMAGE_KINDS:
@@ -671,6 +702,7 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary
                     direction=body.direction,
                     note=body.note,
                     reviewed=body.reviewed,
+                    style_preset=body.style_preset,
                 )
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error

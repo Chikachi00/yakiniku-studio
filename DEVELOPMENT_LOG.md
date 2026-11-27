@@ -693,3 +693,14 @@
 - **验收与回归**：
   - [tests/test_manga_workbench.py](tests/test_manga_workbench.py) 新增 3 页漫画批量替换单测（验证 422 掩码异常整批原子回滚、仅重嵌勾选的 1/3 页、第 2 页逐字节与 `mtime_ns` 未变、保留 `zh_initial` 溯源与 409 修订冲突）；全量后端测试增至 **108/108 通过**（`3.33s`），前端 `tsc --noEmit && vite build` 通过（`1.97s`）。
   - 在真实 **56 页**漫画工程（`black-jack-v1-round1` 隔离副本）上通过 HTTP 实测跨页查找「我们」并仅勾选第 8、10 页批量替换：耗时 **`1.16 秒`**，仅第 8、10 页成图重嵌，其余 **54 页** `translated.png` 的 SHA-256 与 `mtime_ns` 均完全未变，整册 56 页 PDF（`27.0 MB`）导出正常。
+
+
+## 68. 2026-11-27 v1.1 顺序 3 完善：漫画页码缩略图导航与单框拟声词/旁白样式预设
+
+- **页码缩略图条**（[manga_web.py](manga_web.py)、[MangaWorkbench.tsx](web/src/MangaWorkbench.tsx)、[style.css](web/src/style.css)）：
+  - 新增 `GET /api/manga/projects/{project_id}/pages/{page_index}/thumb`，将页面图缩放至 `132×188` 以内 JPEG（按路径/大小/`mtime_ns` 内存 LRU 缓存），多页工程在工具栏下方提供可折叠的横向缩略图导航条，带当前页高亮及拦截（红）/待复核（琥珀）/已确认（绿）状态圆点，点击切页受未保存草稿保护。
+- **单框拟声词 / 旁白样式预设**（[manga.py](manga.py)、[manga_web.py](manga_web.py)、[MangaWorkbench.tsx](web/src/MangaWorkbench.tsx)）：
+  - 新增 4 套不破坏整册样式的单框预设 `REGION_STYLE_PRESETS`（`sfx_impact` 拟声词黑字粗白边、`sfx_outline` 拟声词白字粗黑边、`sfx_accent` 拟声词醒目绛红、`narration_invert` 旁白暗底白字），支持在单框编辑器中独立选择或切回「跟随整册样式」，持久化至 `pages.json` 并在 `manga.render()` 中按框覆盖字色、描边色与加粗描边宽度。
+- **验收与回归**：
+  - [tests/test_manga_workbench.py](tests/test_manga_workbench.py) 扩展缩略图尺寸/MIME 与单框 `sfx_accent` 渲染、422 非法预设校验及清空覆盖单测；全量后端测试 **108/108 通过**，前端 `tsc --noEmit && vite build` 通过（`2.03s`）。
+  - 在真实 56 页漫画（`black-jack-v1-round1` 隔离副本）实测拉取全部 56 张缩略图总耗时 **`3.62 秒`**（均体积 **`7.7 KB`**）；为第 1 页 `001-002` 应用 `sfx_accent` 后成功渲染绛红字迹且第 2 页逐字节未变。

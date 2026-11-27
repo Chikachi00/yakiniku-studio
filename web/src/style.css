@@ -789,3 +789,23 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
   .manga-search-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) }
   .manga-search-item { grid-template-columns: minmax(0, 1fr) auto }
 }
+
+
+/* Manga page thumbnail filmstrip */
+.manga-thumb-strip {
+  display: flex; gap: 8px; overflow-x: auto; padding: 8px 10px; margin-bottom: 12px;
+  background: var(--paper); border: 1px solid var(--line); border-radius: 10px;
+}
+.manga-thumb {
+  flex: none; width: 68px; display: grid; gap: 4px; padding: 4px;
+  background: var(--ground); border: 2px solid transparent; border-radius: 7px;
+  cursor: pointer; transition: border-color .12s ease, transform .12s ease;
+}
+.manga-thumb:hover { border-color: var(--lavender-edge); transform: translateY(-1px) }
+.manga-thumb.active { border-color: var(--accent); background: var(--lavender-soft) }
+.manga-thumb img { display: block; width: 100%; height: 84px; object-fit: cover; border-radius: 4px; background: var(--neutral-soft) }
+.manga-thumb-meta { display: flex; align-items: center; justify-content: space-between; font: 600 11px var(--numbers); color: var(--ink); padding: 0 2px }
+.manga-thumb-dot { width: 7px; height: 7px; border-radius: 99px; flex: none }
+.manga-thumb-dot.err { background: var(--error-ink) }
+.manga-thumb-dot.warn { background: var(--review-edge) }
+.manga-thumb-dot.ok { background: #3f7a4c }

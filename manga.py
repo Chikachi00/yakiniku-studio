@@ -46,6 +46,44 @@ TYPEFACES = {
     "kaiti": ("楷体", None, ("simkai.ttf", "STKAITI.TTF")),
 }
 DEFAULT_STYLE = dict(font="yahei", font_size=None, fill="#16131a", outline="auto", outline_color="#fcfaf7")
+REGION_STYLE_PRESETS = {
+    "sfx_impact": {
+        "label": "拟声词 · 黑字粗白边",
+        "fill": "#111111",
+        "outline": "always",
+        "outline_color": "#ffffff",
+        "stroke_divisor": 9,
+        "min_stroke": 2,
+        "max_stroke": 5,
+    },
+    "sfx_outline": {
+        "label": "拟声词 · 白字粗黑边",
+        "fill": "#ffffff",
+        "outline": "always",
+        "outline_color": "#111111",
+        "stroke_divisor": 9,
+        "min_stroke": 2,
+        "max_stroke": 5,
+    },
+    "sfx_accent": {
+        "label": "拟声词 · 醒目绛红",
+        "fill": "#b32433",
+        "outline": "always",
+        "outline_color": "#ffffff",
+        "stroke_divisor": 9,
+        "min_stroke": 2,
+        "max_stroke": 5,
+    },
+    "narration_invert": {
+        "label": "旁白 · 暗底白字",
+        "fill": "#fffaf2",
+        "outline": "always",
+        "outline_color": "#1c161d",
+        "stroke_divisor": 12,
+        "min_stroke": 2,
+        "max_stroke": 4,
+    },
+}
 CJK = r"\u3040-\u30ff\u3400-\u9fff"
 LINE_CLOSERS = frozenset("、。，．！？!?：；）】》〉」』’”％…~～")
 LINE_OPENERS = frozenset("（【《〈「『‘“([")
@@ -844,11 +882,19 @@ def extract_pdf_pages(pdf_path, out_dir, *, start_page=1, end_page=None, target_
         doc.close()
 
 
-def apply_region_edit(region, *, ja=None, zh=None, enabled=None, direction=None, note=None, reviewed=None):
+def apply_region_edit(region, *, ja=None, zh=None, enabled=None, direction=None, note=None, reviewed=None, style_preset=None):
     if direction is not None:
         if direction not in ("vertical", "horizontal"):
             raise ValueError("排版方向仅支持 vertical 或 horizontal。")
         region["direction"] = direction
+    if style_preset is not None:
+        cleaned_preset = str(style_preset).strip()
+        if not cleaned_preset:
+            region.pop("style_preset", None)
+        elif cleaned_preset not in REGION_STYLE_PRESETS:
+            raise ValueError(f"不支持的单框样式预设：{cleaned_preset}")
+        else:
+            region["style_preset"] = cleaned_preset
     if ja is not None:
         if "ja_initial" not in region and ja != region.get("ja", ""):
             region["ja_initial"] = region.get("ja", "")
@@ -1066,16 +1112,28 @@ def render(folder, font_path, *, page_index=None, page_indices=None, project=Non
                 blocked.append(dict(id=key, kind="layout_risk", reason="嵌字框偏离原字迹，已保留原图。请在原图重画文字框。"))
                 continue
             canvas[y:bottom, x:right] = _inpaint_region(canvas[y:bottom, x:right], mask)
-            outlined = lettering["outline"] == "always" or (
-                lettering["outline"] == "auto" and region.get("manual_mask") == "light")
-            overlay.append((layout_mode, region["text_box"], fit, outlined))
+            preset_key = region.get("style_preset")
+            preset = REGION_STYLE_PRESETS.get(preset_key) if preset_key else None
+            if preset:
+                reg_fill = preset["fill"]
+                reg_outline = True
+                reg_outline_color = preset["outline_color"]
+                reg_stroke_spec = (preset["min_stroke"], preset["max_stroke"], preset["stroke_divisor"])
+            else:
+                reg_fill = lettering["fill"]
+                reg_outline = lettering["outline"] == "always" or (
+                    lettering["outline"] == "auto" and region.get("manual_mask") == "light")
+                reg_outline_color = lettering["outline_color"]
+                reg_stroke_spec = (1, 3, 15)
+            overlay.append((layout_mode, region["text_box"], fit, reg_fill, reg_outline, reg_outline_color, reg_stroke_spec))
         result = Image.fromarray(canvas)
         result.save(output_page / "clean.png")
         draw = ImageDraw.Draw(result)
-        for mode, (left, top, right, bottom), fit, outlined in overlay:
-            style = {"fill": lettering["fill"], "anchor": "mt"}
+        for mode, (left, top, right, bottom), fit, reg_fill, outlined, reg_outline_color, stroke_spec in overlay:
+            style = {"fill": reg_fill, "anchor": "mt"}
             if outlined:
-                style.update(stroke_width=min(3, max(1, fit[1].size // 15)), stroke_fill=lettering["outline_color"])
+                min_s, max_s, div_s = stroke_spec
+                style.update(stroke_width=min(max_s, max(min_s, fit[1].size // div_s)), stroke_fill=reg_outline_color)
             if mode == "vertical":
                 columns, font, step_y, col_advance = fit
                 total_w = col_advance * len(columns)

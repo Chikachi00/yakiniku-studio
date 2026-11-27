@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import {
   BookMarked, BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
-  CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen, Keyboard,
+  CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen, Keyboard, LayoutGrid,
   Plus, RefreshCw, Save, Search, Type, Upload, X,
 } from 'lucide-react'
 import { boxPosition, MangaRegionDrawing } from './MangaRegionDrawing'
@@ -57,6 +57,7 @@ type MangaLibrary = {
   ready: boolean
   typefaces?: MangaTypeface[]
   recommended_style?: MangaStyle
+  region_style_presets?: { id: string; label: string }[]
 }
 type MangaRegion = {
   id: string
@@ -82,6 +83,7 @@ type MangaRegion = {
   reviewed_at?: string
   manual_mask?: 'dark' | 'light'
   split_from?: string
+  style_preset?: string
 }
 type MangaPage = {
   index: number
@@ -185,6 +187,7 @@ export function MangaWorkbench({
   const [leftPane, setLeftPane] = useState<LeftPane>('original')
   const [rightPane, setRightPane] = useState<RightPane>('translated')
   const [showBoxes, setShowBoxes] = useState(true)
+  const [showThumbs, setShowThumbs] = useState(true)
   const [renderTick, setRenderTick] = useState(0)
   const [drawing, setDrawing] = useState<Drawing | null>(null)
   const [showMask, setShowMask] = useState(false)
@@ -194,6 +197,7 @@ export function MangaWorkbench({
   const [draftZh, setDraftZh] = useState('')
   const [draftNote, setDraftNote] = useState('')
   const [draftDir, setDraftDir] = useState<'vertical' | 'horizontal'>('vertical')
+  const [draftStylePreset, setDraftStylePreset] = useState('')
   const [draftEnabled, setDraftEnabled] = useState(true)
   const [draftReviewed, setDraftReviewed] = useState(false)
 
@@ -242,6 +246,7 @@ export function MangaWorkbench({
     draftZh !== (selectedRegion.zh || '') ||
     draftNote !== (selectedRegion.note || '') ||
     draftDir !== (selectedRegion.direction || 'vertical') ||
+    draftStylePreset !== (selectedRegion.style_preset || '') ||
     draftEnabled !== Boolean(selectedRegion.enabled) ||
     draftReviewed !== Boolean(selectedRegion.reviewed)
   ))
@@ -275,6 +280,7 @@ export function MangaWorkbench({
       setDraftZh('')
       setDraftNote('')
       setDraftDir('vertical')
+      setDraftStylePreset('')
       setDraftEnabled(false)
       setDraftReviewed(false)
       return
@@ -283,6 +289,7 @@ export function MangaWorkbench({
     setDraftZh(region.zh || '')
     setDraftNote(region.note || '')
     setDraftDir(region.direction || 'vertical')
+    setDraftStylePreset(region.style_preset || '')
     setDraftEnabled(Boolean(region.enabled))
     setDraftReviewed(Boolean(region.reviewed))
   }
@@ -524,6 +531,7 @@ export function MangaWorkbench({
         zh: draftZh,
         note: draftNote,
         direction: draftDir,
+        style_preset: draftStylePreset,
         enabled: draftEnabled,
         reviewed: nextReviewed,
       })
@@ -1053,11 +1061,41 @@ export function MangaWorkbench({
             <button type="button" className={`tag ${showBoxes ? 'active' : ''}`} onClick={() => setShowBoxes((v) => !v)}>
               {showBoxes ? <Eye size={14}/> : <EyeOff size={14}/>} {showBoxes ? '隐藏气泡框' : '显示气泡框'}
             </button>
+            {project.pages.length > 1 && <button type="button" className={`tag ${showThumbs ? 'active' : ''}`}
+              aria-pressed={showThumbs} onClick={() => setShowThumbs((v) => !v)}>
+              <LayoutGrid size={14}/> 缩略图
+            </button>}
             <button type="button" className="secondary" disabled={busy || loading || Boolean(drawing || styleDraft)} onClick={() => beginDrawing('add')}>
               <Plus size={15}/> 补框
             </button>
           </div>
         </div>
+
+        {showThumbs && project.pages.length > 1 && <div className="manga-thumb-strip" role="navigation" aria-label="页码缩略图导航">
+          {project.pages.map((p) => {
+            const pBlocked = p.regions.some((r) => blockedMap.has(r.id))
+            const pReview = p.regions.some((r) => reviewIds.has(r.id))
+            const pDone = p.regions.length > 0 && p.regions.every((r) => r.reviewed)
+            const active = p.index === pageIndex
+            const thumbSrc = `/api/manga/projects/${project.id}/pages/${p.index}/thumb?kind=${rightPane}&v=${encodeURIComponent(imgVersion)}`
+            return <button
+              key={p.index}
+              type="button"
+              className={`manga-thumb ${active ? 'active' : ''}`}
+              aria-current={active ? 'page' : undefined}
+              title={`第 ${p.index} 页 · ${p.file}`}
+              onClick={() => jumpToPage(p.index)}
+            >
+              <img src={thumbSrc} alt={`第 ${p.index} 页缩略图`} loading="lazy" draggable={false}/>
+              <span className="manga-thumb-meta">
+                <strong>P{p.index}</strong>
+                {pBlocked ? <span className="manga-thumb-dot err" title="含拦截框"/>
+                  : pReview ? <span className="manga-thumb-dot warn" title="含待复核"/>
+                  : pDone ? <span className="manga-thumb-dot ok" title="本页已确认"/> : null}
+              </span>
+            </button>
+          })}
+        </div>}
 
         {drawing && <div className="manga-draw-tools" role="group" aria-label="画框工具">
           <span role="status">{drawing.action === 'split' ? '按阅读顺序在原图上拖出两个文字框' : '在原图上拖出文字框'}（{drawing.boxes.length}/{neededBoxes}）</span>
@@ -1200,10 +1238,22 @@ export function MangaWorkbench({
                     </select>
                   </label>
                   <label className="manga-field">
-                    <span>校对备注</span>
-                    <input type="text" value={draftNote} placeholder="可选备注" onChange={(e) => setDraftNote(e.target.value)}/>
+                    <span>单框样式（拟声词/旁白）</span>
+                    <select aria-label="单框样式" value={draftStylePreset} onChange={(e) => setDraftStylePreset(e.target.value)}>
+                      <option value="">跟随整册样式</option>
+                      {(library.region_style_presets ?? [
+                        { id: 'sfx_impact', label: '拟声词 · 黑字粗白边' },
+                        { id: 'sfx_outline', label: '拟声词 · 白字粗黑边' },
+                        { id: 'sfx_accent', label: '拟声词 · 醒目绛红' },
+                        { id: 'narration_invert', label: '旁白 · 暗底白字' },
+                      ]).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+                    </select>
                   </label>
                 </div>
+                <label className="manga-field">
+                  <span>校对备注</span>
+                  <input type="text" value={draftNote} placeholder="可选备注" onChange={(e) => setDraftNote(e.target.value)}/>
+                </label>
                 <div className="manga-checks">
                   <label><input type="checkbox" checked={draftEnabled} onChange={(e) => setDraftEnabled(e.target.checked)}/> 启用清字与嵌字</label>
                   <label><input type="checkbox" checked={draftReviewed} onChange={(e) => setDraftReviewed(e.target.checked)}/> 已人工确认完成</label>

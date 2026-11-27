@@ -526,6 +526,51 @@ class MangaWorkbenchTests(unittest.TestCase):
                 with self.assertRaises(HTTPError) as stale:
                     post_batch({"revision": rev, "updates": updates})
                 self.assertEqual(stale.exception.code, 409)
+
+                # Page thumbnail endpoint returns a lightweight JPEG <= 132x188
+                with client.open(f"{base}/api/manga/projects/three-page-book/pages/1/thumb") as resp:
+                    self.assertEqual(resp.headers.get_content_type(), "image/jpeg")
+                    with Image.open(BytesIO(resp.read())) as thumb:
+                        self.assertLessEqual(thumb.width, 132)
+                        self.assertLessEqual(thumb.height, 188)
+
+                # Per-region SFX style preset renders crimson fill on page 1 without altering page 2
+                rev2 = res["revision"]
+                sfx_req = Request(
+                    f"{base}/api/manga/projects/three-page-book/pages/1/regions/001-001",
+                    data=json.dumps({"revision": rev2, "style_preset": "sfx_accent"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="PUT",
+                )
+                with client.open(sfx_req) as resp:
+                    sfx_res = json.load(resp)
+                self.assertEqual(sfx_res["region"]["style_preset"], "sfx_accent")
+                with Image.open(proj_dir / "001/translated.png") as im:
+                    pixels = np.asarray(im)
+                    # sfx_accent fill is #b32433 (179, 36, 51)
+                    self.assertTrue(np.any((pixels[:, :, 0] > 150) & (pixels[:, :, 1] < 65) & (pixels[:, :, 2] < 80)))
+                self.assertEqual((proj_dir / "002/translated.png").read_bytes(), p2_before)
+
+                # Invalid style preset rejected with 422; empty string clears override
+                bad_sfx = Request(
+                    f"{base}/api/manga/projects/three-page-book/pages/1/regions/001-001",
+                    data=json.dumps({"revision": sfx_res["revision"], "style_preset": "unknown_sfx"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="PUT",
+                )
+                with self.assertRaises(HTTPError) as bad_ctx:
+                    client.open(bad_sfx)
+                self.assertEqual(bad_ctx.exception.code, 422)
+
+                clear_sfx = Request(
+                    f"{base}/api/manga/projects/three-page-book/pages/1/regions/001-001",
+                    data=json.dumps({"revision": sfx_res["revision"], "style_preset": ""}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="PUT",
+                )
+                with client.open(clear_sfx) as resp:
+                    cleared = json.load(resp)
+                self.assertNotIn("style_preset", cleared["region"])
             finally:
                 server.should_exit = True
                 thread.join(timeout=5)
