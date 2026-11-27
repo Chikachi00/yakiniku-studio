@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, Keyboard, Maximize2, Pause, Play, Plus, RotateCcw, Save, Scissors, Search, SkipBack, SkipForward, Type, Volume2, VolumeX, X } from 'lucide-react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, Keyboard, Maximize2, Pause, Play, Plus, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Type, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -20,6 +20,7 @@ import { MangaWorkbench } from './MangaWorkbench'
 import { GlossaryLibrary } from './GlossaryLibrary'
 import type { SharedGlossary } from './GlossaryLibrary'
 import { JobsPanel } from './JobsPanel'
+import { EnvDoctorPanel } from './EnvDoctorPanel'
 
 type Media = { id: string; name: string; audio_only: boolean }
 type Summary = { id: string; media: string | null; name: string; start: number; end: number; model: string; audio_only: boolean; audio_track: number }
@@ -119,7 +120,7 @@ function App() {
   const [newSeries, setNewSeries] = useState('')
   const [newGlossaryId, setNewGlossaryId] = useState('')
   const [sharedGlossaries, setSharedGlossaries] = useState<SharedGlossary[]>([])
-  const [utilityDrawer, setUtilityDrawer] = useState<'none' | 'glossary' | 'jobs'>('none')
+  const [utilityDrawer, setUtilityDrawer] = useState<'none' | 'glossary' | 'jobs' | 'doctor'>('none')
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [mangaTargetProject, setMangaTargetProject] = useState<string>('')
   const video = useRef<HTMLVideoElement>(null)
@@ -686,9 +687,15 @@ function App() {
           onClick={() => setUtilityDrawer((cur) => cur === 'jobs' ? 'none' : 'jobs')}>
           <Activity size={14}/> 任务日志{pendingJobsCount > 0 && <span>{pendingJobsCount}</span>}
         </button>
+        <button type="button" className={utilityDrawer === 'doctor' ? 'top-tool on' : 'top-tool'}
+          aria-expanded={utilityDrawer === 'doctor'}
+          onClick={() => setUtilityDrawer((cur) => cur === 'doctor' ? 'none' : 'doctor')}>
+          <ShieldCheck size={14}/> 环境自检
+        </button>
       </div>
       <div className="mode"><i/> 本地工作区</div>
     </header>
+    {utilityDrawer === 'doctor' && <EnvDoctorPanel onClose={() => setUtilityDrawer('none')}/>}
     {utilityDrawer === 'glossary' && <GlossaryLibrary
       onClose={() => setUtilityDrawer('none')}
       onChanged={(next) => {

@@ -6,7 +6,8 @@ if ($args.Count -gt 0 -and ($args[0] -eq 'gemini-audio-review' -or $geminiBatch)
 }
 
 $config = Join-Path $root 'data/cache/runtime.json'
-$python = $null
+$venvPy = Join-Path $root '.venv/Scripts/python.exe'
+$python = if (Test-Path -LiteralPath $venvPy -PathType Leaf) { $venvPy } else { $null }
 if (Test-Path -LiteralPath $config) {
     try {
         $local = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -18,7 +19,7 @@ if (Test-Path -LiteralPath $config) {
                 Write-Warning "runtime.json 中的 ffmpeg 路径无效（$ff），将使用系统 PATH 中的 ffmpeg。"
             }
         }
-        if ($local.python) {
+        if (!$python -and $local.python) {
             $py = [string]$local.python
             if ((($py -match '[/\\:]') -and (Test-Path -LiteralPath $py -PathType Leaf)) -or (-not ($py -match '[/\\:]') -and (Get-Command $py -ErrorAction SilentlyContinue))) {
                 $python = $py
@@ -30,10 +31,7 @@ if (Test-Path -LiteralPath $config) {
         Write-Warning "无法解析 $config，将回退到默认 Python：$($_.Exception.Message)"
     }
 }
-if (!$python) {
-    $venvPy = Join-Path $root '.venv/Scripts/python.exe'
-    $python = if (Test-Path -LiteralPath $venvPy -PathType Leaf) { $venvPy } else { 'python' }
-}
+if (!$python) { $python = 'python' }
 
 $libs = Join-Path $root 'data/cache/asr-libs'
 $scriptFile = Join-Path $root 'subtitles.py'

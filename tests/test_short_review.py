@@ -1,6 +1,13 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from subtitles import dedupe_chunk_cues, plausible_short_text, short_review_windows, speech_in_window
+import numpy as np
+
+import subtitles
+from subtitles import dedupe_chunk_cues, plausible_short_text, short_review_windows, speech_in_window, validate
 
 
 class ShortReviewTests(unittest.TestCase):
@@ -48,3 +55,80 @@ class ShortReviewTests(unittest.TestCase):
         self.assertEqual(cleaned[1]["end_ms"], 303660)
         self.assertNotIn("やばいよ", cleaned[1]["ja"])
         self.assertIn("今川焼き", cleaned[1]["ja"])
+
+    def test_dedupe_chunk_cues_preserves_distinct_overlapping_short_reply(self):
+        raw = [
+            dict(id="u0001", start_ms=1000, end_ms=4000, ja="今川焼きが食べたい", words=[]),
+            dict(id="u0002", start_ms=2500, end_ms=3500, ja="私も", words=[]),
+        ]
+        cleaned = dedupe_chunk_cues(raw)
+        self.assertEqual([c["ja"] for c in cleaned], ["今川焼きが食べたい", "私も"])
+        self.assertEqual([c["id"] for c in cleaned], ["u0001", "u0002"])
+        validate(cleaned)
+
+    def test_chunked_transcribe_persists_completed_chunks_and_resumes_after_interrupt(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            media = root / "long.wav"
+            media.write_bytes(b"RIFF" + b"\x00" * 64)
+            ckpt = root / "chunks"
+            calls = []
+
+            class FakeWhisper:
+                def __init__(self, *_a, **_kw):
+                    pass
+
+                def transcribe(self, samples, **_kw):
+                    idx = len(calls)
+                    calls.append(idx)
+                    if idx == 1 and not (ckpt / "allow_chunk1").is_file():
+                        raise RuntimeError("Simulated crash at chunk 2")
+                    seg = SimpleNamespace(
+                        start=10.0,
+                        end=12.0,
+                        text=f"発話{idx}",
+                        avg_logprob=-0.2,
+                        no_speech_prob=0.05,
+                        words=[],
+                    )
+                    return [seg], SimpleNamespace(duration=300.0)
+
+            args = SimpleNamespace(
+                video=media,
+                out=root / "out1",
+                model="small",
+                ffmpeg="ffmpeg",
+                track=0,
+                start=0.0,
+                duration=2000.0,  # > 1800s => long_audio with 7 x 300s chunks
+                prompt="",
+                glossary=None,
+                checkpoint_dir=ckpt,
+                word_timestamps=True,
+                device="cpu",
+                threads=2,
+            )
+
+            with patch.dict("sys.modules", {"faster_whisper": SimpleNamespace(WhisperModel=FakeWhisper)}), \
+                 patch.object(subtitles, "read_audio", return_value=np.ones(16000, dtype=np.float32)):
+                with self.assertRaises(RuntimeError):
+                    subtitles.transcribe(args)
+
+                # Chunk 0 checkpoint must already be persisted on disk
+                saved_chunks = sorted(ckpt.glob("chunk-*.json"))
+                self.assertEqual(len(saved_chunks), 1)
+                self.assertEqual(saved_chunks[0].name, "chunk-0000-0.json")
+                mtime_before = saved_chunks[0].stat().st_mtime_ns
+
+                # Resume into a fresh output dir with the same checkpoint_dir
+                (ckpt / "allow_chunk1").write_text("ok", encoding="utf-8")
+                args.out = root / "out2"
+                calls.clear()
+                subtitles.transcribe(args)
+
+                # Chunk 0 was reused (NOT re-transcribed); only the remaining 6 chunks ran
+                self.assertEqual(len(calls), 6)
+                self.assertEqual(saved_chunks[0].stat().st_mtime_ns, mtime_before)
+                source = subtitles.read(args.out / "source.ja.json")
+                self.assertEqual(len(source["cues"]), 7)
+                self.assertEqual(source["cues"][0]["ja"], "発話0")

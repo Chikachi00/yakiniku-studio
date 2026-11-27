@@ -145,19 +145,27 @@ def translate(complete, request, *, enforce_terms=False, kind="subtitle"):
         prompt = "\n\n".join(filter(None, [prefix, instruction, cue["ja"]]))
         zh, truncated = complete(prompt)
         missing = sum(normalized(term["zh"]) not in normalized(zh) for term in terms) if enforce_terms else 0
-        missing += sum(not rule[3].search(zh) for rule in common)
+        missing += sum(
+            (not rule[3].search(zh)) or (bool(rule[4].search(zh)) and not rule[5].search(source))
+            for rule in common
+        )
         if missing:
             retry, retry_truncated = complete(
                 f"参考下面的专名译法，译文应按原样写出这些简中词语。\n{references}\n\n{instruction}\n\n{cue['ja']}")
             retry_missing = sum(normalized(term["zh"]) not in normalized(retry) for term in terms) if enforce_terms else 0
-            retry_missing += sum(not rule[3].search(retry) for rule in common)
+            retry_missing += sum(
+                (not rule[3].search(retry)) or (bool(rule[4].search(retry)) and not rule[5].search(source))
+                for rule in common
+            )
             if retry and not retry_truncated and retry_missing < missing:
                 zh, truncated = retry, False
         note = []
         for _pattern, ja_word, zh_word, accepted, confusion, exception in common:
-            if not accepted.search(zh) and not exception.search(source):
+            has_confusion = bool(confusion.search(zh) and not exception.search(source))
+            if not accepted.search(zh) and has_confusion:
                 zh = confusion.sub(zh_word, zh)
-            if not accepted.search(zh):
+                has_confusion = bool(confusion.search(zh) and not exception.search(source))
+            if not accepted.search(zh) or has_confusion:
                 note.append(f"「{ja_word}」的译法待复核。")
         if reversal := reversed_possibility(cue["ja"], zh):
             start, correction = reversal
@@ -208,9 +216,11 @@ def translate_manga_with_context(complete, cue, *, prev_ja="", next_ja="", gloss
     zh, truncated = complete("\n\n".join(sections))
     note = []
     for _pattern, ja_word, zh_word, accepted, confusion, exception in common:
-        if not accepted.search(zh) and not exception.search(source):
+        has_confusion = bool(confusion.search(zh) and not exception.search(source))
+        if not accepted.search(zh) and has_confusion:
             zh = confusion.sub(zh_word, zh)
-        if not accepted.search(zh):
+            has_confusion = bool(confusion.search(zh) and not exception.search(source))
+        if not accepted.search(zh) or has_confusion:
             note.append(f"「{ja_word}」的译法待复核。")
     if reversal := reversed_possibility(cue["ja"], zh):
         start, correction = reversal

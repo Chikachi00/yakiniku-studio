@@ -14,6 +14,10 @@ function Test-PythonCandidate {
 
 function Resolve-DoctorPython {
     param([string]$RootDir, [string]$RuntimePath)
+    $venvPy = Join-Path $RootDir '.venv/Scripts/python.exe'
+    if (Test-Path -LiteralPath $venvPy -PathType Leaf) {
+        return @($venvPy)
+    }
     if (Test-Path -LiteralPath $RuntimePath) {
         try {
             $cfg = Get-Content -LiteralPath $RuntimePath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -29,10 +33,6 @@ function Resolve-DoctorPython {
         } catch {
             # Let env_doctor.py report malformed runtime.json cleanly.
         }
-    }
-    $venvPy = Join-Path $RootDir '.venv/Scripts/python.exe'
-    if (Test-Path -LiteralPath $venvPy) {
-        return @($venvPy)
     }
     if (Get-Command 'py' -ErrorAction SilentlyContinue) {
         if (Test-PythonCandidate 'py' @('-3.12')) { return @('py', '-3.12') }

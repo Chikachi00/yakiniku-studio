@@ -5,6 +5,10 @@ $runtimeConfig = Join-Path $cache 'runtime.json'
 
 function Resolve-LauncherPython {
     param([string]$RootDir, [string]$RuntimePath)
+    $venvPy = Join-Path $RootDir '.venv/Scripts/python.exe'
+    if (Test-Path -LiteralPath $venvPy -PathType Leaf) {
+        return $venvPy
+    }
     if (Test-Path -LiteralPath $RuntimePath) {
         try {
             $runtime = Get-Content -LiteralPath $RuntimePath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -21,10 +25,6 @@ function Resolve-LauncherPython {
         } catch {
             Write-Warning "无法解析 $RuntimePath，将回退到默认 Python：$($_.Exception.Message)"
         }
-    }
-    $venvPy = Join-Path $RootDir '.venv/Scripts/python.exe'
-    if (Test-Path -LiteralPath $venvPy -PathType Leaf) {
-        return $venvPy
     }
     return 'python'
 }

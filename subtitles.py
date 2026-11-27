@@ -1,11 +1,13 @@
 """Build editable Japanese, Chinese and bilingual subtitles on the original timeline."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -14,7 +16,7 @@ import wave
 
 import gemini_audio
 from gemini_api import configured_key
-from glossary import local_correction, matching_terms, parse_glossary, read_glossary, recognition_prompt
+from glossary import local_correction, matching_terms, normalized, parse_glossary, read_glossary, recognition_prompt
 
 
 def read(path):
@@ -111,8 +113,44 @@ def gemini_audio_review(a):
     print(destination)
 
 
+SEAM_PUNCT = re.compile(r"[\s\-。、，．.,!?！？…「」『』()（）・ー―—~～]+")
+
+
+def _seam_norm(text):
+    return SEAM_PUNCT.sub("", normalized(text))
+
+
+def _is_seam_duplicate(prev_ja, cur_ja):
+    p, c = _seam_norm(prev_ja), _seam_norm(cur_ja)
+    if not p or not c:
+        return False
+    if c == p:
+        return True
+    if len(c) >= 2 and (p.endswith(c) or p.startswith(c)):
+        return True
+    if len(c) >= 3 and (c in p or p in c):
+        return True
+    return SequenceMatcher(None, p, c).ratio() >= 0.72
+
+
+def _overlapping_prefix_is_duplicate(prev_ja, row, cut_ms):
+    prev_norm = _seam_norm(prev_ja)
+    if not prev_norm:
+        return False
+    overlap_words = [w for w in row.get("words", []) if w["start_ms"] < cut_ms]
+    if not overlap_words:
+        return False
+    prefix_norm = _seam_norm("".join(w["text"] for w in overlap_words))
+    if len(prefix_norm) < 2:
+        return False
+    if prev_norm.endswith(prefix_norm) or prefix_norm in prev_norm:
+        return True
+    tail = prev_norm[-(len(prefix_norm) + 4):]
+    return SequenceMatcher(None, tail, prefix_norm).ratio() >= 0.68
+
+
 def dedupe_chunk_cues(rows):
-    """Sort chunked cues, remove or trim 5-minute seam overlaps, and assign monotonic IDs."""
+    """Sort chunked cues, remove or trim duplicate 5-minute seam overlaps, keep distinct replies, and renumber IDs."""
     ordered = sorted(rows, key=lambda row: (row["start_ms"], row["end_ms"]))
     kept = []
     for raw in ordered:
@@ -121,28 +159,43 @@ def dedupe_chunk_cues(rows):
             prev = kept[-1]
             overlap = min(prev["end_ms"], row["end_ms"]) - row["start_ms"]
             dur = max(1, row["end_ms"] - row["start_ms"])
-            if row["end_ms"] <= prev["end_ms"]:
-                continue
-            if overlap >= dur * 0.55 and (row["ja"] in prev["ja"] or prev["ja"] in row["ja"]):
-                continue
-            cut_ms = prev["end_ms"]
-            words = [
-                dict(w, start_ms=max(cut_ms, w["start_ms"]))
-                for w in row.get("words", [])
-                if w["end_ms"] > cut_ms and w["end_ms"] > max(cut_ms, w["start_ms"])
-            ]
-            if words:
-                trimmed_ja = "".join(w["text"] for w in words).strip()
-                if trimmed_ja:
-                    row["ja"] = trimmed_ja
-                row["words"] = words
-            row["start_ms"] = cut_ms
-            if row["end_ms"] <= row["start_ms"] or not row["ja"].strip():
-                continue
+            if _is_seam_duplicate(prev["ja"], row["ja"]):
+                if row["end_ms"] <= prev["end_ms"] or overlap >= dur * 0.55:
+                    continue
+            if _overlapping_prefix_is_duplicate(prev["ja"], row, prev["end_ms"]):
+                cut_ms = prev["end_ms"]
+                words = [
+                    dict(w, start_ms=max(cut_ms, w["start_ms"]))
+                    for w in row.get("words", [])
+                    if w["end_ms"] > cut_ms and w["end_ms"] > max(cut_ms, w["start_ms"])
+                ]
+                if words:
+                    trimmed_ja = "".join(w["text"] for w in words).strip()
+                    if trimmed_ja:
+                        row["ja"] = trimmed_ja
+                    row["words"] = words
+                row["start_ms"] = cut_ms
+                if row["end_ms"] <= row["start_ms"] or not row["ja"].strip():
+                    continue
         kept.append(row)
     for index, row in enumerate(kept, 1):
         row["id"] = f"u{index:04}"
     return kept
+
+
+def _chunk_checkpoint_manifest(a, offset, prompt):
+    return dict(
+        schema=1,
+        media=a.video.name,
+        media_size=a.video.stat().st_size,
+        audio_track=a.track,
+        start_ms=offset,
+        duration=a.duration,
+        model=Path(a.model).name,
+        prompt=prompt,
+        word_timestamps=bool(a.word_timestamps),
+        block_seconds=TRANSCRIPTION_BLOCK_SECONDS,
+    )
 
 
 def transcribe(a):
@@ -157,33 +210,62 @@ def transcribe(a):
     offset = round(a.start * 1000)
     terms = parse_glossary(read_glossary(a.glossary)) if getattr(a, "glossary", None) else []
     prompt = " ".join(filter(None, [a.prompt, recognition_prompt(terms)]))
-    model = WhisperModel(a.model, device=a.device,
-                         compute_type="int8" if a.device == "cpu" else "int8_float16",
-                         cpu_threads=a.threads)
     long_audio = a.duration is not None and a.duration > LONG_AUDIO_SECONDS
-    starts = range(0, math.ceil(a.duration), TRANSCRIPTION_BLOCK_SECONDS) if long_audio else (0,)
+    starts = list(range(0, math.ceil(a.duration), TRANSCRIPTION_BLOCK_SECONDS)) if long_audio else [0]
+    checkpoint_dir = getattr(a, "checkpoint_dir", None)
+    if checkpoint_dir is not None:
+        checkpoint_dir = Path(checkpoint_dir)
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        manifest = _chunk_checkpoint_manifest(a, offset, prompt)
+        manifest_path = checkpoint_dir / "manifest.json"
+        if manifest_path.is_file():
+            existing_manifest = read(manifest_path)
+            if existing_manifest != manifest:
+                raise ValueError("Transcription checkpoint directory does not match this request")
+        else:
+            save(manifest_path, manifest)
+
+    model = None
     rows = []
     duration_ms = 0
-    for first in starts:
+    for chunk_index, first in enumerate(starts):
+        chunk_file = checkpoint_dir / f"chunk-{chunk_index:04d}-{first}.json" if checkpoint_dir is not None else None
+        if chunk_file is not None and chunk_file.is_file():
+            cached = read(chunk_file)
+            if cached.get("first") == first and isinstance(cached.get("cues"), list):
+                duration_ms = max(duration_ms, int(cached.get("duration_ms", 0)))
+                rows.extend(cached["cues"])
+                continue
         last = min(first + TRANSCRIPTION_BLOCK_SECONDS, a.duration) if long_audio else a.duration
         left = max(0, first - 3) if long_audio else 0
         right = min(a.duration, last + 3) if long_audio else last
         samples = read_audio(a.video, a.ffmpeg, a.track, a.start + left, None if right is None else right - left)
         if not samples.size:
+            if chunk_file is not None:
+                save(chunk_file, dict(first=first, last=last, duration_ms=0, cues=[]))
             continue
+        if model is None:
+            model = WhisperModel(a.model, device=a.device,
+                                 compute_type="int8" if a.device == "cpu" else "int8_float16",
+                                 cpu_threads=a.threads)
         block_offset = offset + round(left * 1000)
         segments, info = model.transcribe(samples, language="ja", task="transcribe", beam_size=5,
                                           vad_filter=True, word_timestamps=a.word_timestamps,
                                           condition_on_previous_text=False, initial_prompt=prompt)
-        duration_ms = max(duration_ms, round((left + info.duration) * 1000))
+        chunk_duration_ms = round((left + info.duration) * 1000)
+        duration_ms = max(duration_ms, chunk_duration_ms)
+        chunk_rows = []
         for seg in segments:
             if not seg.text.strip() or (long_audio and not first <= left + (seg.start + seg.end) / 2 < last):
                 continue
-            rows.append(dict(id=f"u{len(rows)+1:04}", start_ms=block_offset+round(seg.start*1000),
-                             end_ms=block_offset+round(seg.end*1000), ja=seg.text.strip(),
-                             avg_logprob=seg.avg_logprob, no_speech_prob=seg.no_speech_prob,
-                             words=[dict(text=w.word, start_ms=block_offset+round(w.start*1000),
-                                         end_ms=block_offset+round(w.end*1000)) for w in seg.words or []]))
+            chunk_rows.append(dict(id=f"u{len(rows)+len(chunk_rows)+1:04}", start_ms=block_offset+round(seg.start*1000),
+                                   end_ms=block_offset+round(seg.end*1000), ja=seg.text.strip(),
+                                   avg_logprob=seg.avg_logprob, no_speech_prob=seg.no_speech_prob,
+                                   words=[dict(text=w.word, start_ms=block_offset+round(w.start*1000),
+                                               end_ms=block_offset+round(w.end*1000)) for w in seg.words or []]))
+        if chunk_file is not None:
+            save(chunk_file, dict(first=first, last=last, duration_ms=chunk_duration_ms, cues=chunk_rows))
+        rows.extend(chunk_rows)
     if long_audio:
         rows = dedupe_chunk_cues(rows)
     validate(rows)
@@ -684,6 +766,7 @@ def main():
     st.add_argument("--duration", type=float)
     st.add_argument("--prompt", default="")
     st.add_argument("--glossary", type=Path, help="Per-video Japanese/Chinese terminology TSV")
+    st.add_argument("--checkpoint-dir", type=Path, help="Directory for per-chunk transcription checkpoints (resumable)")
     st.add_argument("--no-word-timestamps", dest="word_timestamps", action="store_false",
                     help="Keep cue timestamps without running word alignment")
     st.add_argument("--device", choices=["cpu","cuda"], default="cpu")

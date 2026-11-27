@@ -739,3 +739,26 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
   .utility-drawer { padding: 12px }
   .top-tool { height: 28px; padding: 0 7px; font-size: 11px }
 }
+
+
+/* Read-only EnvDoctorPanel styles */
+.env-ready-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 12px 0 }
+.env-ready-card {
+  display: flex; align-items: center; justify-content: space-between; padding: 9px 12px;
+  border-radius: 8px; border: 1px solid var(--line); background: var(--ground); font-size: 13px;
+}
+.env-ready-card.ok { background: #e3f1e5; border-color: #b4d8b9; color: #24532e }
+.env-ready-card.pending { background: var(--review-bg); border-color: var(--review-edge); color: var(--review-ink) }
+.env-ready-card span { font-size: 12px; font-weight: 700 }
+.env-check-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px }
+.env-check-group { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--ground) }
+.env-check-group h3 { margin: 0 0 8px; font-size: 13px; color: var(--plum) }
+.env-check-group ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px }
+.env-item { display: grid; gap: 2px; font-size: 12px }
+.env-item-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px }
+.env-item.status-ok svg { color: #3f7a4c }
+.env-item.status-warn svg { color: var(--review-ink) }
+.env-item.status-fail svg { color: var(--error-ink) }
+.env-item.status-info svg { color: var(--muted) }
+.env-item-main span { color: var(--muted); overflow-wrap: anywhere }
+.env-item-fix { color: var(--review-ink); padding-left: 20px; font-size: 11px; overflow-wrap: anywhere }

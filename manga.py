@@ -349,6 +349,14 @@ def normalize_ocr(text):
     text = re.sub(r"([…!?！？])\s*1\s*([!！])", r"\1!\2", text)
     text = re.sub(r"(?<!\|)\|\s*1?\s*([!！])", r"!\1", text)
     text = re.sub(r"…\s*1(?=[!！?？\s]|$)", "…!", text)
+    # Vertical manga double exclamation marks "!!" are frequently misread by jpn_vert as "リリ".
+    # Guard strictly against katakana words (e.g. リリー, ゴリラ, ミリリットル).
+    if re.fullmatch(r"リ{2,3}", text):
+        text = "!" * len(text)
+    else:
+        text = re.sub(r"(?<=[\u3041-\u3096\u4e00-\u9fffー…!?！？])リリ(?=[!?！？…\s]*$)", "!!", text)
+        text = re.sub(r"(?<=[!?！？])リ(?=[!?！？\s]*$)", "!", text)
+        text = re.sub(r"(?<=[\u3041-\u3096\u4e00-\u9fff])リ(?=[!！]$)", "!", text)
     # Only convert prolonged sound mark "ー" to "一" in counter "一ヶ月" when not part of a katakana word.
     text = re.sub(r"(?<![\u30a1-\u30fa])ー(?=[ヶかカ]月)", "一", text)
     text = re.sub(rf"(?<=[{CJK}])\s+(?=[{CJK}])", "", text)
@@ -816,6 +824,13 @@ def edit_layout(folder, project, page_index, action, *, boxes=(), region_id=None
             raise ValueError("阅读顺序超出本页范围。")
         regions.insert(position - 1, regions.pop(index))
         return region_id, {}
+    if action == "delete":
+        regions.pop(index)
+        mask_path = Path(folder) / f"{page_index:03}/mask-{region_id}.png"
+        if mask_path.is_file():
+            mask_path.unlink(missing_ok=True)
+        next_selected = regions[min(index, len(regions) - 1)]["id"] if regions else ""
+        return next_selected, {}
     if action not in ("add", "redraw", "split") or len(boxes) != (2 if action == "split" else 1):
         raise ValueError("请选择需要保存的文字框。")
     if ink not in ("dark", "light"):
@@ -859,7 +874,15 @@ def edit_layout(folder, project, page_index, action, *, boxes=(), region_id=None
             contours, _ = cv2.findContours(strokes, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             mask = cv2.drawContours(np.zeros_like(strokes), contours, -1, 255, cv2.FILLED)
         else:
-            strokes = (crop < 185).astype(np.uint8) * 255
+            bg_median = float(np.median(crop))
+            if bg_median < 210:
+                # Complex/shaded background: isolate dark lettering via local black-hat contrast.
+                ksize = max(11, min(27, (min(crop.shape) // 4) | 1))
+                blackhat = cv2.morphologyEx(crop, cv2.MORPH_BLACKHAT,
+                                            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize)))
+                strokes = ((blackhat >= 38) & (crop < bg_median - 20)).astype(np.uint8) * 255
+            else:
+                strokes = (crop < 185).astype(np.uint8) * 255
             _, labels, stats, _ = cv2.connectedComponentsWithStats(strokes, connectivity=8)
             left, top, w, h, area = stats.T
             # A drawing stroke that enters at the edge is usually outside the lettering.
@@ -892,6 +915,19 @@ def edit_layout(folder, project, page_index, action, *, boxes=(), region_id=None
     else:
         regions[index:index+1] = edited
     return edited[0]["id"], masks
+
+
+def _inpaint_region(patch, mask):
+    """Clean lettering mask with background-aware inpainting (fast TELEA on flat bubbles, adaptive NS on complex art)."""
+    bg = patch[mask == 0]
+    bg_std = float(np.std(bg)) if bg.size else 0.0
+    if bg_std <= 20.0:
+        return cv2.inpaint(patch, mask, 3, cv2.INPAINT_TELEA)
+    dist = cv2.distanceTransform((mask > 0).astype(np.uint8), cv2.DIST_L2, 3)
+    max_half = float(dist.max()) if dist.size else 3.0
+    radius = max(4, min(7, int(round(max_half * 0.65))))
+    clean_mask = cv2.dilate((mask > 0).astype(np.uint8) * 255, np.ones((3, 3), np.uint8))
+    return cv2.inpaint(patch, clean_mask, radius, cv2.INPAINT_NS)
 
 
 def render(folder, font_path, *, page_index=None, project=None, destination=None, mask_overrides=None):
@@ -959,7 +995,7 @@ def render(folder, font_path, *, page_index=None, project=None, destination=None
             if ink_pixels and np.count_nonzero(inside) < ink_pixels * MIN_LAYOUT_INK_COVERAGE:
                 blocked.append(dict(id=key, kind="layout_risk", reason="嵌字框偏离原字迹，已保留原图。请在原图重画文字框。"))
                 continue
-            canvas[y:bottom, x:right] = cv2.inpaint(canvas[y:bottom, x:right], mask, 3, cv2.INPAINT_TELEA)
+            canvas[y:bottom, x:right] = _inpaint_region(canvas[y:bottom, x:right], mask)
             outlined = lettering["outline"] == "always" or (
                 lettering["outline"] == "auto" and region.get("manual_mask") == "light")
             overlay.append((layout_mode, region["text_box"], fit, outlined))

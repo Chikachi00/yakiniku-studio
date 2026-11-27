@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -1141,9 +1142,11 @@ def create_app(root, output=None):
         overlap_model = cache / "models" / "pyannote-segmentation-3.0" / "model.int8.onnx"
         if overlap_model.is_file():
             recheck_args.extend(["--overlap-model", str(overlap_model)])
+        chunk_dir = store.directory / f"{job_id}-transcribe-chunks"
         steps = [
             ("正在转写日语", ["transcribe", str(file), "--start", str(body.start), "--duration", str(body.duration),
                              *(["--media-id", body.media] if file.parent == audio_dir else []),
+                             "--checkpoint-dir", str(chunk_dir),
                              "--model", local_model("faster-whisper-small", "small"), *glossary_args]),
             ("正在用 GPU 复识漏句" if cuda_recheck else "正在复识漏句", recheck_args),
         ]
@@ -1187,7 +1190,8 @@ def create_app(root, output=None):
                         logs=append_log(job, f"开始阶段 {index + 1}/{len(steps)}：{label}", step=index + 1),
                     )
                 if args[0] == "transcribe":
-                    # Commit the entire first draft together. A partial run lives outside the project directory.
+                    # Commit the entire first draft together. A partial run lives outside the project directory
+                    # while per-chunk checkpoints persist in chunk_dir for resumable long-audio transcription.
                     if folder.exists():
                         subtitles.load_project(folder)
                     else:
@@ -1196,6 +1200,7 @@ def create_app(root, output=None):
                             run_step(args, draft)
                             subtitles.load_project(draft)
                             draft.rename(folder)
+                        shutil.rmtree(chunk_dir, ignore_errors=True)
                 elif args[0] == "publish-local":
                     publish_local_translation(folder, translation_run)
                 elif args[0] == "recheck-gaps" and cuda_recheck:
@@ -1341,6 +1346,10 @@ def create_app(root, output=None):
     manga_diagnostics = manga_web.register_manga_routes(
         app, root, cache, runtime, manga_output=manga_out, glossary_store=glossary_store,
     )
+
+    @app.get("/api/diagnostics")
+    async def get_diagnostics():
+        return await run_in_threadpool(env_doctor.run_diagnostics, root)
 
     @app.get("/api/jobs")
     def list_all_jobs():

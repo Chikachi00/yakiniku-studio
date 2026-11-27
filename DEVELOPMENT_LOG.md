@@ -603,3 +603,18 @@
 - **统一后台任务队列与错误诊断日志**（[web_jobs.py](web_jobs.py)、[studio_web.py](studio_web.py)、[manga_web.py](manga_web.py)、[JobsPanel.tsx](web/src/JobsPanel.tsx)）：
   - 为字幕与漫画后台任务补充结构化阶段日志 `logs` 与失败时最后 20 行输出 `error_tail`，新增 `GET /api/jobs` 与 `GET /api/jobs/{id}/logs` 统一接口，顶栏新增「任务日志」抽屉支持展开日志、一键复制诊断信息、续跑中断任务与直达对应工程。
 - **验收**：新增 [tests/test_stage_c.py](tests/test_stage_c.py) 覆盖通用术语库 CRUD/冲突、漫画词表联动与安全批量确认、统一任务日志 API；全量后端单元测试增至 **100/100 通过**，前端 `tsc --noEmit && vite build` 通过，本地实测拉起 `start-web.ps1` 验证 `/`、`/api/glossaries`、`/api/jobs` 均返回 `200`。
+
+
+## 60. 2026-11-27 独立复测反馈收口：分块转写续跑、接缝短句保护、口语护栏、默认 `.venv` 安装与漫画删框/OCR/复杂背景清字
+
+针对独立复测提出的全部 P1/P2 问题与 A/B/C 验收缺口完成逐项修复并实测：
+
+- **P1 修复 1：长音频分块转写逐块持久化与断点续跑**（[subtitles.py](subtitles.py)、[studio_web.py](studio_web.py)）：为 `transcribe` 新增 `--checkpoint-dir` 参数，按请求指纹写入 `manifest.json`，每完成一个 5 分钟分块立即原子保存 `chunk-NNNN-start.json`；`studio_web.py` 固定指向 `.web-jobs/{job_id}-transcribe-chunks` 并在整稿 `draft.rename(folder)` 成功后清理。中断重试直接复用已完成分块、不再从 0 秒重跑。
+- **P1 修复 2：分块接缝去重保留内容不同的重叠短接话**（[subtitles.py](subtitles.py)）：将 `dedupe_chunk_cues()` 改为文本相似度与词级重叠前缀校验（含连字符归一化 `_seam_norm`），仅删除/裁剪真正的 5 分钟接缝重复段，不再误删时间被包含但内容不同的短接话（验证「今川焼きが食べたい」+「私も」双句完整保留，同时真实 43.5 分钟 05:00 接缝仍准确去重为 `924 -> 923` 条、0 重叠、0 乱序）。
+- **P2 修复 3：口语护栏拦截「相当有结构」类混合错译**（[local_translation.py](local_translation.py)）：在重试判定与后置检查中均要求 `confusion` 误译词不得残留（除非原句含例外词如 `構造`），残留时触发重试并在仍残留时强制写入「待复核」提示。实测 live Hy-MT 重跑 `u0496`（`結構あるよねいろいろね`）已触发重试并输出干净译文「有相当多的不同之处吧。」（`note=""`），`u0511` 输出「预备」。
+- **B1 + P2/B2 + B3 收口**：
+  - 后端新增只读 `GET /api/diagnostics`，前端顶栏新增只读「环境自检」抽屉（[EnvDoctorPanel.tsx](web/src/EnvDoctorPanel.tsx)、[main.tsx](web/src/main.tsx)）。
+  - [setup.ps1](setup.ps1) 改为**默认创建并使用 `.venv`、默认安装字幕 + 漫画全部依赖**（提供 `-NoVenv` / `-SkipManga` 关闭开关，兼容保留 `-UseVenv` / `-WithManga`）并打印安装总耗时；全部 5 个 PowerShell 启动器改为**优先使用项目 `.venv\Scripts\python.exe`**，不存在 `.venv` 时再回退 `runtime.json` 与系统 `PATH`。
+  - 在全新隔离目录实测无参数默认 `.\setup.ps1`（总耗时 **`29 秒`**）并拉起 `start-web.ps1` 完成双工作台端到端验证：`GET /api/diagnostics` 200、字幕「打开 → 编辑保存 → 导出 `ja-zh.srt` / `ja-zh.ass`」通过、漫画「打开 → 改稿重渲染 → 删除误框 → 确认无告警框 → 导出 PDF / ZIP」通过。
+- **C 剩余项补齐**（[manga.py](manga.py)、[manga_web.py](manga_web.py)、[MangaWorkbench.tsx](web/src/MangaWorkbench.tsx)）：新增删除误画框（`action="delete"`，删框同时清理掩码并恢复原图）、`normalize_ocr` 保守修正竖排 `!! → リリ`（保护 `リリー`/`ゴリラ`/`ミリリットル` 等真实片假名）、以及复杂/暗色背景清字增强（`edit_layout` 暗背景黑帽对比度提字 + `_inpaint_region` 高方差背景自适应半径 `INPAINT_NS`）。
+- **回归与验收**：补充 4 项专项单测，全量后端单元测试 **104/104 通过**，前端 `tsc --noEmit && vite build` 通过；完成 `long-43m`、`omocoro-ep01`、`omocoro-ep02`、`aqours-hakodate` 四组回归对照统计并更新 [a2-verify.json](data/output/subtitles/long-43m-a1-validation/a2-verify.json)。

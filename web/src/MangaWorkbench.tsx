@@ -133,7 +133,7 @@ type Drawing = {
   ink: 'dark' | 'light'
   boxes: MangaBox[]
 }
-type LayoutChange = Drawing | { action: 'move'; region_id: string; position: number }
+type LayoutChange = Drawing | { action: 'move'; region_id: string; position: number } | { action: 'delete'; region_id: string }
 type PageUpdate = Pick<MangaProject, 'revision' | 'blocked' | 'review_queue'> & { page_index: number }
 
 async function mangaRequest(path: string, method = 'GET', body?: object) {
@@ -479,7 +479,7 @@ export function MangaWorkbench({
 
   async function saveLayout(change: LayoutChange) {
     if (!project || !currentPage || busy || loading) return
-    if (change.action === 'move' && !canLeaveRegion()) return
+    if ((change.action === 'move' || change.action === 'delete') && !canLeaveRegion()) return
     setBusy(true)
     setStatus('')
     setError('')
@@ -494,8 +494,12 @@ export function MangaWorkbench({
       setDrawing(null)
       setFilter('all')
       setShowBoxes(true)
-      setShowMask(change.action !== 'move')
-      setStatus(change.action === 'move' ? '已保存阅读顺序' : '已保存文字框，待确认后嵌字')
+      setShowMask(change.action !== 'move' && change.action !== 'delete')
+      setStatus(
+        change.action === 'delete' ? '已删除误画框并恢复原图'
+          : change.action === 'move' ? '已保存阅读顺序'
+            : '已保存文字框，待确认后嵌字',
+      )
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -1081,6 +1085,11 @@ export function MangaWorkbench({
                     onChange={(e) => void saveLayout({ action: 'move', region_id: selectedRegion.id, position: Number(e.target.value) })}>
                     {currentPage?.regions.map((region, idx) => <option key={region.id} value={idx + 1}>{idx + 1}</option>)}
                   </select></label>
+                  <button type="button" className="mini danger-btn" onClick={() => {
+                    if (window.confirm(`确定删除文字框 ${selectedRegion.layout_id || selectedRegion.id} 并恢复该处原图吗？`)) {
+                      void saveLayout({ action: 'delete', region_id: selectedRegion.id })
+                    }
+                  }}>删除误框</button>
                 </div>
                 {blockedMap.has(selectedRegion.id) && <p className="form-error">{blockedMap.get(selectedRegion.id)}</p>}
                 {draftPending && <small role="status">有未保存的修改</small>}

@@ -232,6 +232,74 @@ class StageCTests(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertEqual(log_resp["error_tail"], ["err line A", "err line B"])
 
+            # 5. Read-only /api/diagnostics endpoint works
+            code, diag_resp = _call(app, "GET", "/api/diagnostics")
+            self.assertEqual(code, 200)
+            self.assertIn("ready", diag_resp)
+            self.assertIn("checks", diag_resp)
+
+    def test_manga_delete_box_ocr_exclamation_and_complex_background_inpaint(self):
+        import numpy as np
+        from PIL import Image
+        import manga
+
+        # 1. !! -> リリ OCR normalization preserves real katakana words
+        self.assertEqual(manga.normalize_ocr("リリ"), "!!")
+        self.assertEqual(manga.normalize_ocr("待ってリリ"), "待って!!")
+        self.assertEqual(manga.normalize_ocr("えっ!?リ"), "えっ!?!")
+        self.assertEqual(manga.normalize_ocr("リリーさん"), "リリーさん")
+        self.assertEqual(manga.normalize_ocr("ゴリラ"), "ゴリラ")
+        self.assertEqual(manga.normalize_ocr("ミリリットル"), "ミリリットル")
+
+        # 2. Complex background inpaint works without crashing and removes dark stroke
+        rng = np.random.default_rng(42)
+        patch = rng.integers(110, 175, size=(80, 80, 3), dtype=np.uint8)
+        patch[35:45, 20:60] = 15  # dark text stroke on textured grey background
+        mask = np.zeros((80, 80), dtype=np.uint8)
+        mask[34:46, 19:61] = 255
+        cleaned = manga._inpaint_region(patch, mask)
+        self.assertGreater(float(cleaned[35:45, 20:60].mean()), 110.0)
+
+        # 3. Delete mis-drawn box via layout API restores clean artwork and removes mask file
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            book = root / "data/output/manga/book-del"
+            pdir = book / "001"
+            pdir.mkdir(parents=True)
+            img = np.full((200, 200, 3), 240, dtype=np.uint8)
+            img[50:70, 50:70] = 30
+            Image.fromarray(img).save(pdir / "original.png")
+            mask_img = np.full((60, 60), 255, dtype=np.uint8)
+            Image.fromarray(mask_img).save(pdir / "mask-001-001.png")
+            pages = {
+                "schema": 1,
+                "style": dict(manga.DEFAULT_STYLE),
+                "pages": [{
+                    "file": "001.png",
+                    "size": [200, 200],
+                    "regions": [{
+                        "id": "001-001", "box": [30, 30, 90, 90], "text_box": [35, 35, 85, 85],
+                        "direction": "horizontal", "ja": "誤検出", "zh": "误检",
+                        "enabled": True, "confidence": 80, "reviewed": False,
+                    }],
+                }],
+            }
+            subtitles.save(book / "pages.json", pages)
+            app = studio_web.create_app(root)
+            code, proj = _call(app, "GET", "/api/manga/projects/book-del")
+            self.assertEqual(code, 200)
+            code, deleted = _call(app, "PUT", "/api/manga/projects/book-del/pages/1/layout", {
+                "revision": proj["revision"],
+                "action": "delete",
+                "region_id": "001-001",
+            })
+            self.assertEqual(code, 200)
+            self.assertEqual(deleted["regions"], [])
+            self.assertEqual(deleted["selected_id"], "")
+            self.assertFalse((pdir / "mask-001-001.png").exists())
+            restored = np.array(Image.open(pdir / "translated.png").convert("RGB"))
+            self.assertLess(float(restored[50:70, 50:70].mean()), 50.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,9 @@
 ﻿[CmdletBinding()]
 param(
     [switch]$WithManga,
+    [switch]$SkipManga,
     [switch]$UseVenv,
+    [switch]$NoVenv,
     [switch]$DownloadModels,
     [ValidateSet('subtitle', 'manga', 'all')]
     [string]$ModelProfile,
@@ -19,9 +21,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 $root = $PSScriptRoot
 $cache = Join-Path $root 'data/cache'
 $runtimePath = Join-Path $cache 'runtime.json'
+
+# Default to isolated .venv and full (subtitle + manga) dependencies unless explicitly opted out.
+$enableVenv = -not $NoVenv
+$installManga = -not $SkipManga
 
 function Normalize-PathSlash {
     param([string]$Value)
@@ -39,7 +46,7 @@ function Test-ExecutablePath {
 }
 
 function Resolve-PythonSpec {
-    param([string]$Explicit, [object]$ExistingRuntime, [bool]$PreferExisting, [string]$RootDir)
+    param([string]$Explicit, [object]$ExistingRuntime, [bool]$PreferExisting, [string]$RootDir, [bool]$AvoidVenv)
 
     function Probe-PythonExe {
         param([string]$Exe, [string[]]$PrefixArgs = @())
@@ -64,18 +71,18 @@ function Resolve-PythonSpec {
         return $info
     }
 
+    $venvPy = Join-Path $RootDir '.venv/Scripts/python.exe'
+    if (-not $AvoidVenv -and (Test-Path -LiteralPath $venvPy)) {
+        $info = Probe-PythonExe $venvPy
+        if ($info -and $info.Version -ge [version]'3.12.0') { return $info }
+    }
+
     if ($PreferExisting -and $ExistingRuntime -and $ExistingRuntime.python) {
         $cfg = [string]$ExistingRuntime.python
         if (Test-ExecutablePath $cfg) {
             $info = Probe-PythonExe $cfg
             if ($info -and $info.Version -ge [version]'3.12.0') { return $info }
         }
-    }
-
-    $venvPy = Join-Path $RootDir '.venv/Scripts/python.exe'
-    if (Test-Path -LiteralPath $venvPy) {
-        $info = Probe-PythonExe $venvPy
-        if ($info -and $info.Version -ge [version]'3.12.0') { return $info }
     }
 
     if (Get-Command 'py' -ErrorAction SilentlyContinue) {
@@ -149,7 +156,9 @@ if (Test-Path -LiteralPath $runtimePath) {
 
 # 2. Resolve Python, FFmpeg, Node & npm
 $preferExisting = -not $ForceRuntime
-$pyInfo = Resolve-PythonSpec -Explicit $Python -ExistingRuntime ([pscustomobject]$existingRuntime) -PreferExisting $preferExisting -RootDir $root
+$venvDir = Join-Path $root '.venv'
+$venvPy = Join-Path $venvDir 'Scripts/python.exe'
+$pyInfo = Resolve-PythonSpec -Explicit $Python -ExistingRuntime ([pscustomobject]$existingRuntime) -PreferExisting $preferExisting -RootDir $root -AvoidVenv:($enableVenv -and -not (Test-Path -LiteralPath $venvPy))
 if (-not $pyInfo) {
     throw '未找到可用的 Python 3.12+。请先安装 Python 3.12+ 并加入 PATH：https://www.python.org/downloads/'
 }
@@ -159,9 +168,7 @@ if ($pyInfo.Version -lt [version]'3.12.0') {
 Write-Host "  Python : $($pyInfo.Version) ($($pyInfo.Path))"
 
 $targetPython = $pyInfo.Path
-if ($UseVenv) {
-    $venvDir = Join-Path $root '.venv'
-    $venvPy = Join-Path $venvDir 'Scripts/python.exe'
+if ($enableVenv) {
     if (-not (Test-Path -LiteralPath $venvPy)) {
         Invoke-StepCommand -Label '创建本地虚拟环境 .venv' -Exe $pyInfo.Path -CmdArgs @('-m', 'venv', $venvDir)
     }
@@ -236,10 +243,10 @@ if ($DryRun) {
 # 5. Install Python dependencies
 if (-not $SkipPip) {
     $pipArgs = @('-m', 'pip', 'install', '-r', (Join-Path $root 'requirements.txt'), '-r', (Join-Path $root 'requirements-web.txt'))
-    if ($WithManga) {
+    if ($installManga) {
         $pipArgs += @('-r', (Join-Path $root 'requirements-manga.txt'))
     }
-    $pipLabel = if ($WithManga) { '安装字幕、网页与漫画 Python 依赖' } else { '安装字幕与网页 Python 依赖' }
+    $pipLabel = if ($installManga) { '安装字幕、网页与漫画 Python 依赖' } else { '安装字幕与网页 Python 依赖' }
     Invoke-StepCommand -Label $pipLabel -Exe $targetPython -CmdArgs $pipArgs
 }
 
@@ -252,7 +259,7 @@ if (-not $SkipFrontend) {
         $webInstall = if (Test-Path -LiteralPath (Join-Path $webDir 'package-lock.json')) { 'ci' } else { 'install' }
         Invoke-StepCommand -Label '安装前端依赖（web）' -Exe $npmCmd.Source -CmdArgs @('--prefix', $webDir, $webInstall)
         Invoke-StepCommand -Label '构建前端界面（web/dist）' -Exe $npmCmd.Source -CmdArgs @('--prefix', $webDir, 'run', 'build')
-        if ($WithManga) {
+        if ($installManga) {
             $ocrDir = Join-Path $root 'manga_ocr'
             $ocrInstall = if (Test-Path -LiteralPath (Join-Path $ocrDir 'package-lock.json')) { 'ci' } else { 'install' }
             Invoke-StepCommand -Label '安装漫画 OCR 依赖（manga_ocr）' -Exe $npmCmd.Source -CmdArgs @('--prefix', $ocrDir, $ocrInstall)
@@ -262,7 +269,7 @@ if (-not $SkipFrontend) {
 
 # 7. Optional offline models & binaries download
 if ($DownloadModels) {
-    $resolvedProfile = if ($ModelProfile) { $ModelProfile } elseif ($WithManga) { 'all' } else { 'subtitle' }
+    $resolvedProfile = if ($ModelProfile) { $ModelProfile } elseif ($installManga) { 'all' } else { 'subtitle' }
     $dlArgs = @('-X', 'utf8', (Join-Path $root 'download_models.py'), '--root', $root, '--profile', $resolvedProfile, '--llama-backend', $LlamaBackend)
     if ($HfEndpoint) {
         $dlArgs += @('--hf-endpoint', $HfEndpoint)
@@ -270,15 +277,19 @@ if ($DownloadModels) {
     if ($DryRun) {
         $dlArgs += '--dry-run'
         Write-Host "==> 预览离线模型下载计划（profile=$resolvedProfile）" -ForegroundColor Cyan
-        & $targetPython @dlArgs
+        $previewPy = if (Test-Path -LiteralPath $targetPython) { $targetPython } else { $pyInfo.Path }
+        & $previewPy @dlArgs
     } else {
         Invoke-StepCommand -Label "下载并校验离线模型（profile=$resolvedProfile）" -Exe $targetPython -CmdArgs $dlArgs
     }
 }
 
+$stopwatch.Stop()
+$elapsedSec = [math]::Round($stopwatch.Elapsed.TotalSeconds, 1)
 Write-Host ''
-if (-not $WithManga) {
-    Write-Host '提示：如需启用漫画汉化工作台，可追加运行 .\setup.ps1 -WithManga' -ForegroundColor Yellow
+Write-Host "初始化步骤总耗时：${elapsedSec} 秒" -ForegroundColor Green
+if ($SkipManga) {
+    Write-Host '提示：如需启用漫画汉化工作台，可重新运行 .\setup.ps1（默认包含漫画依赖）' -ForegroundColor Yellow
 }
 if (-not $DownloadModels) {
     Write-Host '提示：如需自动下载离线模型与 llama.cpp，可运行 .\download-models.ps1（含漫画加 --profile all，国内可加 --hf-endpoint https://hf-mirror.com）' -ForegroundColor Yellow

@@ -78,6 +78,12 @@ class MangaMovePatch(BaseModel):
     position: StrictInt = Field(ge=1, le=999)
 
 
+class MangaDeletePatch(BaseModel):
+    revision: str = Field(min_length=1, max_length=128)
+    action: Literal["delete"]
+    region_id: str = Field(min_length=1, max_length=24)
+
+
 class MangaStylePatch(BaseModel):
     revision: str = Field(min_length=1, max_length=128)
     font: str = Field(min_length=1, max_length=40)
@@ -603,7 +609,7 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary
 
     @app.put("/api/manga/projects/{project_id}/pages/{page_index}/layout")
     def update_manga_layout(project_id: str, page_index: int,
-                            body: MangaDrawPatch | MangaMovePatch = Body(discriminator="action")):
+                            body: MangaDrawPatch | MangaMovePatch | MangaDeletePatch = Body(discriminator="action")):
         manga = _load_manga_module()
         folder = _resolve_project(project_id)
         with lock:

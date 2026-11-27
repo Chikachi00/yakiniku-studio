@@ -10,26 +10,25 @@
 - **Node.js**（用于构建前端工作台与运行漫画 OCR）
 - **FFmpeg**（需启用 `libx264`，并加入系统 `PATH`，或在 `data/cache/runtime.json` 中指定路径）
 
-在项目根目录运行一键初始化脚本（自动探测 Python / FFmpeg / Node、创建 `data/` 目录、生成 `data/cache/runtime.json`、安装依赖、构建前端并在结束后运行环境体检）：
+在项目根目录运行一键初始化脚本（默认自动创建隔离的 `.venv` 虚拟环境、探测 Python / FFmpeg / Node、建立 `data/` 目录、写入 `data/cache/runtime.json`、安装字幕与漫画全部依赖、构建前端并在结束后运行环境体检）：
 
 ```powershell
-# 字幕与网页工作台（默认）
+# 一键完整安装（默认使用 .venv 并包含字幕 + 漫画全部依赖）
 .\setup.ps1
 
-# 完整安装（包含漫画汉化 Python 依赖与 manga_ocr）
-.\setup.ps1 -WithManga
-
 # 一键安装并自动下载离线模型与 llama.cpp（国内可加 -HfEndpoint https://hf-mirror.com）
-.\setup.ps1 -WithManga -UseVenv -DownloadModels
-.\setup.ps1 -WithManga -UseVenv -DownloadModels -HfEndpoint https://hf-mirror.com
+.\setup.ps1 -DownloadModels
+.\setup.ps1 -DownloadModels -HfEndpoint https://hf-mirror.com
 
-# 如需仅预览步骤，可加 -DryRun
-.\setup.ps1 -WithManga -DownloadModels -DryRun
+# 仅安装字幕工作台（跳过漫画依赖）或仅预览步骤
+.\setup.ps1 -SkipManga
+.\setup.ps1 -DownloadModels -DryRun
 ```
 
 常用参数、离线模型下载与环境体检：
+- `.\setup.ps1 -NoVenv`：跳过 `.venv`，直接安装到当前 Python 环境。
 - `.\download-models.ps1`：单独下载并校验离线模型与 `llama.cpp`（支持 `--profile subtitle|manga|all`、`--only whisper,kotoba,hymt,llama,tessdata,pyannote`、`--llama-backend vulkan|cpu|auto`、`--hf-endpoint https://hf-mirror.com`、`--dry-run`；内置 `.part` 断点续传、GGUF 文件头校验与已存在跳过）。
-- `.\doctor.ps1`：随时一键体检本机 Python、FFmpeg（含 `libx264`）、Node/npm、前后端依赖、`web/dist`、各离线模型/语言包、GPU 加速与本机字体，并输出 4 项能力就绪摘要与精确修复建议（支持 `--json` 与 `--strict`）。
+- `.\doctor.ps1`：随时一键体检本机 Python、FFmpeg（含 `libx264`）、Node/npm、前后端依赖、`web/dist`、各离线模型/语言包、GPU 加速与本机字体，并输出 4 项能力就绪摘要与精确修复建议（支持 `--json` 与 `--strict`）；网页工作台顶栏也提供只读「环境自检」入口（`GET /api/diagnostics`）。
 - `.\setup.ps1 -ForceRuntime`：换机迁移或重装 Python / FFmpeg 后，强制刷新 `data/cache/runtime.json` 中的可执行路径（自动保留 `recheck_device`、`local_translation_gpu_layers` 等自定义配置）。
 - 手动分步安装命令：
 
@@ -54,7 +53,7 @@ npm.cmd --prefix manga_ocr ci
 
 ## 2. 启动脚本与 `runtime.json` 配置
 
-项目根目录提供六个 PowerShell 脚本，启动器均会优先读取 `data/cache/runtime.json`，当字段缺失或指向另一台电脑的失效路径时会自动告警并回退至 `.venv` 或系统 `PATH`：
+项目根目录提供六个 PowerShell 脚本。若仓库根目录存在 `.venv\Scripts\python.exe`，所有启动器会**优先使用项目 `.venv`**；否则读取 `data/cache/runtime.json`，并在字段缺失或跨机失效时自动告警回退至系统 `PATH`：
 
 | 脚本 | 用途 |
 | --- | --- |

@@ -225,6 +225,26 @@ class LocalTranslationTests(unittest.TestCase):
         self.assertIn("相当", res[1]["zh"])
         self.assertNotIn("结构", res[1]["zh"])
 
+    def test_kekkou_guard_retries_and_flags_hybrid_mistranslation_with_jiegou(self):
+        # Case 1: first pass outputs "相当有结构嘛", retry fixes it to clean "相当多嘛"
+        attempts = iter([("相当有结构嘛，各种各样呢", False), ("相当多嘛，各种各样呢", False)])
+        fixed = local_translation.translate(
+            lambda _prompt: next(attempts),
+            dict(request_id="sub1", cues=[dict(id="c1", ja="結構あるよねいろいろね")], context=[], glossary=[]),
+            kind="subtitle",
+        )["cues"][0]
+        self.assertEqual(fixed["zh"], "相当多嘛，各种各样呢")
+        self.assertEqual(fixed["note"], "")
+
+        # Case 2: even if retry still emits "相当有结构嘛", it MUST be flagged for review
+        flagged = local_translation.translate(
+            lambda _prompt: ("相当有结构嘛，各种各样呢", False),
+            dict(request_id="sub2", cues=[dict(id="c1", ja="結構あるよねいろいろね")], context=[], glossary=[]),
+            kind="subtitle",
+        )["cues"][0]
+        self.assertIn("結構", flagged["note"])
+        self.assertIn("待复核", flagged["note"])
+
 
 if __name__ == "__main__":
     unittest.main()

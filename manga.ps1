@@ -1,8 +1,9 @@
 ﻿$ErrorActionPreference = 'Stop'
 $repo = $PSScriptRoot
 $runtime = "$repo/data/cache/runtime.json"
-$python = $null
-if (Test-Path -LiteralPath $runtime) {
+$venvPy = Join-Path $repo '.venv/Scripts/python.exe'
+$python = if (Test-Path -LiteralPath $venvPy -PathType Leaf) { $venvPy } else { $null }
+if (!$python -and (Test-Path -LiteralPath $runtime)) {
     try {
         $cfg = Get-Content -LiteralPath $runtime -Raw -Encoding utf8 | ConvertFrom-Json
         if ($cfg.python) {
@@ -17,10 +18,7 @@ if (Test-Path -LiteralPath $runtime) {
         Write-Warning "无法解析 $runtime，将回退到默认 Python：$($_.Exception.Message)"
     }
 }
-if (!$python) {
-    $venvPy = Join-Path $repo '.venv/Scripts/python.exe'
-    $python = if (Test-Path -LiteralPath $venvPy -PathType Leaf) { $venvPy } else { 'python' }
-}
+if (!$python) { $python = 'python' }
 
 $paths = @("$repo/data/cache/manga-libs", "$repo/data/cache/web-libs", "$repo/data/cache/asr-libs", $env:PYTHONPATH) |
     Where-Object { $_ -and (($_ -eq $env:PYTHONPATH) -or (Test-Path -LiteralPath $_)) }
