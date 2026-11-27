@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import {
-  BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
-  CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen,
+  BookMarked, BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
+  CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen, Keyboard,
   Plus, RefreshCw, Save, Type, Upload, X,
 } from 'lucide-react'
 import { boxPosition, MangaRegionDrawing } from './MangaRegionDrawing'
 import type { MangaBox } from './MangaRegionDrawing'
 import { MangaStylePanel } from './MangaStylePanel'
 import type { MangaStyle, MangaTypeface } from './MangaStylePanel'
+import type { SharedGlossary } from './GlossaryLibrary'
 
 type MangaPdf = { id: string; name: string; size: number; pages: number | null }
 type MangaSummaryStats = {
@@ -103,6 +104,13 @@ type MangaReviewItem = {
   zh: string
   reason: string
 }
+type MangaTermHint = {
+  page_index: number
+  region_id: string
+  source: string
+  suggested: string
+  terms: { ja: string; zh: string }[]
+}
 type MangaProject = {
   id: string
   name: string
@@ -112,6 +120,8 @@ type MangaProject = {
   pages: MangaPage[]
   blocked: { id: string; reason: string }[]
   review_queue: { schema: number; summary: MangaSummaryStats; items: MangaReviewItem[] }
+  glossary_tsv?: string
+  term_hints?: Record<string, MangaTermHint>
 }
 
 type FilterMode = 'all' | 'review' | 'unreviewed' | 'reviewed'
@@ -156,7 +166,15 @@ const formatSize = (bytes: number) => bytes >= 1024 * 1024
   ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   : `${Math.max(1, Math.round(bytes / 1024))} KB`
 
-export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange: (pending: boolean) => void }) {
+export function MangaWorkbench({
+  onDraftPendingChange,
+  sharedGlossaries = [],
+  openProjectRequest = '',
+}: {
+  onDraftPendingChange: (pending: boolean) => void
+  sharedGlossaries?: SharedGlossary[]
+  openProjectRequest?: string
+}) {
   const [library, setLibrary] = useState<MangaLibrary>({ projects: [], pdfs: [], jobs: [], ready: false })
   const [project, setProject] = useState<MangaProject>()
   const [pageIndex, setPageIndex] = useState(1)
@@ -190,6 +208,11 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
   const [endPage, setEndPage] = useState<number | ''>('')
   const [importDir, setImportDir] = useState<'auto' | 'vertical' | 'horizontal'>('auto')
   const [glossaryText, setGlossaryText] = useState('')
+  const [importGlossaryId, setImportGlossaryId] = useState('')
+  const [projectGlossaryOpen, setProjectGlossaryOpen] = useState(false)
+  const [projectGlossaryDraft, setProjectGlossaryDraft] = useState('')
+  const [projectGlossaryPick, setProjectGlossaryPick] = useState('')
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [uploading, setUploading] = useState<'ja' | 'zh' | null>(null)
   const [formError, setFormError] = useState('')
 
@@ -266,6 +289,8 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     setDrawing(null)
     setShowMask(false)
     setStyleDraft(undefined)
+    setProjectGlossaryDraft(next.glossary_tsv || '')
+    setProjectGlossaryPick('')
     const clampedPage = Math.max(1, Math.min(targetPage, Math.max(1, next.pages.length)))
     setPageIndex(clampedPage)
     const page = next.pages[clampedPage - 1]
@@ -275,6 +300,11 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     syncDraft(chosen)
     setRenderTick((t) => t + 1)
   }
+
+  useEffect(() => {
+    if (!openProjectRequest || openProjectRequest === project?.id) return
+    void openProject(openProjectRequest)
+  }, [openProjectRequest])
 
   async function refreshLibrary(openFirst = false) {
     const data = await mangaApi<MangaLibrary>('/api/manga/library')
@@ -473,7 +503,7 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     }
   }
 
-  async function saveRegion(markReviewed?: boolean) {
+  async function saveRegion(markReviewed?: boolean, advanceAfter = false) {
     if (!project || !currentPage || !selectedRegion || busy || drawing) return
     setBusy(true)
     setError('')
@@ -490,12 +520,78 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
         enabled: draftEnabled,
         reviewed: nextReviewed,
       })
-      commitPageUpdate(project.id, updated, currentPage.regions.map((r) => r.id === updated.region.id ? updated.region : r))
+      const nextRegions = currentPage.regions.map((r) => r.id === updated.region.id ? updated.region : r)
+      commitPageUpdate(project.id, updated, nextRegions)
       syncDraft(updated.region)
       const warning = updated.blocked.find((b) => b.id === updated.region.id)
       setStatus(warning
         ? `已保存改稿。${warning.reason}`
         : nextReviewed ? '已保存、重渲染本页并标记完成' : '已保存并重渲染本页')
+      if (advanceAfter && !warning) {
+        const nextReview = updated.review_queue.items.find((item) => item.id && !(item.page_index === currentPage.index && item.id === updated.region.id))
+        if (nextReview) {
+          setPageIndex(nextReview.page_index)
+          const targetPage = project.pages[nextReview.page_index - 1]
+          const targetRegions = nextReview.page_index === currentPage.index ? nextRegions : (targetPage?.regions ?? [])
+          const chosen = targetRegions.find((r) => r.id === nextReview.id)
+          if (chosen) {
+            setSelectedId(chosen.id)
+            syncDraft(chosen)
+          }
+        } else {
+          const remaining = nextRegions.find((r) => !r.reviewed && r.id !== updated.region.id)
+          if (remaining) {
+            setSelectedId(remaining.id)
+            syncDraft(remaining)
+          }
+        }
+      }
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function saveProjectGlossary() {
+    if (!project || busy) return
+    setBusy(true)
+    setError('')
+    setStatus('')
+    try {
+      const updated = await mangaApi<{ glossary_tsv: string; term_hints: Record<string, MangaTermHint> }>(
+        `/api/manga/projects/${project.id}/glossary`, 'PUT', {
+        glossary_text: projectGlossaryDraft,
+        glossary_id: projectGlossaryPick || null,
+      })
+      setProject((curr) => curr && curr.id === project.id
+        ? { ...curr, glossary_tsv: updated.glossary_tsv, term_hints: updated.term_hints } : curr)
+      setProjectGlossaryDraft(updated.glossary_tsv)
+      setProjectGlossaryPick('')
+      setStatus('工程词表已更新，已刷新全册术语提示')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function confirmCleanPage() {
+    if (!project || !currentPage || busy || !canLeaveRegion(true)) return
+    setBusy(true)
+    setError('')
+    setStatus('')
+    try {
+      const updated = await mangaApi<PageUpdate & { confirmed_count: number; regions: MangaRegion[] }>(
+        `/api/manga/projects/${project.id}/pages/${currentPage.index}/confirm-clean`, 'POST', {
+        revision: project.revision,
+      })
+      commitPageUpdate(project.id, updated, updated.regions)
+      const current = updated.regions.find((r) => r.id === selectedRegion?.id) ?? updated.regions[0]
+      syncDraft(current)
+      setStatus(updated.confirmed_count > 0
+        ? `已将本页 ${updated.confirmed_count} 处无告警已嵌字框标为已确认`
+        : '本页没有可批量确认的无告警气泡')
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -586,8 +682,10 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
         end_page: endPage === '' ? null : Number(endPage),
         direction: importDir,
         glossary_text: glossaryText,
+        glossary_id: importGlossaryId || null,
       })
       setJob(created)
+      setImportGlossaryId('')
       importDialog.current?.close()
       setStatus('已开始导入漫画 PDF')
     } catch (e) {
@@ -597,13 +695,13 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     }
   }
 
-  function jumpNext(mode: 'review' | 'unreviewed') {
+  function jumpNext(mode: 'review' | 'unreviewed', offset = 1) {
     if (!project) return
     if (mode === 'review') {
       const items = project.review_queue.items.filter((item) => item.id)
       if (!items.length) return
       const currentIdx = items.findIndex((item) => item.page_index === pageIndex && item.id === selectedRegion?.id)
-      const next = items[(currentIdx + 1) % items.length]
+      const next = items[(currentIdx + offset + items.length) % items.length]
       jumpToPage(next.page_index, next.id)
       return
     }
@@ -615,9 +713,64 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
     }
     if (!allUnreviewed.length) return
     const currentIdx = allUnreviewed.findIndex((item) => item.page === pageIndex && item.id === selectedRegion?.id)
-    const next = allUnreviewed[(currentIdx + 1) % allUnreviewed.length]
+    const next = allUnreviewed[(currentIdx + offset + allUnreviewed.length) % allUnreviewed.length]
     jumpToPage(next.page, next.id)
   }
+
+  const cleanConfirmableCount = useMemo(() => (currentPage?.regions ?? []).filter((r) => (
+    !r.reviewed && r.enabled && !r.needs_review && !blockedMap.has(r.id) && Boolean(r.zh?.trim())
+  )).length, [currentPage, blockedMap])
+
+  const selectedTermHint = useMemo(() => {
+    if (!project?.term_hints || !selectedRegion) return undefined
+    const hint = project.term_hints[`${pageIndex}:${selectedRegion.id}`]
+    return hint && hint.source === draftJa ? hint : undefined
+  }, [project?.term_hints, pageIndex, selectedRegion, draftJa])
+
+  const mangaShortcuts = useRef({
+    active: false,
+    save: () => {},
+    saveConfirmNext: () => {},
+    jumpReview: (_offset: number) => {},
+    turnPage: (_offset: number) => {},
+  })
+  mangaShortcuts.current = {
+    active: Boolean(project && !drawing && !styleDraft),
+    save: () => { if (selectedRegion && !busy) void saveRegion() },
+    saveConfirmNext: () => { if (selectedRegion && !busy) void saveRegion(true, true) },
+    jumpReview: (offset: number) => jumpNext('review', offset),
+    turnPage: (offset: number) => jumpToPage(pageIndex + offset),
+  }
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const actions = mangaShortcuts.current
+      if (!actions.active) return
+      if (document.querySelector('dialog[open]')) return
+      const target = event.target as HTMLElement | null
+      const inField = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable))
+      const key = event.key.toLowerCase()
+      if ((event.ctrlKey || event.metaKey) && key === 's') {
+        event.preventDefault()
+        actions.save()
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault()
+        actions.saveConfirmNext()
+        return
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey) {
+        if (key === 'n') { event.preventDefault(); actions.jumpReview(1); return }
+        if (key === 'p') { event.preventDefault(); actions.jumpReview(-1); return }
+      }
+      if (inField || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.key === '[') { event.preventDefault(); actions.turnPage(-1); return }
+      if (event.key === ']') { event.preventDefault(); actions.turnPage(1) }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const visibleRegions = useMemo(() => {
     const regions = currentPage?.regions ?? []
@@ -747,6 +900,10 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
           </div>
           <div className="actions">
             {status && <span className="manga-status" role="status">{status}</span>}
+            <button className="secondary" type="button" aria-expanded={projectGlossaryOpen}
+              disabled={busy || loading || Boolean(drawing)} onClick={() => setProjectGlossaryOpen((v) => !v)}>
+              <BookMarked size={15}/><span>工程词表</span>
+            </button>
             <button className="secondary" type="button" aria-expanded={Boolean(styleDraft)}
               disabled={busy || loading || Boolean(drawing) || !project.style || !currentPage} onClick={openStyle}>
               <Type size={15}/><span>嵌字样式</span>
@@ -764,6 +921,27 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
             </details>
           </div>
         </div>
+
+        {projectGlossaryOpen && <section className="series-glossary" aria-label="漫画工程词表">
+          <h2>本册词表与通用术语库联动</h2>
+          <p className="episode-editor-note">绑定或编辑词表后，选中气泡时将自动高亮命中术语并提供一键修正日文建议。</p>
+          {sharedGlossaries.length > 0 && <div className="manga-field" style={{ marginTop: 8 }}>
+            <span>合并通用术语库（可选，已有自定义词条优先）</span>
+            <select value={projectGlossaryPick} onChange={(e) => setProjectGlossaryPick(e.target.value)}>
+              <option value="">不合并额外通用术语库</option>
+              {sharedGlossaries.map((g) => <option key={g.id} value={g.id}>{g.name}（{g.count} 条）</option>)}
+            </select>
+          </div>}
+          <label className="manga-field" style={{ marginTop: 8 }}>
+            <span>工程词表 TSV（每行：日文[Tab]简中[Tab]别名1|别名2）</span>
+            <textarea rows={4} value={projectGlossaryDraft} placeholder={'例：僕くん\t小弟弟\n憑依\t附身\t紗依|刷依'}
+              onChange={(e) => setProjectGlossaryDraft(e.target.value)}/>
+          </label>
+          <div className="episode-editor-actions">
+            <button type="button" className="mini" onClick={() => setProjectGlossaryOpen(false)}>收起</button>
+            <button type="button" className="primary" disabled={busy} onClick={() => void saveProjectGlossary()}>保存并刷新术语提示</button>
+          </div>
+        </section>}
 
         {styleDraft && currentPage && <MangaStylePanel style={styleDraft}
           typefaces={library.typefaces ?? []} recommended={library.recommended_style}
@@ -828,10 +1006,20 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
             <div className="panel-head">
               <h2><FileText size={16}/> 气泡校对</h2>
               <div className="manga-jump-actions">
+                <button type="button" className="mini" aria-expanded={shortcutsOpen} onClick={() => setShortcutsOpen((v) => !v)}><Keyboard size={12}/> 快捷键</button>
                 <button type="button" className="mini" disabled={!project.review_queue.items.length} onClick={() => jumpNext('review')}>下个待复核</button>
                 <button type="button" className="mini" disabled={(summary?.unreviewed_count ?? 0) === 0} onClick={() => jumpNext('unreviewed')}>下个未确认</button>
+                <button type="button" className="mini" disabled={busy || cleanConfirmableCount === 0}
+                  title="仅批量确认本页已嵌字且无任何告警的气泡，待复核与拦截框保持不变"
+                  onClick={() => void confirmCleanPage()}>确认无告警框（{cleanConfirmableCount}）</button>
               </div>
             </div>
+            {shortcutsOpen && <div className="shortcut-bar" role="note">
+              <span><kbd>Ctrl+S</kbd> 保存并重渲染</span>
+              <span><kbd>Ctrl+Enter</kbd> 确认并跳下个待复核</span>
+              <span><kbd>Alt+N</kbd>/<kbd>P</kbd> 上下待复核</span>
+              <span><kbd>[</kbd>/<kbd>]</kbd> 翻页</span>
+            </div>}
             <div className="inspector-body">
               <div className="tabs" role="group" aria-label="气泡筛选">
                 <button type="button" className={filter === 'all' ? 'on' : ''} onClick={() => setFilter('all')}>本页全部<span>{currentPage?.regions.length ?? 0}</span></button>
@@ -913,6 +1101,11 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
                   <span>日文原文（修改时保留原始 OCR 记录）</span>
                   <textarea rows={2} lang="ja" value={draftJa} onChange={(e) => setDraftJa(e.target.value)}/>
                 </label>
+                {selectedTermHint && <div className="cue-term-hints" aria-label="词表术语提示">
+                  <dl>{selectedTermHint.terms.map((term) => <div key={term.ja}><dt lang="ja">{term.ja}</dt><dd>{term.zh}</dd></div>)}</dl>
+                  {selectedTermHint.suggested && <button type="button" className="mini" disabled={busy}
+                    onClick={() => setDraftJa(selectedTermHint.suggested)}>采用词表日文</button>}
+                </div>}
                 <label className="manga-field">
                   <span>简体中文译文</span>
                   <textarea rows={3} value={draftZh} onChange={(e) => setDraftZh(e.target.value)}/>
@@ -938,8 +1131,11 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
                   <button type="button" className="secondary" disabled={busy} onClick={() => void saveRegion()}>
                     <Save size={15}/> 保存并重渲染本页
                   </button>
-                  <button type="button" className="primary" disabled={busy} onClick={() => void saveRegion(true)}>
+                  <button type="button" className="secondary" disabled={busy} onClick={() => void saveRegion(true)}>
                     <Check size={15}/> 保存并标记已完成
+                  </button>
+                  <button type="button" className="primary" disabled={busy} title="Ctrl+Enter" onClick={() => void saveRegion(true, true)}>
+                    <Check size={15}/> 确认并跳下一条
                   </button>
                 </div>
               </fieldset>}
@@ -1018,6 +1214,13 @@ export function MangaWorkbench({ onDraftPendingChange }: { onDraftPendingChange:
             </label>
           </div>
 
+          {sharedGlossaries.length > 0 && <label className="manga-field">
+            <span>从通用术语库载入（可选，与下方自定义词条自动合并）</span>
+            <select value={importGlossaryId} onChange={(e) => setImportGlossaryId(e.target.value)}>
+              <option value="">不使用通用术语库</option>
+              {sharedGlossaries.map((g) => <option key={g.id} value={g.id}>{g.name}（{g.count} 条）</option>)}
+            </select>
+          </label>}
           <label className="manga-field">
             <span>作品词表 TSV（可选，每行「日文[Tab]简中[Tab]别名1|别名2」）</span>
             <textarea rows={3} value={glossaryText} placeholder={'例：僕くん\t小弟弟\n憑依\t附身\t紗依|刷依'} onChange={(e) => setGlossaryText(e.target.value)}/>

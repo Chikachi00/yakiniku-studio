@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { AudioLines, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, Maximize2, Pause, Play, Plus, RotateCcw, Save, Scissors, Search, SkipBack, SkipForward, Type, Volume2, VolumeX, X } from 'lucide-react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, Keyboard, Maximize2, Pause, Play, Plus, RotateCcw, Save, Scissors, Search, SkipBack, SkipForward, Type, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -17,6 +17,9 @@ import type { EpisodeDraft, RadioCatalog } from './EpisodeEditor'
 import { ShareVideo } from './ShareVideo'
 import { SeriesGlossary } from './SeriesGlossary'
 import { MangaWorkbench } from './MangaWorkbench'
+import { GlossaryLibrary } from './GlossaryLibrary'
+import type { SharedGlossary } from './GlossaryLibrary'
+import { JobsPanel } from './JobsPanel'
 
 type Media = { id: string; name: string; audio_only: boolean }
 type Summary = { id: string; media: string | null; name: string; start: number; end: number; model: string; audio_only: boolean; audio_track: number }
@@ -114,6 +117,11 @@ function App() {
   const [newMedia, setNewMedia] = useState('')
   const [entireAudio, setEntireAudio] = useState(false)
   const [newSeries, setNewSeries] = useState('')
+  const [newGlossaryId, setNewGlossaryId] = useState('')
+  const [sharedGlossaries, setSharedGlossaries] = useState<SharedGlossary[]>([])
+  const [utilityDrawer, setUtilityDrawer] = useState<'none' | 'glossary' | 'jobs'>('none')
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [mangaTargetProject, setMangaTargetProject] = useState<string>('')
   const video = useRef<HTMLVideoElement>(null)
   const volumeControl = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLDivElement>(null)
@@ -464,9 +472,11 @@ function App() {
         local_translation: values.get('translation') === 'local',
         radio_episode: newSeries ? { series_id: newSeries, number: Number(values.get('episode-number')),
           title: String(values.get('episode-title') || '') } : null,
+        glossary_id: newGlossaryId || null,
       })
       setJob(next)
       setNewSeries('')
+      setNewGlossaryId('')
       dialog.current?.close()
     } catch (e) { setError((e as Error).message) }
     finally { setBusy(false) }
@@ -544,13 +554,95 @@ function App() {
   const speakers = useMemo(() => [...new Set(project?.cues.map((cue) => cue.speaker?.trim()).filter(Boolean))], [project?.cues])
   const moveCue = (offset: number) => {
     if (!project) return
-    const index = project.cues.findIndex((cue) => cue.id === selected)
-    const next = project.cues[Math.max(0, Math.min(index + offset, project.cues.length - 1))]
+    const listSource = visible.length ? visible : project.cues
+    if (!listSource.length) return
+    const index = listSource.findIndex((cue) => cue.id === selected)
+    const nextIdx = index === -1 ? (offset > 0 ? 0 : listSource.length - 1)
+      : Math.max(0, Math.min(index + offset, listSource.length - 1))
+    const next = listSource[nextIdx]
     if (next) {
-      focusCue(next)
+      focusCue(next, editing)
       requestAnimationFrame(() => document.getElementById(`cue-${next.id}`)?.scrollIntoView({ block: 'nearest' }))
     }
   }
+
+  function resolveAndJumpNextFlagged() {
+    if (!project || !current || busy || projectLocked) return
+    change(current.id, { resolved: true })
+    const flaggedList = project.cues.filter((cue) => cue.id !== current.id && flagged(cue, project.semantic))
+    if (!flaggedList.length) {
+      setStatus('已标为已复核（待复核已清空，请记得保存）')
+      return
+    }
+    const curIndex = project.cues.findIndex((cue) => cue.id === current.id)
+    const next = flaggedList.find((cue) => project.cues.findIndex((c) => c.id === cue.id) > curIndex) ?? flaggedList[0]
+    focusCue(next, true)
+    requestAnimationFrame(() => document.getElementById(`cue-${next.id}`)?.scrollIntoView({ block: 'nearest' }))
+  }
+
+  useEffect(() => {
+    void api<{ glossaries: SharedGlossary[] }>('/api/glossaries')
+      .then((data) => setSharedGlossaries(data.glossaries))
+      .catch(() => {})
+  }, [])
+
+  const shortcutActions = useRef({
+    active: false,
+    save: () => {},
+    resolveNext: () => {},
+    move: (_offset: number) => {},
+    replay: () => {},
+    togglePlay: () => {},
+  })
+  shortcutActions.current = {
+    active: workspace === 'subtitle' && Boolean(project) && !review && !splitInfo,
+    save: () => {
+      if (!dirty.length || busy || projectLocked) return
+      setBusy(true)
+      void save().finally(() => setBusy(false))
+    },
+    resolveNext: () => resolveAndJumpNextFlagged(),
+    move: (offset: number) => moveCue(offset),
+    replay: () => {
+      if (current && project?.media) void previewWindow(current.start, current.end)
+    },
+    togglePlay: () => {
+      if (project?.media) void togglePlay()
+    },
+  }
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const actions = shortcutActions.current
+      if (!actions.active) return
+      if (document.querySelector('dialog[open]')) return
+      const target = event.target as HTMLElement | null
+      const inField = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable))
+      const key = event.key.toLowerCase()
+      if ((event.ctrlKey || event.metaKey) && key === 's') {
+        event.preventDefault()
+        actions.save()
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault()
+        actions.resolveNext()
+        return
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey) {
+        if (key === 'n') { event.preventDefault(); actions.move(1); return }
+        if (key === 'p') { event.preventDefault(); actions.move(-1); return }
+        if (key === 'r') { event.preventDefault(); actions.replay(); return }
+      }
+      if (inField || event.ctrlKey || event.metaKey || event.altKey) return
+      if (key === 'j') { event.preventDefault(); actions.move(1); return }
+      if (key === 'k') { event.preventDefault(); actions.move(-1); return }
+      if (key === 'r') { event.preventDefault(); actions.replay(); return }
+      if (event.code === 'Space') { event.preventDefault(); actions.togglePlay() }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   function switchWorkspace(next: 'subtitle' | 'manga') {
     if (next === workspace) return
@@ -561,6 +653,20 @@ function App() {
     window.history.replaceState(null, '', next === 'manga' ? '#manga' : '#subtitle')
   }
 
+  async function retryJobById(jobId: string) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const next = await api<Job>(`/api/jobs/${jobId}/retry`, 'POST')
+      setJob(next)
+      setUtilityDrawer('none')
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  const pendingJobsCount = library.jobs.length
+
   return <div className="app">
     <header className="top">
       <div className="brand"><span className="brandmark"><Clapperboard size={20} strokeWidth={2.1}/></span><strong>烤肉工坊</strong></div>
@@ -569,9 +675,44 @@ function App() {
         <button type="button" className={workspace === 'manga' ? 'on' : ''} aria-current={workspace === 'manga' ? 'page' : undefined} onClick={() => switchWorkspace('manga')}>漫画工作台</button>
       </nav>
       <div className="crumb"><ChevronRight size={14}/> {workspace === 'manga' ? '漫画校对工作台' : '字幕工作台'}</div>
+      <div className="top-tools">
+        <button type="button" className={utilityDrawer === 'glossary' ? 'top-tool on' : 'top-tool'}
+          aria-expanded={utilityDrawer === 'glossary'}
+          onClick={() => setUtilityDrawer((cur) => cur === 'glossary' ? 'none' : 'glossary')}>
+          <BookMarked size={14}/> 术语库{sharedGlossaries.length > 0 && <span>{sharedGlossaries.length}</span>}
+        </button>
+        <button type="button" className={utilityDrawer === 'jobs' ? 'top-tool on' : 'top-tool'}
+          aria-expanded={utilityDrawer === 'jobs'}
+          onClick={() => setUtilityDrawer((cur) => cur === 'jobs' ? 'none' : 'jobs')}>
+          <Activity size={14}/> 任务日志{pendingJobsCount > 0 && <span>{pendingJobsCount}</span>}
+        </button>
+      </div>
       <div className="mode"><i/> 本地工作区</div>
     </header>
-    {workspace === 'manga' ? <MangaWorkbench onDraftPendingChange={setMangaDraftPending}/> : <><div className="shell">
+    {utilityDrawer === 'glossary' && <GlossaryLibrary
+      onClose={() => setUtilityDrawer('none')}
+      onChanged={(next) => {
+        setSharedGlossaries(next)
+        if (project) void refreshTermHints(project.id)
+      }}/>}
+    {utilityDrawer === 'jobs' && <JobsPanel
+      onClose={() => setUtilityDrawer('none')}
+      onRetrySubtitle={(id) => void retryJobById(id)}
+      onOpenProject={(kind, projectId) => {
+        setUtilityDrawer('none')
+        if (kind === 'manga') {
+          setMangaTargetProject(projectId)
+          switchWorkspace('manga')
+        } else {
+          switchWorkspace('subtitle')
+          void open(projectId)
+        }
+      }}/>}
+    {workspace === 'manga' ? <MangaWorkbench
+      onDraftPendingChange={setMangaDraftPending}
+      sharedGlossaries={sharedGlossaries}
+      openProjectRequest={mangaTargetProject}
+    /> : <><div className="shell">
       <aside className="sidebar">
         <div className="library-heading"><h2>字幕工程</h2><span>{library.projects.length}</span></div>
         <button className="new" onClick={() => { setError(''); dialog.current?.showModal() }} disabled={running}><Plus size={17}/> 新建工程</button>
@@ -739,7 +880,19 @@ function App() {
                   }}/>}
               </section>
               <section className="inspector" aria-label="字幕审校">
-                <div className="panel-head"><h2><AudioLines size={17}/> 字幕审校</h2><span className="check-count"><Flag size={13}/> {count} 条待复核</span></div>
+                <div className="panel-head"><h2><AudioLines size={17}/> 字幕审校</h2>
+                  <div className="inspector-head-right">
+                    <button type="button" className="mini" aria-expanded={shortcutsOpen} onClick={() => setShortcutsOpen((v) => !v)}><Keyboard size={12}/> 快捷键</button>
+                    <span className="check-count"><Flag size={13}/> {count} 条待复核</span>
+                  </div>
+                </div>
+                {shortcutsOpen && <div className="shortcut-bar" role="note">
+                  <span><kbd>Ctrl+S</kbd> 保存</span>
+                  <span><kbd>Ctrl+Enter</kbd> 确认并跳下条待复核</span>
+                  <span><kbd>J</kbd>/<kbd>K</kbd> 或 <kbd>Alt+N</kbd>/<kbd>P</kbd> 切句</span>
+                  <span><kbd>R</kbd> / <kbd>Alt+R</kbd> 回听原句</span>
+                  <span><kbd>Space</kbd> 播放/暂停</span>
+                </div>}
                 <div className="inspector-body">
                   <div className="tabs" role="group" aria-label="字幕过滤">
                     {([['all', '全部字幕'], ['flagged', '待复核'], ['gaps', project.audio_only ? '对白疑点' : '漏句候选']] as const).map(([key, label]) =>
@@ -815,8 +968,13 @@ function App() {
                           onClick={() => change(current.id, { ...suggestion, resolved: true })}>采纳建议</button>
                       </div>}
                     </div>}
-                    <label className="resolved"><input type="checkbox" disabled={busy || projectLocked} checked={current.resolved} onChange={(e) => change(current.id, { resolved: e.target.checked })}/> 标为已复核</label>
-                    <button className="mini gemini-edit-button" disabled={busy || projectLocked} onClick={() => openReview(current)}>Gemini 校对</button>
+                    <div className="cue-editor-footer">
+                      <label className="resolved"><input type="checkbox" disabled={busy || projectLocked} checked={current.resolved} onChange={(e) => change(current.id, { resolved: e.target.checked })}/> 标为已复核</label>
+                      <button type="button" className="mini" disabled={busy || projectLocked} onClick={() => resolveAndJumpNextFlagged()} title="Ctrl+Enter">
+                        <Check size={12}/> 确认并跳下条待复核
+                      </button>
+                      <button className="mini gemini-edit-button" disabled={busy || projectLocked} onClick={() => openReview(current)}>Gemini 校对</button>
+                    </div>
                   </div>)}
                 </div>
               </section>
@@ -852,6 +1010,12 @@ function App() {
             <label>分集标题（选填）<input name="episode-title" type="text" maxLength={120}/></label>
           </div>}
         </>}
+        {sharedGlossaries.length > 0 && <label>通用术语库（选填）
+          <select aria-label="通用术语库（选填）" value={newGlossaryId} onChange={(e) => setNewGlossaryId(e.target.value)}>
+            <option value="">不使用通用术语库</option>
+            {sharedGlossaries.map((item) => <option key={item.id} value={item.id}>{item.name}（{item.count} 条）</option>)}
+          </select>
+        </label>}
         <label>翻译方式<select key={String(library.local_translation)} name="translation"
           defaultValue={library.local_translation ? 'local' : 'none'}>
           <option value="local" disabled={!library.local_translation}>

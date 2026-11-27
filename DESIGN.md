@@ -72,6 +72,7 @@ flowchart LR
 | `subtitle_repair.py` | 自动漏句补入决策（比对 Kotoba 与 faster-whisper 文本/时间/语音活动，过滤重叠与相邻重复）与词表安全替换 |
 | `cue_split.py` | 基于词级时间戳生成拆分候选点并执行字幕一分为二（同步重算相邻边界） |
 | `glossary.py` | 解析 `.glossary.tsv` 与系列词表 JSON，执行按优先级合并、命中检索与完整话题标签优先匹配 |
+| `glossary_store.py` | 跨工程通用术语库存储（`data/output/.glossary-library.json`）与漫画逐框术语提示计算（`manga_term_hints()`），统一服务字幕与漫画工作台 |
 | `caption_layout.py` | 最多 8 层的字幕与自定义文字样式模型（`caption-layout.json`）及 ASS 样式脚本序列化 |
 | `share_video.py` | 将音频字幕与 `caption-layout.json` 渲染为 `1280×720`、`25fps` H.264/AAC MP4；对 >`2000ms` 静态尾段自动 `<=2.0s` 切片并配合 `-vf fps=25` 避免 FFmpeg 尾帧截断 |
 | `manual_review.py` | 免 API Key 的 Gemini 校对材料包打包（`audio.wav` + `frame.jpg` + `prompt.txt`）与返回 JSON 的工程/字幕 ID 一致性校验 |
@@ -93,6 +94,8 @@ flowchart LR
 | `MangaWorkbench.tsx` | 漫画工作台主视图：工程/PDF 导入、翻页与对比视图、气泡检视器、溯源信息与逐框校对 |
 | `MangaRegionDrawing.tsx` | 原图交互画框层：补框、拆成两框、重画框坐标采集与清字掩码覆盖预览 |
 | `MangaStylePanel.tsx` | 漫画整册嵌字样式面板：本机字体选择、字号/字色/描边控制与当前气泡实时预览 |
+| `GlossaryLibrary.tsx` | 顶栏跨工程通用术语库抽屉：支持新建/编辑/删除可复用作品词表，供字幕工程与漫画工程联动选用 |
+| `JobsPanel.tsx` | 顶栏统一后台任务队列与诊断日志抽屉：合并展示字幕与漫画任务进度、阶段日志、stderr 尾段复制、续跑与工程直达 |
 
 ---
 

@@ -36,7 +36,8 @@ import subtitle_repair
 import subtitles
 from cue_split import MIN_PART_MS, apply_split, split_hints
 from glossary import cue_term_hints, glossary_tsv, merge_terms, parse_glossary, read_glossary, series_terms
-from web_jobs import JobStore, has_draft, media_snapshot, public_job
+from glossary_store import GlossaryStore
+from web_jobs import JobStore, append_log, has_draft, job_diagnostics, media_snapshot, public_job, tail_lines
 
 
 MAX_AUDIO_SECONDS = share_video.MAX_FULL_MS // 1000
@@ -58,6 +59,7 @@ class NewProject(BaseModel):
     neon: bool = False
     local_translation: bool = False
     radio_episode: EpisodeSelection | None = None
+    glossary_id: str | None = Field(default=None, max_length=32)
 
 
 class Edit(BaseModel):
@@ -95,6 +97,19 @@ class GlossaryEntry(BaseModel):
 class GlossaryChange(BaseModel):
     revision: str
     terms: list[GlossaryEntry] = Field(max_length=80)
+
+
+class SharedGlossaryCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    terms: list[GlossaryEntry] | None = Field(default=None, max_length=80)
+    tsv: str | None = Field(default=None, max_length=24000)
+
+
+class SharedGlossaryUpdate(BaseModel):
+    revision: str = Field(min_length=1, max_length=128)
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    terms: list[GlossaryEntry] | None = Field(default=None, max_length=80)
+    tsv: str | None = Field(default=None, max_length=24000)
 
 
 class Candidate(BaseModel):
@@ -163,6 +178,7 @@ def create_app(root, output=None):
     lock = RLock()
     preview_lock = RLock()
     radio_file = output / ".radio-series.json"
+    glossary_store = GlossaryStore(output.parent)
     app = FastAPI(title="烤肉工坊")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
@@ -269,19 +285,40 @@ def create_app(root, output=None):
         file = glossary_path(series_id)
         return parse_glossary(read_glossary(file)) if file.is_file() else []
 
-    def effective_terms(file, series_id=None):
+    def effective_terms(file, series_id=None, glossary_id=None):
         local = file.with_suffix(".glossary.tsv") if file is not None else None
         terms = parse_glossary(read_glossary(local)) if local is not None and local.is_file() else []
-        return merge_terms(terms, read_series_terms(series_id)) if series_id else terms
+        if series_id:
+            terms = merge_terms(terms, read_series_terms(series_id))
+        if glossary_id:
+            try:
+                shared = glossary_store.get_terms(glossary_id)
+            except KeyError:
+                shared = []
+            if shared:
+                terms = merge_terms(terms, shared)
+        return terms
+
+    def project_glossary_id(path):
+        marker = path / ".project-glossary.json"
+        if marker.is_file():
+            try:
+                data = subtitles.read(marker)
+                if isinstance(data, dict) and isinstance(data.get("glossary_id"), str):
+                    return data["glossary_id"]
+            except (OSError, ValueError):
+                return None
+        return None
 
     def term_hints(path, merged, info=None):
         episode = radio_catalog()["episodes"].get(path.name)
-        if not episode:
+        shared_id = project_glossary_id(path)
+        if not episode and not shared_id:
             return {}
         files = media_files()
         media = (info or summary(path, files))["media"]
         try:
-            terms = effective_terms(files.get(media), episode["series_id"])
+            terms = effective_terms(files.get(media), episode["series_id"] if episode else None, shared_id)
         except (OSError, ValueError):
             # Optional hints must not block opening or saving the subtitle project.
             return {}
@@ -475,6 +512,48 @@ def create_app(root, output=None):
             path = get_project(project)
             merged = subtitles.merged_cues(*load_editing(path), require_chinese=False)
             return term_hints(path, merged)
+
+    @app.get("/api/glossaries")
+    def list_shared_glossaries():
+        with lock:
+            return glossary_store.list_payload()
+
+    @app.post("/api/glossaries", status_code=201)
+    def create_shared_glossary(body: SharedGlossaryCreate):
+        with lock:
+            try:
+                terms = [entry.model_dump() for entry in body.terms] if body.terms is not None else None
+                return glossary_store.create(body.name, terms=terms, tsv=body.tsv)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+
+    @app.put("/api/glossaries/{glossary_id}")
+    def update_shared_glossary(glossary_id: str, body: SharedGlossaryUpdate):
+        with lock:
+            try:
+                terms = [entry.model_dump() for entry in body.terms] if body.terms is not None else None
+                return glossary_store.update(
+                    glossary_id,
+                    revision=body.revision,
+                    name=body.name,
+                    terms=terms,
+                    tsv=body.tsv,
+                )
+            except KeyError as error:
+                raise HTTPException(404, "找不到该术语库。") from error
+            except PermissionError as error:
+                raise HTTPException(409, str(error)) from error
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+
+    @app.delete("/api/glossaries/{glossary_id}", status_code=204)
+    def delete_shared_glossary(glossary_id: str):
+        with lock:
+            try:
+                glossary_store.delete(glossary_id)
+            except KeyError as error:
+                raise HTTPException(404, "找不到该术语库。") from error
+            return Response(status_code=204)
 
     def share_context(project):
         path = get_project(project)
@@ -1082,11 +1161,15 @@ def create_app(root, output=None):
                 ("正在校验并导出双语字幕", ["publish-local"]),
             ])
 
+        last_output = []
+
         def run_step(args, destination, process_env=env):
             result = subprocess.run([python, "-X", "utf8", str(script), *args, "--out", str(destination)],
                                     capture_output=True, encoding="utf8", errors="replace", env=process_env)
             if result.returncode:
-                lines = (result.stderr or result.stdout).strip().splitlines()
+                raw_out = (result.stderr or result.stdout or "").strip()
+                last_output[:] = tail_lines(raw_out)
+                lines = raw_out.splitlines()
                 raise RuntimeError(lines[-1] if lines else "字幕处理命令退出。")
 
         try:
@@ -1097,7 +1180,12 @@ def create_app(root, output=None):
             for index in range(job["completed"], len(steps)):
                 label, args = steps[index]
                 with lock:
-                    job = store.save(job, label=label, step=index + 1)
+                    job = store.save(
+                        job,
+                        label=label,
+                        step=index + 1,
+                        logs=append_log(job, f"开始阶段 {index + 1}/{len(steps)}：{label}", step=index + 1),
+                    )
                 if args[0] == "transcribe":
                     # Commit the entire first draft together. A partial run lives outside the project directory.
                     if folder.exists():
@@ -1115,7 +1203,12 @@ def create_app(root, output=None):
                         run_step([*args, "--device", "cuda"], folder, cuda_env)
                     except RuntimeError as error:
                         with lock:
-                            job = store.save(job, label="GPU 复识未完成，正在用 CPU 复识", recheck_cuda_error=str(error))
+                            job = store.save(
+                                job,
+                                label="GPU 复识未完成，正在用 CPU 复识",
+                                recheck_cuda_error=str(error),
+                                logs=append_log(job, f"GPU 复识失败（{error}），自动回退 CPU", level="warn", step=index + 1),
+                            )
                         run_step(args, folder)
                 else:
                     run_step(args, folder)
@@ -1129,14 +1222,37 @@ def create_app(root, output=None):
                             episode["title"] = " ".join(episode["title"].split())
                             catalog["episodes"][job["project"]] = episode
                             subtitles.save(radio_file, catalog)
+                    if args[0] == "transcribe" and body.glossary_id and folder.is_dir():
+                        subtitles.save(folder / ".project-glossary.json", {"glossary_id": body.glossary_id})
                     fields = {"local_translation_version": run_version} if args[0] == "batch-translate" else {}
-                    job = store.save(job, completed=index + 1, available=True, **fields)
+                    job = store.save(
+                        job,
+                        completed=index + 1,
+                        available=True,
+                        logs=append_log(job, f"完成阶段 {index + 1}/{len(steps)}：{label}", step=index + 1),
+                        **fields,
+                    )
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             with lock:
-                store.save(job, state="error", error=str(error), available=has_draft(folder))
+                store.save(
+                    job,
+                    state="error",
+                    error=str(error),
+                    error_tail=list(last_output) or tail_lines(str(error)),
+                    available=has_draft(folder),
+                    logs=append_log(job, f"处理出错：{error}", level="error"),
+                )
         else:
             with lock:
-                store.save(job, state="done", label="字幕初稿已生成", available=True)
+                store.save(
+                    job,
+                    state="done",
+                    label="字幕初稿已生成",
+                    error="",
+                    error_tail=[],
+                    available=True,
+                    logs=append_log(job, "全部阶段完成，字幕初稿已生成"),
+                )
 
     def local_model(name, fallback):
         model = cache / "models" / name
@@ -1170,13 +1286,17 @@ def create_app(root, output=None):
             episode = body.radio_episode
             if episode and (not is_audio(file) or episode.series_id not in radio_catalog()["series"]):
                 raise HTTPException(422, "请选择可用于这个音频工程的系列。")
+            if body.glossary_id and glossary_store.get(body.glossary_id) is None:
+                raise HTTPException(404, "找不到所选的通用术语库。")
             key = uuid4().hex[:12]
             job = dict(id=key, project=f"web-{key}", media_name=file.name, request=body.model_dump(),
                        input=media_snapshot(file), state="running", label="正在准备音轨", error="",
-                       step=0, completed=0, total=4 if body.neon or body.local_translation else 2, available=False,
+                       error_tail=[], logs=[], step=0, completed=0,
+                       total=4 if body.neon or body.local_translation else 2, available=False,
                        local_repair=body.local_translation)
+            job["logs"] = append_log(job, f"创建字幕任务：{file.name}", step=0)
             try:
-                glossary = glossary_tsv(effective_terms(file, episode.series_id if episode else None))
+                glossary = glossary_tsv(effective_terms(file, episode.series_id if episode else None, body.glossary_id))
                 if glossary:
                     job["glossary"] = glossary
             except (OSError, ValueError) as error:
@@ -1199,7 +1319,14 @@ def create_app(root, output=None):
                 raise HTTPException(404, "请把原片放回本地媒体库。")
             if media_snapshot(file) != job["input"]:
                 raise HTTPException(409, "原片已被修改。请为新文件创建工程。")
-            job = store.save(job, state="running", label="正在继续处理", error="")
+            job = store.save(
+                job,
+                state="running",
+                label="正在继续处理",
+                error="",
+                error_tail=[],
+                logs=append_log(job, f"从已完成阶段 {job['completed']}/{job['total']} 继续处理"),
+            )
             pool.submit(run_pipeline, key, file)
             return public_job(job)
 
@@ -1211,7 +1338,32 @@ def create_app(root, output=None):
             return public_job(jobs[key])
 
     manga_out = output.parent / "manga" if output != (root / "data/output/subtitles").resolve() else root / "data/output/manga"
-    manga_web.register_manga_routes(app, root, cache, runtime, manga_output=manga_out)
+    manga_diagnostics = manga_web.register_manga_routes(
+        app, root, cache, runtime, manga_output=manga_out, glossary_store=glossary_store,
+    )
+
+    @app.get("/api/jobs")
+    def list_all_jobs():
+        with lock:
+            sub_items = [job_diagnostics(item, kind="subtitle") for item in store.recent(20)]
+        manga_items = manga_diagnostics() if callable(manga_diagnostics) else []
+        combined = sorted(
+            [*sub_items, *manga_items],
+            key=lambda item: (item["state"] == "running", item.get("updated_ns", 0)),
+            reverse=True,
+        )[:25]
+        return {"jobs": combined}
+
+    @app.get("/api/jobs/{key}/logs")
+    def get_job_logs(key: str):
+        with lock:
+            if key in jobs:
+                return job_diagnostics(jobs[key], kind="subtitle")
+        if callable(manga_diagnostics):
+            for item in manga_diagnostics():
+                if item["id"] == key:
+                    return item
+        raise HTTPException(404, "未找到处理任务。")
 
     if (dist / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")

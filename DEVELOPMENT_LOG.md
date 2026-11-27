@@ -589,3 +589,17 @@
   - 支持 `--profile subtitle|manga|all` 与 `--only whisper,kotoba,hymt,llama,tessdata,pyannote`，支持 `--hf-endpoint` / `HF_ENDPOINT`（国内镜像）、`.part` HTTP Range 断点续传与原子替换、GGUF 魔数校验、ZIP/TAR 自动解压与已存在跳过。
   - **实测捕获并修复两处 GitHub 线上坑**：匿名访问 `api.github.com` 易触 60 次/小时 `403 rate limit`，且 `llama.cpp` 的 `releases/latest` 偶尔指向无 Windows 二进制的源码 tag（如 `v1.1.0`）。改为优先解析 `github.com/ggml-org/llama.cpp/releases` 及各 tag 的 `expanded_assets` 页面，实测成功跳过 `v1.1.0` 并定位到 `b12803/llama-b12803-bin-win-vulkan-x64.zip`；同时在干净目录实测 `--only tessdata` 真实下载 `jpn.traineddata` 与 `jpn_vert.traineddata` 并确认 `doctor.ps1` 变为 `[OK]`。
 - **回归验收**：新增 6 项下载器单元测试（[tests/test_download_models.py](tests/test_download_models.py)），全量后端单元测试增至 **97/97 全部通过**。同步更新 [DEVELOPMENT.md](DEVELOPMENT.md)、[README.md](README.md)、[PRODUCT.md](PRODUCT.md) 与 [DESIGN.md](DESIGN.md)。
+
+
+## 59. 2026-11-27 阶段 C：跨工程通用术语库、快捷审校流与后台任务诊断日志
+
+- **跨工程通用术语库与漫画词表联动**（[glossary_store.py](glossary_store.py)、[studio_web.py](studio_web.py)、[manga_web.py](manga_web.py)、[GlossaryLibrary.tsx](web/src/GlossaryLibrary.tsx)）：
+  - 新增 `data/output/.glossary-library.json` 持久化存储与 `GET/POST/PUT/DELETE /api/glossaries` 接口（乐观锁 `revision` 校验与重名/冲突检查），顶栏新增全局「术语库」抽屉，字幕与漫画双工作台共用。
+  - 字幕新建工程支持选择 `glossary_id`，按「素材旁 `.glossary.tsv` > 系列词表 > 通用术语库」自动合并并持久化 `.project-glossary.json`，使非系列视频/音频也能获得逐句术语提示。
+  - 漫画导入 PDF 支持直接选用通用术语库并与自定义 TSV 合并；打开已有漫画工程后新增「工程词表」（`PUT /api/manga/projects/{id}/glossary`），并在气泡编辑器中展示命中术语及一键「采用词表日文」。
+- **双工作台快捷审校流与安全批量确认**（[main.tsx](web/src/main.tsx)、[MangaWorkbench.tsx](web/src/MangaWorkbench.tsx)、[manga_web.py](manga_web.py)）：
+  - 字幕工作台新增快捷键（`Ctrl+S` 保存、`Ctrl+Enter` 确认并跳下条待复核、`J`/`K` 或 `Alt+N`/`P` 切句、`R`/`Alt+R` 回听、`Space` 播放/暂停）、编辑器「确认并跳下条待复核」按钮与可折叠「快捷键」提示条。
+  - 漫画工作台新增 `POST /api/manga/projects/{id}/pages/{page}/confirm-clean`：严格仅将本页已启用、无 `needs_review`、未被拦截、非空译文的干净气泡标为 `reviewed=True`，绝不触碰任何待复核或拦截框；同步新增气泡编辑器「确认并跳下一条」与全局快捷键（`Ctrl+S`、`Ctrl+Enter`、`Alt+N`/`P`、`[`/`]`）。
+- **统一后台任务队列与错误诊断日志**（[web_jobs.py](web_jobs.py)、[studio_web.py](studio_web.py)、[manga_web.py](manga_web.py)、[JobsPanel.tsx](web/src/JobsPanel.tsx)）：
+  - 为字幕与漫画后台任务补充结构化阶段日志 `logs` 与失败时最后 20 行输出 `error_tail`，新增 `GET /api/jobs` 与 `GET /api/jobs/{id}/logs` 统一接口，顶栏新增「任务日志」抽屉支持展开日志、一键复制诊断信息、续跑中断任务与直达对应工程。
+- **验收**：新增 [tests/test_stage_c.py](tests/test_stage_c.py) 覆盖通用术语库 CRUD/冲突、漫画词表联动与安全批量确认、统一任务日志 API；全量后端单元测试增至 **100/100 通过**，前端 `tsc --noEmit && vite build` 通过，本地实测拉起 `start-web.ps1` 验证 `/`、`/api/glossaries`、`/api/jobs` 均返回 `200`。

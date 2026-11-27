@@ -10,6 +10,8 @@ import re
 import shutil
 from tempfile import TemporaryDirectory
 from threading import RLock
+from time import time_ns
+import traceback
 from types import SimpleNamespace
 from typing import Literal
 from urllib.parse import quote
@@ -19,10 +21,12 @@ from fastapi import Body, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StrictInt
 
-from glossary import parse_glossary
+from glossary import glossary_tsv, merge_terms, parse_glossary, read_glossary
+from glossary_store import manga_term_hints
 import env_doctor
 import local_translation
 import subtitles
+from web_jobs import append_log, job_diagnostics, tail_lines
 
 
 MAX_PDF_BYTES = 150 * 1024 * 1024
@@ -37,6 +41,16 @@ class NewMangaProject(BaseModel):
     end_page: int | None = Field(default=None, ge=1, le=500)
     direction: Literal["auto", "vertical", "horizontal"] = "auto"
     glossary_text: str = Field(default="", max_length=50000)
+    glossary_id: str | None = Field(default=None, max_length=32)
+
+
+class MangaGlossaryPatch(BaseModel):
+    glossary_text: str = Field(default="", max_length=50000)
+    glossary_id: str | None = Field(default=None, max_length=32)
+
+
+class MangaConfirmCleanPatch(BaseModel):
+    revision: str = Field(min_length=1, max_length=128)
 
 
 class MangaRegionPatch(BaseModel):
@@ -110,7 +124,7 @@ def _load_manga_module():
         raise HTTPException(503, "缺少漫画处理依赖（OpenCV / Pillow / pypdfium2），请先安装 manga-libs。") from error
 
 
-def register_manga_routes(app, root, cache, runtime, manga_output=None):
+def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary_store=None):
     root = Path(root).resolve()
     cache = Path(cache).resolve()
     manga_input = root / "data/input/manga"
@@ -232,11 +246,22 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
             "updated_at": stat.st_mtime,
         }
 
+    def _project_glossary(folder):
+        gpath = folder / "glossary.tsv"
+        if not gpath.is_file():
+            return "", []
+        try:
+            text = read_glossary(gpath)
+            return text, parse_glossary(text)
+        except (OSError, ValueError):
+            return "", []
+
     def _serialize_project(slug, folder):
         manga = _load_manga_module()
         project = subtitles.read(folder / "pages.json")
         meta = _project_meta(slug, folder)
         blocked, queue = _read_status_and_queue(folder, project)
+        g_text, g_terms = _project_glossary(folder)
         pages = []
         for idx, page in enumerate(project["pages"], 1):
             pdir = folder / f"{idx:03}"
@@ -259,6 +284,8 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
             "pages": pages,
             "blocked": blocked,
             "review_queue": queue,
+            "glossary_tsv": g_text,
+            "term_hints": manga_term_hints(project, g_terms),
         }
 
     def _resolve_project(project_id):
@@ -267,13 +294,30 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
             raise HTTPException(404, "找不到这个漫画工程。")
         return folder
 
-    def _run_manga_job(job_id, slug, ja_path, zh_path, body):
+    def _merged_manga_glossary_tsv(glossary_text: str, glossary_id: str | None) -> str:
+        local_terms = parse_glossary(glossary_text) if glossary_text.strip() else []
+        shared_terms = []
+        if glossary_id:
+            if glossary_store is None:
+                raise HTTPException(404, "通用术语库不可用。")
+            try:
+                shared_terms = glossary_store.get_terms(glossary_id)
+            except KeyError as error:
+                raise HTTPException(404, "找不到所选的通用术语库。") from error
+        merged = merge_terms(local_terms, shared_terms) if (local_terms or shared_terms) else []
+        return glossary_tsv(merged) if merged else ""
+
+    def _run_manga_job(job_id, slug, ja_path, zh_path, body, merged_glossary):
         manga = _load_manga_module()
         out_dir = manga_output / slug
 
-        def update(**patch):
+        def update(log_message=None, log_level="info", **patch):
             with lock:
-                jobs[job_id] = dict(jobs[job_id], **patch)
+                current = jobs[job_id]
+                next_job = dict(current, **patch, updated_ns=time_ns())
+                if log_message:
+                    next_job["logs"] = append_log(next_job, log_message, level=log_level, step=next_job.get("step", 0))
+                jobs[job_id] = next_job
                 _save_jobs()
 
         try:
@@ -281,7 +325,7 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
                 tmp_path = Path(tmp)
                 ja_pages_dir = tmp_path / "ja"
                 zh_pages_dir = tmp_path / "zh"
-                update(step=1, completed=0, label="正在从 PDF 提取页面")
+                update(step=1, completed=0, label="正在从 PDF 提取页面", log_message="开始阶段 1/4：提取 PDF 页面")
                 ja_info = manga.extract_pdf_pages(
                     ja_path, ja_pages_dir,
                     start_page=body.start_page, end_page=body.end_page,
@@ -294,14 +338,14 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
                         page_sizes=ja_info["sizes"],
                     )
                 glossary_path = None
-                if body.glossary_text.strip():
+                if merged_glossary:
                     glossary_path = tmp_path / "glossary.tsv"
-                    glossary_path.write_text(body.glossary_text.strip() + "\n", encoding="utf-8")
+                    glossary_path.write_text(merged_glossary + "\n", encoding="utf-8")
 
                 def on_progress(step, label):
-                    update(step=step, completed=max(1, step - 1), label=label)
+                    update(step=step, completed=max(1, step - 1), label=label, log_message=f"阶段 {step}/4：{label}")
 
-                update(step=2, completed=1, label="正在检测气泡与识别日文")
+                update(step=2, completed=1, label="正在检测气泡与识别日文", log_message="开始阶段 2/4：检测气泡与 OCR 识别")
                 build_args = SimpleNamespace(
                     input=ja_pages_dir,
                     out=out_dir,
@@ -319,7 +363,7 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
                 manga.build(build_args)
                 if glossary_path is not None:
                     shutil.copy2(glossary_path, out_dir / "glossary.tsv")
-                update(step=4, completed=3, label="正在清字与嵌字渲染")
+                update(step=4, completed=3, label="正在清字与嵌字渲染", log_message="开始阶段 4/4：清字与嵌字渲染")
                 manga.render(out_dir, manga.DEFAULT_FONT)
                 meta = {
                     "title": body.name.strip() or ja_path.stem,
@@ -333,11 +377,19 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
                     "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 }
                 subtitles.save(out_dir / "meta.json", meta)
-            update(state="done", step=4, completed=4, label="漫画初稿已就绪", available=True, error="")
+            update(
+                state="done", step=4, completed=4, label="漫画初稿已就绪",
+                available=True, error="", error_tail=[], log_message="全部阶段完成，漫画初稿已就绪",
+            )
         except Exception as error:
             if out_dir.exists() and not (out_dir / "pages.json").is_file():
                 shutil.rmtree(out_dir, ignore_errors=True)
-            update(state="error", label="导入失败", error=str(error) or "漫画处理出错，请检查 PDF 与本地模型。")
+            msg = str(error) or "漫画处理出错，请检查 PDF 与本地模型。"
+            update(
+                state="error", label="导入失败", error=msg,
+                error_tail=tail_lines(traceback.format_exc()),
+                log_message=f"导入失败：{msg}", log_level="error",
+            )
 
     @app.get("/api/manga/library")
     def manga_library():
@@ -418,11 +470,10 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
             zh_total = manga.pdf_page_count(zh_path)
             if end_page > zh_total:
                 raise HTTPException(422, f"中文对照 PDF 仅 {zh_total} 页，无法覆盖到第 {end_page} 页。")
-        if body.glossary_text.strip():
-            try:
-                parse_glossary(body.glossary_text)
-            except ValueError as error:
-                raise HTTPException(422, f"词表格式有误：{error}") from error
+        try:
+            merged_glossary = _merged_manga_glossary_tsv(body.glossary_text, body.glossary_id)
+        except ValueError as error:
+            raise HTTPException(422, f"词表格式有误：{error}") from error
         binary, model = local_translation.installed_paths(cache)
         if not (binary.is_file() and model.is_file()):
             raise HTTPException(422, "本地翻译模型或 llama-server 尚未安装。")
@@ -445,10 +496,14 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
                 "total": 4,
                 "available": False,
                 "error": "",
+                "error_tail": [],
+                "logs": [],
+                "updated_ns": time_ns(),
             }
+            job["logs"] = append_log(job, f"创建漫画导入任务：{job['name']}", step=0)
             jobs[job_id] = job
             _save_jobs()
-            pool.submit(_run_manga_job, job_id, slug, ja_path, zh_path, body)
+            pool.submit(_run_manga_job, job_id, slug, ja_path, zh_path, body, merged_glossary)
             return _public_job(job)
 
     @app.get("/api/manga/jobs/{job_id}")
@@ -638,6 +693,72 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
                 "review_queue": queue,
             }
 
+    @app.put("/api/manga/projects/{project_id}/glossary")
+    def update_manga_glossary(project_id: str, body: MangaGlossaryPatch):
+        folder = _resolve_project(project_id)
+        try:
+            merged = _merged_manga_glossary_tsv(body.glossary_text, body.glossary_id)
+        except ValueError as error:
+            raise HTTPException(422, f"词表格式有误：{error}") from error
+        with lock:
+            gpath = folder / "glossary.tsv"
+            if merged:
+                subtitles.write(gpath, merged + "\n")
+            elif gpath.is_file():
+                gpath.unlink()
+            project = subtitles.read(folder / "pages.json")
+            terms = parse_glossary(merged) if merged else []
+            return {
+                "glossary_tsv": merged,
+                "term_hints": manga_term_hints(project, terms),
+            }
+
+    @app.post("/api/manga/projects/{project_id}/pages/{page_index}/confirm-clean")
+    def confirm_clean_manga_page(project_id: str, page_index: int, body: MangaConfirmCleanPatch):
+        manga = _load_manga_module()
+        folder = _resolve_project(project_id)
+        with lock:
+            project = subtitles.read(folder / "pages.json")
+            if subtitles.fingerprint(project) != body.revision:
+                raise HTTPException(409, "工程已有新改动，请刷新后再批量确认。")
+            pages = project.get("pages", [])
+            if not (1 <= page_index <= len(pages)):
+                raise HTTPException(404, "页码超出范围。")
+            blocked, _ = _read_status_and_queue(folder, project)
+            page = pages[page_index - 1]
+            page_file = page.get("file", f"{page_index:03}.png")
+            blocked_ids = {
+                item.get("id") for item in blocked
+                if item.get("page") == page_file or item.get("page_index") == page_index
+            }
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            confirmed = 0
+            for region in page.get("regions", []):
+                if region.get("reviewed"):
+                    continue
+                if not region.get("enabled"):
+                    continue
+                if region.get("needs_review"):
+                    continue
+                if region.get("id") in blocked_ids:
+                    continue
+                if not str(region.get("zh") or "").strip():
+                    continue
+                region["reviewed"] = True
+                region["reviewed_at"] = now
+                confirmed += 1
+            if confirmed:
+                subtitles.save(folder / "pages.json", project)
+            queue = manga.collect_review_items(project, blocked)
+            return {
+                "revision": subtitles.fingerprint(project),
+                "page_index": page_index,
+                "confirmed_count": confirmed,
+                "regions": page.get("regions", []),
+                "blocked": blocked,
+                "review_queue": queue,
+            }
+
     @app.get("/api/manga/projects/{project_id}/export/{kind}")
     def export_manga_project(project_id: str, kind: str):
         manga = _load_manga_module()
@@ -668,3 +789,11 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
                 "Cache-Control": "no-store",
             },
         )
+
+    def _list_diagnostics():
+        with lock:
+            items = [job_diagnostics(job, kind="manga") for job in jobs.values()]
+        items.sort(key=lambda item: (item["state"] == "running", item.get("updated_ns", 0)), reverse=True)
+        return items[:20]
+
+    return _list_diagnostics
