@@ -572,3 +572,11 @@
   3. **放宽 30 分钟限制**（[studio_web.py](studio_web.py)、[main.tsx](web/src/main.tsx)）：视频选段上限 `MAX_VIDEO_SECONDS` 与音频「对白疑点」上限均提升至 **2 小时（7200 秒）**，对白分析超时按素材时长自适应。
   4. **盲审口语护栏**（[local_translation.py](local_translation.py)）：在 `COMMON_WORDS` 补充 `せーの`（防误译「结束/集合信号」）与 `結構`（防误译「结构」），保持 `PROMPT_VERSION = 4` 不变。
 - **中断恢复与回归验收**：真实强杀运行中的 `batch-translate`（3/10 批后终止）并重载 `JobStore`，确认任务自动恢复为 `interrupted`，续跑补齐 10/10 批（120 条）且已接受的 3 批文件逐字节复用（`reused_intact=True`）。后端单元测试增至 **84/84 全部通过**，前端 `tsc --noEmit && vite build` 通过。 [长素材实测报告](data/output/subtitles/long-43m-a1-validation/长素材实测报告.md)
+
+
+## 57. 2026-11-27 阶段 B：换机一键体检、引导安装脚本与启动器回退加固
+
+- **一键环境体检**（[env_doctor.py](env_doctor.py)、[doctor.ps1](doctor.ps1)）：使用纯 Python 标准库实现零依赖体检（可在 `pip install` 之前运行），覆盖基础运行环境（`runtime.json` 合法性与跨机失效路径检测、Python 3.12+、FFmpeg 与 `libx264` 编码器、Node.js 与 npm）、前后端及可选漫画依赖、`web/dist` 构建产物、全部本地模型与语言包（含 `HY-MT1.5-1.8B-Q4_K_M.gguf` 文件头 `GGUF` 魔数校验）、GPU/CUDA 配置与本机中文字体，并输出四项能力就绪摘要、精确修复指令以及 `--json` / `--strict` 模式。
+- **一键初始化脚本**（[setup.ps1](setup.ps1)）：支持 `-WithManga`、`-UseVenv`、`-Python`/`-Ffmpeg`/`-Node`、`-ForceRuntime`、`-DryRun`、`-SkipPip`/`-SkipFrontend`/`-SkipDoctor`。自动探测工具链、创建标准 `data/` 八个子目录、以无 BOM UTF-8 安全合并写入 `data/cache/runtime.json`（保留用户自定义的 `recheck_device` 与 `local_translation_gpu_layers`）、安装 Python/Node 依赖并构建前端，结束后自动调用 `doctor.ps1`。
+- **启动器与后端路径回退加固**（[start-web.ps1](start-web.ps1)、[yakiniku.ps1](yakiniku.ps1)、[manga.ps1](manga.ps1)、[studio_web.py](studio_web.py)、[manga_web.py](manga_web.py)）：修复了 `runtime.json` 仅配置部分字段（如只写 `recheck_device`）、字段为 `null`/空串或从旧电脑拷贝导致路径失效时启动器直接崩溃的问题；所有启动器改为校验路径有效性并在失效时告警回退至 `.venv` 或系统 `PATH`，且仅挂载实际存在的 `data/cache/*-libs`。
+- **测试与干净 Windows 工作区验证**：新增 7 项单元测试（[tests/test_env_doctor.py](tests/test_env_doctor.py)），全量后端测试 **91/91 通过**；本机实测 `.\doctor.ps1 --strict` 全部 **17/17 OK**，`.\setup.ps1 -WithManga -DryRun` 与三套启动器 `--help` 冒烟通过；在无 `data/`、无 `runtime.json`、无 `web/dist` 的干净临时目录完成 `setup.ps1` 初始化、自动体检与失效 `runtime.json` 修复实测。更新 [DEVELOPMENT.md](DEVELOPMENT.md)、[README.md](README.md)、[PRODUCT.md](PRODUCT.md) 与 [DESIGN.md](DESIGN.md)。

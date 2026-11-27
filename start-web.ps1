@@ -1,12 +1,35 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $cache = Join-Path $root 'data/cache'
 $runtimeConfig = Join-Path $cache 'runtime.json'
-$python = 'python'
-if (Test-Path -LiteralPath $runtimeConfig) {
-    $runtime = Get-Content -LiteralPath $runtimeConfig -Raw -Encoding UTF8 | ConvertFrom-Json
-    $python = $runtime.python
+
+function Resolve-LauncherPython {
+    param([string]$RootDir, [string]$RuntimePath)
+    if (Test-Path -LiteralPath $RuntimePath) {
+        try {
+            $runtime = Get-Content -LiteralPath $RuntimePath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($runtime.python) {
+                $candidate = [string]$runtime.python
+                if (($candidate -match '[/\\:]') -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+                    return $candidate
+                }
+                if (-not ($candidate -match '[/\\:]') -and (Get-Command $candidate -ErrorAction SilentlyContinue)) {
+                    return $candidate
+                }
+                Write-Warning "runtime.json 中的 python 路径无效（$candidate），将尝试回退到本机 Python。可运行 .\setup.ps1 -ForceRuntime 修复。"
+            }
+        } catch {
+            Write-Warning "无法解析 $RuntimePath，将回退到默认 Python：$($_.Exception.Message)"
+        }
+    }
+    $venvPy = Join-Path $RootDir '.venv/Scripts/python.exe'
+    if (Test-Path -LiteralPath $venvPy -PathType Leaf) {
+        return $venvPy
+    }
+    return 'python'
 }
+
+$python = Resolve-LauncherPython -RootDir $root -RuntimePath $runtimeConfig
 $webLibs = Join-Path $cache 'web-libs'
 $mangaLibs = Join-Path $cache 'manga-libs'
 $existingPath = $env:PYTHONPATH

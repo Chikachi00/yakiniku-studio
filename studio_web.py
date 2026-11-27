@@ -26,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 import audio_media
 import caption_layout
 import dialogue_review
+import env_doctor
 import local_translation
 import manga_web
 import manual_review
@@ -147,11 +148,11 @@ def create_app(root, output=None):
     cache = root / "data/cache"
     runtime_path = cache / "runtime.json"
     runtime = subtitles.read(runtime_path) if runtime_path.is_file() else {}
-    ffmpeg = runtime.get("ffmpeg", os.environ.get("FFMPEG", "ffmpeg"))
-    python = runtime.get("python", sys.executable)
+    ffmpeg = env_doctor.resolve_runtime_executable(runtime.get("ffmpeg") or os.environ.get("FFMPEG"), "ffmpeg")
+    python = env_doctor.resolve_runtime_executable(runtime.get("python"), sys.executable)
     cuda_recheck = runtime.get("recheck_device") == "cuda"
     llama_server, translation_model = local_translation.installed_paths(cache)
-    translation_gpu_layers = str(runtime.get("local_translation_gpu_layers", "auto"))
+    translation_gpu_layers = str(runtime.get("local_translation_gpu_layers") or "auto")
     dist = Path(__file__).resolve().parent / "web/dist"
     store = JobStore(output)
     jobs = store.jobs

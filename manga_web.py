@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StrictInt
 
 from glossary import parse_glossary
+import env_doctor
 import local_translation
 import subtitles
 
@@ -116,8 +117,8 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None):
     manga_output = Path(manga_output).resolve() if manga_output is not None else root / "data/output/manga"
     jobs_file = manga_output / ".manga-jobs.json"
     tessdata = cache / "manga/tessdata"
-    node = str(runtime.get("node", "node"))
-    gpu_layers = str(runtime.get("local_translation_gpu_layers", "auto"))
+    node = env_doctor.resolve_runtime_executable(runtime.get("node"), "node")
+    gpu_layers = str(runtime.get("local_translation_gpu_layers") or "auto")
     lock = RLock()
     pool = ThreadPoolExecutor(max_workers=1)
 

@@ -10,7 +10,24 @@
 - **Node.js**（用于构建前端工作台与运行漫画 OCR）
 - **FFmpeg**（需启用 `libx264`，并加入系统 `PATH`，或在 `data/cache/runtime.json` 中指定路径）
 
-在项目根目录安装依赖并构建前端：
+在项目根目录运行一键初始化脚本（自动探测 Python / FFmpeg / Node、创建 `data/` 目录、生成 `data/cache/runtime.json`、安装依赖、构建前端并在结束后运行环境体检）：
+
+```powershell
+# 字幕与网页工作台（默认）
+.\setup.ps1
+
+# 完整安装（包含漫画汉化 Python 依赖与 manga_ocr）
+.\setup.ps1 -WithManga
+
+# 如需隔离到仓库内 .venv 虚拟环境，可加 -UseVenv；仅预览步骤可加 -DryRun
+.\setup.ps1 -WithManga -UseVenv
+.\setup.ps1 -WithManga -DryRun
+```
+
+常用参数与环境体检：
+- `.\doctor.ps1`：随时一键体检本机 Python、FFmpeg（含 `libx264`）、Node/npm、前后端依赖、`web/dist`、各离线模型/语言包、GPU 加速与本机字体，并输出 4 项能力就绪摘要与精确修复建议（支持 `--json` 与 `--strict`）。
+- `.\setup.ps1 -ForceRuntime`：换机迁移或重装 Python / FFmpeg 后，强制刷新 `data/cache/runtime.json` 中的可执行路径（自动保留 `recheck_device`、`local_translation_gpu_layers` 等自定义配置）。
+- 手动分步安装命令：
 
 ```powershell
 # 1. 字幕与网页工作台 Python 依赖
@@ -24,7 +41,8 @@ npm.cmd --prefix web run build
 python -m pip install -r requirements-manga.txt
 npm.cmd --prefix manga_ocr ci
 
-# 4. 启动本地工作台（默认 http://127.0.0.1:8765/）
+# 4. 环境体检并启动本地工作台（默认 http://127.0.0.1:8765/）
+.\doctor.ps1
 .\start-web.ps1
 ```
 
@@ -32,10 +50,12 @@ npm.cmd --prefix manga_ocr ci
 
 ## 2. 启动脚本与 `runtime.json` 配置
 
-项目根目录提供三个 PowerShell 启动入口，均会优先读取 `data/cache/runtime.json` 并自动挂载 `data/cache/` 下的本地依赖目录（`asr-libs`、`web-libs`、`manga-libs`）：
+项目根目录提供五个 PowerShell 脚本，启动器均会优先读取 `data/cache/runtime.json`，当字段缺失或指向另一台电脑的失效路径时会自动告警并回退至 `.venv` 或系统 `PATH`：
 
 | 脚本 | 用途 |
 | --- | --- |
+| `.\setup.ps1` | 首次安装与换机初始化（探测工具、建目录、写 `runtime.json`、装依赖、构建前端并体检） |
+| `.\doctor.ps1` | 一键环境体检（`env_doctor.py`，仅用 Python 标准库，安装依赖前即可运行） |
 | `.\start-web.ps1` | 启动 FastAPI 网页工作台（`studio_web.py`），默认监听 `http://127.0.0.1:8765/` |
 | `.\yakiniku.ps1` | 字幕转写、空档复识、分批翻译、审校与导出 CLI（`subtitles.py`） |
 | `.\manga.ps1` | 漫画 OCR、去字、翻译与嵌字渲染 CLI（`manga.py`） |
@@ -46,6 +66,7 @@ npm.cmd --prefix manga_ocr ci
 {
   "python": "python",
   "ffmpeg": "ffmpeg",
+  "node": "node",
   "recheck_device": "cuda",
   "local_translation_gpu_layers": "auto"
 }

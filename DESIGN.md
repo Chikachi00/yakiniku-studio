@@ -60,6 +60,7 @@ flowchart LR
 | `studio_web.py` | 主 FastAPI 应用入口，托管前端静态资源，提供字幕工程库、流式媒体播放、波形提取、编辑保存、导出、分集/词表、分享视频及异步任务调度 API |
 | `manga_web.py` | 挂载到主应用的漫画子路由，管理漫画 PDF 上传、后台构建任务、页面图/掩码图读取、框坐标与阅读顺序更新、样式预览、整册重嵌与 PDF/ZIP 导出 |
 | `web_jobs.py` | 轻量级 `JobStore`：持久化异步任务状态并在服务重启时将残留 `running` 回收为 `interrupted`，支持网页端一键续跑 |
+| `env_doctor.py` | 纯 Python 标准库环境体检与路径安全解析模块（供 `doctor.ps1`、`studio_web.py`、`manga_web.py` 复用）：检测 Python / FFmpeg `libx264` / Node / 依赖 / 前端构建 / GGUF 与 Whisper 模型 / GPU 与字体，并对缺失或跨机失效的 `runtime.json` 路径执行安全回退 |
 | `subtitles.py` | 字幕 CLI 与核心转写/导出引擎，含 >30 分钟素材 5 分钟分块转写、`dedupe_chunk_cues()` 接缝去重与单调重编号、SRT/ASS 生成及 Neon 审校 |
 | `audio_media.py` | 基于 FFmpeg 实测解码的音频/视频探测、时长读取、试听 M4A 缓存与音频波形峰值采样 |
 | `local_translation.py` | 管理 `llama-server.exe` 本地环回进程与 Hy-MT1.5-1.8B 推理协议、GPU/CPU 回退及高频口语误译守护规则 |

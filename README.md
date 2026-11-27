@@ -4,7 +4,7 @@
 
 所有输入素材、模型缓存与工程产物均保存在 Git 忽略的 `data/` 目录中。
 
-> 首次安装、模型下载、CLI 命令与开发测试说明请查看 [DEVELOPMENT.md](DEVELOPMENT.md)。
+> 首次在新电脑部署可先运行 `.\setup.ps1`（含漫画加 `-WithManga`）与 `.\doctor.ps1` 环境体检；详细安装、模型下载、CLI 命令与开发测试说明请查看 [DEVELOPMENT.md](DEVELOPMENT.md)。
 
 ---
 
