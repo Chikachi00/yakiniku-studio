@@ -34,6 +34,28 @@ def default_audio_layout():
     }
 
 
+def default_video_layout():
+    """Default 16:9 subtitle layers shared by video preview and hardsub burn-in."""
+    return {
+        "version": 1,
+        "aspect": 16 / 9,
+        "layers": [
+            {
+                "id": "ja", "kind": "ja", "name": "日语字幕", "font": "Microsoft YaHei",
+                "size": 34, "fill": "#ffffff", "stroke": "#222222", "outline": 2, "shadow": 1,
+                "align": "center", "x": 0.5, "y": 0.13, "bold": False, "enabled": True,
+                "text": "", "startMs": 0, "endMs": 0,
+            },
+            {
+                "id": "zh", "kind": "zh", "name": "简中字幕", "font": "Microsoft YaHei",
+                "size": 38, "fill": "#ffffff", "stroke": "#222222", "outline": 2, "shadow": 1,
+                "align": "center", "x": 0.5, "y": 0.19, "bold": True, "enabled": True,
+                "text": "", "startMs": 0, "endMs": 0,
+            },
+        ],
+    }
+
+
 def validate(data, duration):
     if (not isinstance(data, dict) or set(data) != {"version", "aspect", "layers"}
             or type(data["version"]) is not int or data["version"] != 1):

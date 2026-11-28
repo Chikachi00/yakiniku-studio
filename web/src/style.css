@@ -859,3 +859,12 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
 .speaker-cluster-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px }
 .speaker-cluster-opts { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted) }
 .speaker-cluster-opts label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer }
+
+.burn-empty {
+  height: 100%; min-height: 180px; display: grid; place-content: center; justify-items: center; gap: 8px;
+  padding: 20px; text-align: center; color: var(--on-dark-muted); font-size: 13px;
+}
+.burn-meta {
+  font: 600 12px var(--numbers); font-variant-numeric: tabular-nums;
+  color: var(--muted); margin-right: auto;
+}

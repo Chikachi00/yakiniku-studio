@@ -25,6 +25,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.concurrency import run_in_threadpool
 
 import audio_media
+import burn_video
 import caption_layout
 import dialogue_review
 import env_doctor
@@ -199,6 +200,7 @@ def create_app(root, output=None):
     dialogue_running = set()
     share_pool = ThreadPoolExecutor(max_workers=1)
     share_running = set()
+    burn_running = set()
     lock = RLock()
     preview_lock = RLock()
     retranslate_lock = RLock()
@@ -782,7 +784,7 @@ def create_app(root, output=None):
             share_options(settings, source, directory)
             if file is None:
                 raise HTTPException(404, "找不到工程使用的音频。")
-            if share_running:
+            if share_running or burn_running:
                 raise HTTPException(409, "已有视频正在导出，请稍后重试。")
             layout = share_layout(path, source)
             rows = subtitles.merged_cues(*load_editing(path), require_chinese=False)
@@ -809,6 +811,134 @@ def create_app(root, output=None):
         if not result.is_file():
             raise HTTPException(404, "找不到导出文件。")
         return FileResponse(result, media_type="video/mp4" if name.endswith(".mp4") else "text/plain",
+                            filename=name if download else None)
+
+    def burn_context(project):
+        path = get_project(project)
+        files = media_files()
+        info = summary(path, files)
+        if info["audio_only"]:
+            raise HTTPException(422, "请选择视频工程来硬压成品视频。")
+        return path, path / "burn-video", subtitles.read(path / "source.ja.json"), files.get(info["media"])
+
+    def burn_job(directory):
+        latest = directory / "latest.json"
+        if not latest.is_file():
+            return None
+        job = subtitles.read(latest)
+        if job["state"] == "running" and job["id"] not in burn_running:
+            return dict(job, state="error", error="压制已中断，可以重新压制。")
+        return job
+
+    def burn_layout(path, source):
+        style_file = path / "caption-layout.json"
+        if style_file.is_file():
+            try:
+                return caption_layout.validate(subtitles.read(style_file), source["duration_ms"])
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+        return caption_layout.default_video_layout()
+
+    @app.get("/api/projects/{project}/burn-video")
+    def get_burn(project: str):
+        with lock:
+            _, directory, source, _ = burn_context(project)
+            file = directory / "settings.json"
+            start = source["start_ms"]
+            if file.is_file():
+                saved = subtitles.read(file)
+                settings = burn_video.Settings(**saved).model_dump()
+            else:
+                settings = burn_video.Settings(
+                    scope="clip", start_ms=start, end_ms=start + min(source["duration_ms"], 30_000),
+                    captions="layout", crf=20,
+                ).model_dump()
+            return {"settings": settings, "job": burn_job(directory)}
+
+    @app.put("/api/projects/{project}/burn-video")
+    def save_burn(project: str, settings: burn_video.Settings):
+        with lock:
+            _, directory, source, _ = burn_context(project)
+            try:
+                burn_video.check_settings(settings, source)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            subtitles.save(directory / "settings.json", settings.model_dump())
+        return settings
+
+    def encode_burn(directory, job, file, source, snapshot, settings, layout, rows):
+        result = job
+        try:
+            if media_snapshot(file) != snapshot:
+                raise ValueError("视频源文件已修改，请重新选择素材。")
+            destination = directory / "renders" / job["id"]
+            with TemporaryDirectory(prefix="burn-", dir=directory) as temp:
+                video_out, (width, height) = burn_video.render(
+                    ffmpeg, file, source.get("audio_track", 0), source, settings, layout, rows, Path(temp),
+                )
+                if media_snapshot(file) != snapshot:
+                    raise ValueError("视频源文件在压制期间已修改，请重新压制。")
+                ready = Path(temp) / "result"
+                ready.mkdir()
+                video_out.replace(ready / "video.mp4")
+                ass_text = caption_layout.render_ass(rows, source, layout)
+                subtitles.write(ready / "ja-zh.ass", ass_text)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                ready.rename(destination)
+            range_start, range_end = burn_video.effective_range(settings, source)
+            result = dict(
+                job, state="done", scope=settings.scope, width=width, height=height,
+                duration_ms=range_end - range_start, has_ass=True,
+            )
+        except ValueError as error:
+            result = dict(job, state="error", error=str(error))
+        except (OSError, subprocess.SubprocessError):
+            result = dict(job, state="error", error="视频硬压失败。请检查本地视频文件及 FFmpeg 编码支持。")
+        finally:
+            with lock:
+                try:
+                    subtitles.save(directory / "latest.json", result)
+                finally:
+                    burn_running.discard(job["id"])
+
+    @app.post("/api/projects/{project}/burn-video/render", status_code=202)
+    def start_burn(project: str, settings: burn_video.Settings):
+        with lock:
+            path, directory, source, file = burn_context(project)
+            try:
+                burn_video.check_settings(settings, source)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            if file is None:
+                raise HTTPException(404, "找不到工程使用的视频文件。")
+            if share_running or burn_running:
+                raise HTTPException(409, "已有视频正在压制，请稍后重试。")
+            layout = burn_layout(path, source)
+            rows = subtitles.merged_cues(*load_editing(path), require_chinese=False)
+            snapshot = media_snapshot(file)
+            job = dict(id=uuid4().hex[:12], state="running", scope=settings.scope, has_ass=False)
+            directory.mkdir(parents=True, exist_ok=True)
+            subtitles.save(directory / "settings.json", settings.model_dump())
+            subtitles.save(directory / "latest.json", job)
+            burn_running.add(job["id"])
+            share_pool.submit(encode_burn, directory, job, file, source, snapshot, settings, layout, rows)
+            return job
+
+    @app.get("/api/projects/{project}/burn-video/status")
+    def burn_status(project: str):
+        with lock:
+            _, directory, _, _ = burn_context(project)
+            return burn_job(directory)
+
+    @app.get("/api/projects/{project}/burn-video/results/{key}/{name}")
+    def burn_result(project: str, key: str, name: str, download: bool = False):
+        if not re.fullmatch(r"[0-9a-f]{12}", key) or name not in {"video.mp4", "ja-zh.ass"}:
+            raise HTTPException(404)
+        _, directory, _, _ = burn_context(project)
+        result = directory / "renders" / key / name
+        if not result.is_file():
+            raise HTTPException(404, "找不到压制成品文件。")
+        return FileResponse(result, media_type="video/mp4" if name.endswith(".mp4") else "text/plain; charset=utf-8",
                             filename=name if download else None)
 
     @app.get("/api/media/{key}")

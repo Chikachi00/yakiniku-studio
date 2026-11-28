@@ -15,6 +15,7 @@ import { WaveformTrack } from './WaveformTrack'
 import { EpisodeEditor } from './EpisodeEditor'
 import type { EpisodeDraft, RadioCatalog } from './EpisodeEditor'
 import { ShareVideo } from './ShareVideo'
+import { BurnVideo } from './BurnVideo'
 import { SpeakerClusterPanel } from './SpeakerClusterPanel'
 import { SubtitleSearchReplace } from './SubtitleSearchReplace'
 import type { SubtitleReplaceItem } from './SubtitleSearchReplace'
@@ -114,6 +115,7 @@ function App() {
   const [episodeOpen, setEpisodeOpen] = useState(false)
   const [glossaryOpen, setGlossaryOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
+  const [burnOpen, setBurnOpen] = useState(false)
   const [project, setProject] = useState<Project>()
   const [selected, setSelected] = useState('')
   const [clock, setClock] = useState(0)
@@ -159,6 +161,7 @@ function App() {
     setEpisodeOpen(false)
     setGlossaryOpen(false)
     setShareOpen(false)
+    setBurnOpen(false)
     setSpeakerClusterOpen(false)
     setSearchReplaceOpen(false)
     setCaptionDraft((current) => current?.project === data.id ? current : {
@@ -959,6 +962,13 @@ function App() {
                     try { if (await save()) setShareOpen(true) }
                     finally { setBusy(false) }
                   }}>分享视频</button>}
+                {!project.audio_only && project.media && <button className="secondary" type="button" aria-expanded={burnOpen}
+                  disabled={busy || projectLocked} onClick={async () => {
+                    if (burnOpen) { setBurnOpen(false); return }
+                    setBusy(true)
+                    try { if (await save()) setBurnOpen(true) }
+                    finally { setBusy(false) }
+                  }}>硬压成品</button>}
                 <button className="secondary" disabled={!dirty.length || busy || projectLocked} onClick={async () => { setBusy(true); await save(); setBusy(false) }}><Save size={16}/><span>保存</span></button>
                 <details className="export"><summary className="primary"><Download size={16}/> 导出字幕 <ChevronDown size={14}/></summary>
                   <div className="export-menu">{[['ja-zh.srt', '日中双语 SRT'], ['ja-zh.ass', '当前样式 ASS'], ['ja.srt', '日文 SRT'], ['zh-Hans.srt', '简中 SRT']].map(([file, label]) =>
@@ -1014,6 +1024,22 @@ function App() {
                 window.requestAnimationFrame(() => document.getElementById('caption-settings')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
               }}
               listen={(first, last) => void previewWindow(first, last)}
+              saveSubtitles={async () => {
+                setBusy(true)
+                try { return await save() }
+                finally { setBusy(false) }
+              }}
+              saveLayout={saveCaption}/>}
+            {burnOpen && !project.audio_only && <BurnVideo key={`burn-${project.id}`}
+              projectId={project.id} start={project.start} end={project.end}
+              clock={clock} layout={caption} format={time}
+              onChangeLayout={changeCaption}
+              openCaptionSettings={() => {
+                setCaptionOpen(true)
+                setOverlay(true)
+                window.requestAnimationFrame(() => document.getElementById('caption-settings')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+              }}
+              previewRange={(first, last) => void previewWindow(first, last)}
               saveSubtitles={async () => {
                 setBusy(true)
                 try { return await save() }

@@ -752,3 +752,17 @@
 - **验收与回归**：
   - [tests/test_local_translation.py](tests/test_local_translation.py) 新增 `結構 → 构造` 重试/兜底替换/实义 `構造` 豁免测试及 `/retranslate` 全链路 API 单测（422 无模型 / 422 已删除 ID / 409 陈旧 revision / 词表注入与未选句保真）；全量后端测试 **116/116 通过**（`4.26s`），前端 `tsc --noEmit && vite build` 通过（`2.07s`）。
   - 在真实字幕工程 `hakodate-part1-10m-blind-v1.1`（隔离副本 + 临时共享词表）连同真实本地 `llama-server.exe` + `HY-MT1.5-1.8B-Q4_K_M.gguf` 实测局部重译 2 条字幕耗时 **`5.86 秒`**：`これ、結構すごいですね！` → `这个，相当厉害啊！`（无 `结构`/`构造` 误译）、`これから函館に行きます。` → `接下来我要去函馆。`（正确命中词表 `函館 → 函馆`），未选句逐字不变，`source.ja.json` SHA-256 保持不变。
+
+
+## 73. 2026-11-28 v1.2 P0-3：视频工程一键硬压成品 MP4
+
+- **无 `libass` / `ffprobe` 依赖的透明 RGBA 字幕叠加硬压管线**（[burn_video.py](burn_video.py)、[caption_layout.py](caption_layout.py)）：
+  - 实测本机打包的 FFmpeg 未编入 `libass` / `drawtext` / `ffprobe`，但完整支持 `overlay`、`scale`、`fps`、`concat`、`libx264` 与 `aac`。
+  - 在 [caption_layout.py](caption_layout.py) 新增 `default_video_layout()`，并在 [burn_video.py](burn_video.py) 实现 `video_dimensions()`（纯 `ffmpeg -i` 解析并偶数化）、`build_overlay_timeline()`、`compose_overlay()`（复用 Windows 字体索引与 `share_video.font`/`wrap`，按 `height / 720` 等比绘制透明 RGBA PNG 字幕与不透明观前说明卡）及 `render()`（`ffconcat` 串联去重透明 PNG，经 `[base][ov]overlay=0:0:eof_action=pass` 保留原视频帧率并以 `libx264` + `aac` + `+faststart` 封装 MP4）。
+- **后端异步硬压接口**（[studio_web.py](studio_web.py)）：
+  - 新增 `GET / PUT /api/projects/{project}/burn-video`、`POST /api/projects/{project}/burn-video/render`（202 异步提交，与音频分享共用编码队列防 CPU 过载，同步归档 `ja-zh.ass`）、`GET /api/projects/{project}/burn-video/status` 与 `GET /api/projects/{project}/burn-video/results/{key}/{video.mp4|ja-zh.ass}`；音频工程请求硬压返回 422 拦截。
+- **前端硬压成品面板**（[BurnVideo.tsx](web/src/BurnVideo.tsx)、[main.tsx](web/src/main.tsx)、[style.css](web/src/style.css)）：
+  - 视频工程顶栏新增「硬压成品」面板：支持「片段试压（1–180 秒）」与「全片压制」切换、播放头一键填起止时间、字幕轨道切换（跟随字幕样式 / 中日双语 / 仅简中 / 仅日文）与字幕层开关、画质档位（CRF 18 / 20 / 23）、异步状态轮询、成片在线回看及一键下载 MP4 / ASS。
+- **验收与回归**：
+  - 新增 [tests/test_burn_video.py](tests/test_burn_video.py)（分辨率解析与偶数化、片段/全片范围校验、透明/字幕/观前卡 Alpha 通道像素校验及 HTTP 路由全链路单测），全量后端测试 **120/120 通过**（`5.09s`），前端 `tsc --noEmit && vite build` 通过（`2.18s`）。
+  - 在真实视频工程 `hakodate-part1-10m-blind-v1.1`（`悠闲漫步Aqours 函馆前篇.mp4`，`1280×720`）隔离副本实测硬压 `10.00s` 片段：耗时 **`1.64 秒`**，输出 `video.mp4` `4,325.7 KB`（`1280×720`、`10.00s`、附可下载 `ja-zh.ass`）；抽取首条对白中点帧对比原片，字幕带平均像素差分 **`11.75`** vs 非字幕区域 **`1.75`**，确认字幕清晰烧录进画面像素。
