@@ -854,3 +854,9 @@
   - 新增系列模板持久化（`data/output/subtitles/.series-share-templates.json` 与 `.series-share-covers/`）及 `PUT .../share-video/series-template`、`POST .../share-video/apply-series-template`：支持在广播剧面板一键「存为系列模板」「套用系列模板」，同系列尚未保存配置的新集打开时自动继承画面比例、署名、封面、动态波形与进度条设置（保留本集独立标题与选段）。
 - **验收与回归**：
   - 新增 [tests/test_video_encoding_v14.py](tests/test_video_encoding_v14.py)（覆盖 `-progress` 解析与真实 FFmpeg 实测：MKV/MP4 软字幕秒封、系列模板自动继承、`9:16` 竖屏 + `dynamic_wave` + `progress_bar` 真实压制与 `100%` 进度回传）；全量后端单元测试 **138/138 通过**，前端 `tsc --noEmit && vite build` 通过（`2.14s`）。
+
+
+## 82. 2026-11-29 封板 v1.4.0 与 GitHub Release 发布
+
+- 完成 `v1.4.0` 发布前全检：后端单元测试 **138/138 通过**（`9.77s`），`.\doctor.ps1 --strict` 全部 **17 OK / 0 WARN / 0 FAIL / 1 INFO**，前端 `tsc --noEmit && vite build` 零报错通过（`2.14s`）。
+- 同步 [PRODUCT.md](PRODUCT.md) 演进路线至 `v1.4.0` 基线，打标 **`v1.4.0`** 并推送至 GitHub，同步发布 `Yakiniku Studio v1.4.0`（Latest）Release。
