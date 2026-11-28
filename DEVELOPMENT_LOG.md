@@ -738,3 +738,17 @@
 - **验收与回归**：
   - [tests/test_cue_split.py](tests/test_cue_split.py) 新增相邻句合并、逻辑删除与恢复、HTTP 全链路（422 非法时长校验、时间微调、合并、删除末句保护、恢复及 SRT/ASS 导出、`source.ja.json` 不可变校验）单测；全量后端测试 **113/113 通过**（`3.62s`），前端 `tsc --noEmit && vite build` 通过（`1.92s`）。
   - 在真实 361 条字幕工程（`aqours-2018-08m00s-15m-real-2026-11-25` 隔离副本）实测时间微调 → 合并（361→360）→ 删除（360→359）→ 恢复（359→360）→ 导出 `ja.srt`（`25.7 KB`）与 `ja-zh.ass`（`41.3 KB`）全通过，`source.ja.json` SHA-256 逐字节未变。
+
+
+## 72. 2026-11-28 v1.2 P0-2：字幕批量查找替换 + 局部重译 + `結構 → 构造` 护栏
+
+- **`結構 → 构造` 口语误译护栏**（[local_translation.py](local_translation.py)、[tests/test_local_translation.py](tests/test_local_translation.py)）：
+  - 在 `COMMON_WORDS` 的 `結構` 护栏规则中将混淆模式由 `结构` 扩展为 `结构|构造`（保持 `PROMPT_VERSION = 4` 与真实 `構造` 例外匹配不变），覆盖 v1.1 盲审中发现的 `結構すごい → 相当不错的构造` 漏网场景。
+- **后端局部重译接口**（[studio_web.py](studio_web.py)）：
+  - 新增 `POST /api/projects/{project}/retranslate`（支持单次 1–60 条去重字幕 ID 与 `revision` 乐观锁校验），通过独立 `retranslate_lock` 串行拉起本地 `HY-MT1.5-1.8B-Q4_K_M.gguf`（不长期占用主读写锁），自动汇总工程有效词表（媒体同级 `.glossary.tsv`、系列词表与通用术语库 `enforce_terms`），仅更新所选条目的 `zh` / `note` 并重置 `resolved` 状态，拒绝已删除或无效 ID，保持 `source.ja.json` 绝对不可变。
+- **前端跨句查找替换与局部重译交互**（[SubtitleSearchReplace.tsx](web/src/SubtitleSearchReplace.tsx)、[main.tsx](web/src/main.tsx)、[style.css](web/src/style.css)）：
+  - 视频与音频字幕工作台顶栏统一新增「查找替换」面板，支持按日文/简中跨句查找、区分大小写、旧/新文本高亮差异预览、逐条勾选、定位跳转与批量保存；当搜索范围设为「日文原文」且本地翻译就绪时，默认勾选「替换日文后立即本地重译已选句子」，并支持直接对已选命中行「仅重译已选」。
+  - 单条字幕编辑区顶栏同步新增「局部重译」按钮，改动日文或专名误识后可一键刷新单句中文。
+- **验收与回归**：
+  - [tests/test_local_translation.py](tests/test_local_translation.py) 新增 `結構 → 构造` 重试/兜底替换/实义 `構造` 豁免测试及 `/retranslate` 全链路 API 单测（422 无模型 / 422 已删除 ID / 409 陈旧 revision / 词表注入与未选句保真）；全量后端测试 **116/116 通过**（`4.26s`），前端 `tsc --noEmit && vite build` 通过（`2.07s`）。
+  - 在真实字幕工程 `hakodate-part1-10m-blind-v1.1`（隔离副本 + 临时共享词表）连同真实本地 `llama-server.exe` + `HY-MT1.5-1.8B-Q4_K_M.gguf` 实测局部重译 2 条字幕耗时 **`5.86 秒`**：`これ、結構すごいですね！` → `这个，相当厉害啊！`（无 `结构`/`构造` 误译）、`これから函館に行きます。` → `接下来我要去函馆。`（正确命中词表 `函館 → 函馆`），未选句逐字不变，`source.ja.json` SHA-256 保持不变。

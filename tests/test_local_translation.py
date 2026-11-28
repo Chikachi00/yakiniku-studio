@@ -7,8 +7,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+
 import batch_translation
 import local_translation
+import studio_web
 import subtitles
 
 
@@ -244,6 +247,138 @@ class LocalTranslationTests(unittest.TestCase):
         )["cues"][0]
         self.assertIn("結構", flagged["note"])
         self.assertIn("待复核", flagged["note"])
+
+    def test_kekkou_guard_catches_gouzao_confusion_and_preserves_real_structure(self):
+        # 1. Retry resolves "构造" -> clean output
+        attempts = iter([("相当不错的构造", False), ("相当厉害", False)])
+        fixed = local_translation.translate(
+            lambda _prompt: next(attempts),
+            dict(request_id="g1", cues=[dict(id="c1", ja="結構すごい")], context=[], glossary=[]),
+            kind="subtitle",
+        )["cues"][0]
+        self.assertEqual(fixed["zh"], "相当厉害")
+        self.assertEqual(fixed["note"], "")
+
+        # 2. Retry still emits "构造" -> flagged for review
+        flagged = local_translation.translate(
+            lambda _prompt: ("相当不错的构造", False),
+            dict(request_id="g2", cues=[dict(id="c1", ja="結構すごい")], context=[], glossary=[]),
+            kind="subtitle",
+        )["cues"][0]
+        self.assertIn("結構", flagged["note"])
+        self.assertIn("待复核", flagged["note"])
+
+        # 3. Missing accepted word ("构造很厉害") -> confusion sub replaces "构造" with "相当"
+        replaced = local_translation.translate(
+            lambda _prompt: ("构造很厉害", False),
+            dict(request_id="g3", cues=[dict(id="c1", ja="結構すごい")], context=[], glossary=[]),
+            kind="subtitle",
+        )["cues"][0]
+        self.assertEqual(replaced["zh"], "相当很厉害")
+
+        # 4. Real 構造 in source text -> untouched and unflagged
+        real_struct = local_translation.translate(
+            lambda _prompt: ("相当复杂的构造", False),
+            dict(request_id="g4", cues=[dict(id="c1", ja="結構複雑な構造だ")], context=[], glossary=[]),
+            kind="subtitle",
+        )["cues"][0]
+        self.assertEqual(real_struct["zh"], "相当复杂的构造")
+        self.assertEqual(real_struct["note"], "")
+
+
+class RetranslateApiTests(unittest.TestCase):
+    def _setup_workspace(self, root: Path, *, with_runtime=True):
+        if with_runtime:
+            llama_name = "llama-server.exe" if hasattr(studio_web.subprocess, "CREATE_NO_WINDOW") else "llama-server"
+            llama_bin = root / "data/cache/local-translation/llama" / llama_name
+            llama_bin.parent.mkdir(parents=True, exist_ok=True)
+            llama_bin.write_bytes(b"stub")
+            gguf = root / "data/cache/models" / local_translation.MODEL_FILE
+            gguf.parent.mkdir(parents=True, exist_ok=True)
+            gguf.write_bytes(b"GGUF-stub")
+
+        video = root / "data/input/videos/demo.mp4"
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.write_bytes(b"video-bytes")
+        video.with_suffix(".glossary.tsv").write_text("函館\t函馆\t箱館\n", encoding="utf-8")
+
+        out = root / "data/output/subtitles/demo"
+        source = dict(
+            schema=1, media="demo.mp4", media_size=video.stat().st_size, audio_track=0,
+            start_ms=0, duration_ms=10000, model="small", language="ja", prompt="",
+            cues=[
+                dict(id="u0001", start_ms=1000, end_ms=3000, ja="函館に行く。"),
+                dict(id="u0002", start_ms=3500, end_ms=5500, ja="変わらない日常。"),
+                dict(id="u0003", start_ms=6000, end_ms=8000, ja="ノイズ"),
+            ],
+        )
+        subtitles.save(out / "source.ja.json", source)
+        subtitles.save(out / "translation.json", dict(
+            source_hash=subtitles.fingerprint(source),
+            cues=[
+                dict(id="u0001", ja_edit="", zh="去箱馆。", note="旧备注"),
+                dict(id="u0002", ja_edit="", zh="一成不变的日常。", note=""),
+                dict(id="u0003", ja_edit="", zh="", note=""),
+            ],
+            deleted=["u0003"],
+            web_resolved=["u0001", "u0002"],
+        ))
+        return out
+
+    def test_retranslate_missing_model_returns_422(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._setup_workspace(root, with_runtime=False)
+            client = TestClient(studio_web.create_app(root), base_url="http://127.0.0.1")
+            proj = client.get("/api/projects/demo").json()
+            res = client.post("/api/projects/demo/retranslate", json={"revision": proj["revision"], "ids": ["u0001"]})
+            self.assertEqual(res.status_code, 422)
+
+    def test_retranslate_updates_only_selected_cues_with_glossary_and_keeps_source_immutable(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj_dir = self._setup_workspace(root, with_runtime=True)
+            source_before = (proj_dir / "source.ja.json").read_bytes()
+            client = TestClient(studio_web.create_app(root), base_url="http://127.0.0.1")
+            proj = client.get("/api/projects/demo").json()
+            rev = proj["revision"]
+
+            seen_prompts = []
+
+            @contextmanager
+            def fake_server(*_args):
+                def complete(prompt):
+                    seen_prompts.append(prompt)
+                    return "去函馆。", False
+                yield complete
+
+            with patch.object(local_translation, "server", side_effect=fake_server):
+                # Stale revision -> 409
+                stale = client.post("/api/projects/demo/retranslate", json={"revision": "bad-rev", "ids": ["u0001"]})
+                self.assertEqual(stale.status_code, 409)
+
+                # Deleted cue -> 422
+                deleted_res = client.post("/api/projects/demo/retranslate", json={"revision": rev, "ids": ["u0003"]})
+                self.assertEqual(deleted_res.status_code, 422)
+
+                # Valid retranslate for u0001 only
+                ok = client.post("/api/projects/demo/retranslate", json={"revision": rev, "ids": ["u0001", "u0001"]})
+                self.assertEqual(ok.status_code, 200, ok.text)
+                body = ok.json()
+                self.assertEqual(len(body["updated"]), 1)
+                self.assertEqual(body["updated"][0]["id"], "u0001")
+                self.assertEqual(body["updated"][0]["zh"], "去函馆。")
+
+                cues = {c["id"]: c for c in body["project"]["cues"]}
+                self.assertEqual(cues["u0001"]["zh"], "去函馆。")
+                self.assertEqual(cues["u0001"]["note"], "")
+                self.assertFalse(cues["u0001"]["resolved"])
+                self.assertEqual(cues["u0002"]["zh"], "一成不变的日常。")
+                self.assertTrue(cues["u0002"]["resolved"])
+
+            self.assertEqual(len(seen_prompts), 1)
+            self.assertIn("函館 翻译成 函馆", seen_prompts[0])
+            self.assertEqual((proj_dir / "source.ja.json").read_bytes(), source_before)
 
 
 if __name__ == "__main__":

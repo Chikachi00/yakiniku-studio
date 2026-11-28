@@ -149,6 +149,11 @@ class CueActionRequest(BaseModel):
     id: str
 
 
+class RetranslateRequest(BaseModel):
+    revision: str
+    ids: list[str] = Field(min_length=1, max_length=60)
+
+
 class ReviewTarget(BaseModel):
     revision: str
     id: str = Field(min_length=1, max_length=100)
@@ -196,6 +201,7 @@ def create_app(root, output=None):
     share_running = set()
     lock = RLock()
     preview_lock = RLock()
+    retranslate_lock = RLock()
     radio_file = output / ".radio-series.json"
     glossary_store = GlossaryStore(output.parent)
     app = FastAPI(title="烤肉工坊")
@@ -342,6 +348,16 @@ def create_app(root, output=None):
             # Optional hints must not block opening or saving the subtitle project.
             return {}
         return cue_term_hints(merged, terms)
+
+    def project_terms(path, info=None):
+        files = media_files()
+        media = (info or summary(path, files))["media"]
+        episode = radio_catalog()["episodes"].get(path.name)
+        shared_id = project_glossary_id(path)
+        try:
+            return effective_terms(files.get(media), episode["series_id"] if episode else None, shared_id)
+        except (OSError, ValueError):
+            return []
 
     def review_candidates(path, merged):
         report = path / "gap-review/candidates.json"
@@ -1016,6 +1032,56 @@ def create_app(root, output=None):
                 raise HTTPException(422, str(error)) from error
             save_editing(path, edits)
             return {"id": restored_id, "project": details(project)}
+
+    @app.post("/api/projects/{project}/retranslate")
+    def retranslate_cues(project: str, body: RetranslateRequest):
+        if not (llama_server.is_file() and translation_model.is_file()):
+            raise HTTPException(422, "本地翻译模型或运行程序尚未安装。")
+        with retranslate_lock:
+            with lock:
+                if dialogue_running or any(j["state"] == "running" for j in jobs.values()):
+                    raise HTTPException(409, "已有转写或翻译任务正在运行，请稍后再局部重译。")
+                path = get_project(project)
+                rows, edits = load_editing(path)
+                ensure_revision(edits, body.revision)
+                merged = subtitles.merged_cues(rows, edits, require_chinese=False)
+                by_id = {cue["id"]: cue for cue in merged}
+                target_ids = list(dict.fromkeys(body.ids))
+                if any(cue_id not in by_id for cue_id in target_ids):
+                    raise HTTPException(422, "包含无效或已删除的字幕 ID。")
+                target_cues = [
+                    dict(id=cid, ja=by_id[cid]["ja"], start_ms=by_id[cid]["start_ms"], end_ms=by_id[cid]["end_ms"])
+                    for cid in target_ids
+                ]
+                terms = project_terms(path)
+
+            try:
+                with local_translation.server(llama_server, translation_model, translation_gpu_layers) as complete:
+                    translated = local_translation.translate(
+                        complete,
+                        dict(request_id=f"retranslate-{uuid4().hex[:8]}", cues=target_cues, context=[], glossary=terms),
+                        enforce_terms=bool(terms),
+                        kind="subtitle",
+                    )
+            except (RuntimeError, ValueError) as error:
+                raise HTTPException(502, str(error)) from error
+
+            with lock:
+                rows, edits = load_editing(path)
+                ensure_revision(edits, body.revision)
+                edit_by_id = {item["id"]: item for item in edits["cues"] + edits.get("insertions", [])}
+                resolved = set(edits.get("web_resolved", []))
+                for item in translated["cues"]:
+                    row = edit_by_id.get(item["id"])
+                    if row is None:
+                        continue
+                    row["zh"] = " ".join(item["zh"].splitlines()).strip()
+                    row["note"] = item.get("note", "").strip()
+                    resolved.discard(item["id"])
+                edits["web_resolved"] = sorted(resolved)
+                subtitles.merged_cues(rows, edits, require_chinese=False)
+                save_editing(path, edits)
+                return {"updated": translated["cues"], "project": details(project)}
 
     @app.post("/api/projects/{project}/candidates")
     def accept_candidate(project: str, body: Candidate):

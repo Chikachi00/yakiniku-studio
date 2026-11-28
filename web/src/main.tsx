@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, Keyboard, Maximize2, Pause, Play, Plus, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Trash2, Type, Volume2, VolumeX, X } from 'lucide-react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, Keyboard, Maximize2, Pause, Play, Plus, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Trash2, Type, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -16,6 +16,8 @@ import { EpisodeEditor } from './EpisodeEditor'
 import type { EpisodeDraft, RadioCatalog } from './EpisodeEditor'
 import { ShareVideo } from './ShareVideo'
 import { SpeakerClusterPanel } from './SpeakerClusterPanel'
+import { SubtitleSearchReplace } from './SubtitleSearchReplace'
+import type { SubtitleReplaceItem } from './SubtitleSearchReplace'
 import { SeriesGlossary } from './SeriesGlossary'
 import { MangaWorkbench } from './MangaWorkbench'
 import { GlossaryLibrary } from './GlossaryLibrary'
@@ -127,6 +129,7 @@ function App() {
   const [touchVolumeOpen, setTouchVolumeOpen] = useState(false)
   const [overlay, setOverlay] = useState(true)
   const [speakerClusterOpen, setSpeakerClusterOpen] = useState(false)
+  const [searchReplaceOpen, setSearchReplaceOpen] = useState(false)
   const [captionOpen, setCaptionOpen] = useState(false)
   const [captionDraft, setCaptionDraft] = useState<{ project: string; layout: CaptionLayout }>()
   const [mediaShape, setMediaShape] = useState<{ id: string; aspect: number }>()
@@ -157,6 +160,7 @@ function App() {
     setGlossaryOpen(false)
     setShareOpen(false)
     setSpeakerClusterOpen(false)
+    setSearchReplaceOpen(false)
     setCaptionDraft((current) => current?.project === data.id ? current : {
       project: data.id, layout: readLayout(data.id, data.caption_layout, data.audio_only),
     })
@@ -547,6 +551,69 @@ function App() {
     finally { setBusy(false) }
   }
 
+  async function retranslateCueIds(ids: string[], initialRevision?: string): Promise<number> {
+    if (!project || !ids.length) return 0
+    const firstRev = initialRevision ?? await saveRevision()
+    if (!firstRev) return 0
+    let rev: string = firstRev
+    let updatedCount = 0
+    for (let i = 0; i < ids.length; i += 60) {
+      const chunk = ids.slice(i, i + 60)
+      const res: { updated: { id: string }[]; project: Project } = await api(
+        `/api/projects/${project.id}/retranslate`, 'POST', { revision: rev, ids: chunk },
+      )
+      rev = res.project.revision
+      setProject(res.project)
+      updatedCount += res.updated.length
+    }
+    return updatedCount
+  }
+
+  async function runPartialRetranslate(ids: string[]) {
+    if (!project || busy || !ids.length) return
+    setBusy(true)
+    setError('')
+    try {
+      const count = await retranslateCueIds(ids)
+      if (count > 0) setStatus(`已局部重译 ${count} 条字幕`)
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  async function applyBatchReplace(updates: SubtitleReplaceItem[], options: { retranslateAfter: boolean }) {
+    if (!project || busy || !updates.length) return
+    setBusy(true)
+    setError('')
+    try {
+      const byId = new Map(updates.map((item) => [item.id, item]))
+      const dirtySet = new Set(dirty)
+      const changedCues = project.cues.map((cue) => {
+        const patch = byId.get(cue.id)
+        if (!patch) return cue
+        return {
+          ...cue,
+          ...(patch.ja !== undefined ? { ja: patch.ja } : {}),
+          ...(patch.zh !== undefined ? { zh: patch.zh } : {}),
+        }
+      })
+      const payloadCues = changedCues.filter((cue) => byId.has(cue.id) || dirtySet.has(cue.id))
+      const next = await api<Pick<Project, 'revision' | 'dialogue' | 'term_hints' | 'semantic'>>(`/api/projects/${project.id}`, 'PUT', {
+        revision: project.revision, cues: payloadCues,
+      })
+      setProject((curr) => curr?.id === project.id
+        ? { ...curr, ...next, cues: [...changedCues].sort((a, b) => a.start - b.start) }
+        : curr)
+      setDirty([])
+      if (options.retranslateAfter && library.local_translation) {
+        const count = await retranslateCueIds(updates.map((item) => item.id), next.revision)
+        setStatus(`已批量替换并重译 ${count} 条字幕`)
+      } else {
+        setStatus(`已批量替换 ${updates.length} 条字幕并保存`)
+      }
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
   async function accept(gap: Gap) {
     if (!project || busy) return
     setBusy(true)
@@ -883,6 +950,8 @@ function App() {
                   onClick={() => { setEpisodeOpen(false); setGlossaryOpen((current) => !current) }}>系列词表</button>}
                 {project.audio_only && project.media && <button className="secondary" type="button" aria-expanded={speakerClusterOpen}
                   disabled={busy || projectLocked} onClick={() => setSpeakerClusterOpen((current) => !current)}>角色分组</button>}
+                <button className="secondary" type="button" aria-expanded={searchReplaceOpen}
+                  disabled={busy || projectLocked} onClick={() => setSearchReplaceOpen((current) => !current)}>查找替换</button>
                 {project.audio_only && project.media && <button className="secondary" type="button" aria-expanded={shareOpen}
                   disabled={busy || projectLocked} onClick={async () => {
                     if (shareOpen) { setShareOpen(false); return }
@@ -951,6 +1020,20 @@ function App() {
                 finally { setBusy(false) }
               }}
               saveLayout={saveCaption}/>}
+            {searchReplaceOpen && <SubtitleSearchReplace
+              key={`search-${project.id}`}
+              cues={project.cues}
+              busy={busy || projectLocked}
+              localTranslationReady={Boolean(library.local_translation)}
+              format={time}
+              onJump={(cueId) => {
+                const target = project.cues.find((c) => c.id === cueId)
+                if (target) openCueForReview(target)
+              }}
+              onApply={(updates, options) => applyBatchReplace(updates, options)}
+              onRetranslate={(ids) => runPartialRetranslate(ids)}
+              onClose={() => setSearchReplaceOpen(false)}
+            />}
             <div className="workgrid" aria-busy={loading}>
               <section className="monitor" aria-label="原片预览">
                 <div className="panel-head"><h2>{project.audio_only ? <AudioLines size={17}/> : <Clapperboard size={17}/>} {project.audio_only ? '音频预览' : '原片预览'}</h2>
@@ -1083,6 +1166,9 @@ function App() {
                         <button className="mini" onClick={() => void previewWindow(current.start, current.end)}><Play size={12}/> 回听原句</button>}
                       <button className="mini" disabled={busy || projectLocked || current.end - current.start < 200}
                         onClick={() => void beginSplit(current)}><Scissors size={13}/> 拆分</button>
+                      {library.local_translation && <button className="mini" disabled={busy || projectLocked}
+                        title="用本地 HY-MT 模型与词表重新翻译这一条的日文"
+                        onClick={() => void runPartialRetranslate([current.id])}><RefreshCw size={12}/> 局部重译</button>}
                       <button className="mini" disabled={busy || projectLocked || !nextCueInOrder}
                         title={nextCueInOrder ? `与下一句（${time(nextCueInOrder.start)}）合并` : '已是最后一条字幕'}
                         onClick={() => nextCueInOrder && void mergeCueWithNext(current, nextCueInOrder)}><GitMerge size={13}/> 合并下句</button>

@@ -790,6 +790,8 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
 .manga-search-case { min-height: 36px; white-space: nowrap }
 .manga-search-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--muted) }
 .manga-search-selected { margin-left: 10px; color: var(--lavender-ink); font-weight: 600 }
+.sub-search-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px }
+.sub-retranslate-opt { font-size: 12px; color: var(--ink) }
 .manga-search-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
 .manga-search-results { display: grid; gap: 6px; max-height: 290px; overflow: auto; padding-right: 4px }
 .manga-search-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; background: var(--neutral-soft); border: 1px solid var(--field-line); border-radius: 8px }

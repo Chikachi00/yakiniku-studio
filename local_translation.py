@@ -26,7 +26,7 @@ COMMON_WORDS = (
     (re.compile(r"せーの"), "せーの", "预备", re.compile(r"预备|一、?二|一起|齐声"),
      re.compile(r"集合信号(?:已发出)?|结束"), re.compile(r"終わ|終了|集合")),
     (re.compile(r"結構(?![式図的])"), "結構", "相当", re.compile(r"相当|挺|蛮|还算|不少|足够|颇"),
-     re.compile(r"结构"), re.compile(r"構造")),
+     re.compile(r"结构|构造"), re.compile(r"構造")),
 )
 MANGA_COMMON_WORDS = (
     (re.compile(
