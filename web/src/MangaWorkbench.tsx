@@ -12,6 +12,7 @@ import type { BatchReplaceItem } from './MangaSearchReplace'
 import { MangaStylePanel } from './MangaStylePanel'
 import type { MangaStyle, MangaTypeface } from './MangaStylePanel'
 import type { SharedGlossary } from './GlossaryLibrary'
+import { TermDiscoveryPanel } from './TermDiscoveryPanel'
 
 type MangaPdf = { id: string; name: string; size: number; pages: number | null }
 type MangaSummaryStats = {
@@ -223,6 +224,7 @@ export function MangaWorkbench({
   const [projectGlossaryDraft, setProjectGlossaryDraft] = useState('')
   const [projectGlossaryPick, setProjectGlossaryPick] = useState('')
   const [searchReplaceOpen, setSearchReplaceOpen] = useState(false)
+  const [termDiscoveryOpen, setTermDiscoveryOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [uploading, setUploading] = useState<'ja' | 'zh' | null>(null)
   const [formError, setFormError] = useState('')
@@ -305,6 +307,7 @@ export function MangaWorkbench({
     setStyleDraft(undefined)
     setProjectGlossaryDraft(next.glossary_tsv || '')
     setProjectGlossaryPick('')
+    setTermDiscoveryOpen(false)
     const clampedPage = Math.max(1, Math.min(targetPage, Math.max(1, next.pages.length)))
     setPageIndex(clampedPage)
     const page = next.pages[clampedPage - 1]
@@ -1058,6 +1061,10 @@ export function MangaWorkbench({
           </div>
           <div className="actions">
             {status && <span className="manga-status" role="status">{status}</span>}
+            <button className="secondary" type="button" aria-expanded={termDiscoveryOpen}
+              disabled={busy || loading || Boolean(drawing)} onClick={() => setTermDiscoveryOpen((v) => !v)}>
+              <Sparkles size={15}/><span>提取专名</span>
+            </button>
             <button className="secondary" type="button" aria-expanded={searchReplaceOpen}
               disabled={busy || loading || Boolean(drawing)} onClick={() => setSearchReplaceOpen((v) => !v)}>
               <Search size={15}/><span>全册替换</span>
@@ -1083,6 +1090,32 @@ export function MangaWorkbench({
             </details>
           </div>
         </div>
+
+        {termDiscoveryOpen && <TermDiscoveryPanel
+          mode="manga"
+          key={`manga-discover-${project.id}`}
+          fetchUrl={`/api/manga/projects/${project.id}/discover-terms`}
+          busy={busy}
+          onJump={(ex) => { if (ex.page_index) jumpToPage(ex.page_index, ex.id) }}
+          onApply={async ({ terms }) => {
+            setBusy(true)
+            setError('')
+            try {
+              const res = await mangaApi<{
+                saved: number
+                glossary_tsv: string
+                term_hints: Record<string, MangaTermHint>
+              }>(`/api/manga/projects/${project.id}/apply-discovered-terms`, 'POST', { terms })
+              setProject((curr) => curr && curr.id === project.id
+                ? { ...curr, glossary_tsv: res.glossary_tsv, term_hints: res.term_hints }
+                : curr)
+              setProjectGlossaryDraft(res.glossary_tsv)
+              setStatus(`已将 ${res.saved} 条专名加入本册词表并刷新术语提示`)
+            } catch (e) { setError((e as Error).message) }
+            finally { setBusy(false) }
+          }}
+          onClose={() => setTermDiscoveryOpen(false)}
+        />}
 
         {searchReplaceOpen && <MangaSearchReplace
           pages={project.pages}

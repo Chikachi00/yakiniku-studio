@@ -23,12 +23,13 @@ from fastapi import Body, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StrictInt
 
-from glossary import glossary_tsv, merge_terms, parse_glossary, read_glossary
+from glossary import glossary_tsv, merge_terms, parse_glossary, read_glossary, series_terms
 from glossary_store import manga_term_hints
 import cloud_translation
 import env_doctor
 import local_translation
 import subtitles
+import term_discovery
 from web_jobs import append_log, job_diagnostics, tail_lines
 
 
@@ -120,6 +121,16 @@ class MangaStylePatch(BaseModel):
 
 class MangaProjectRename(BaseModel):
     title: str = Field(min_length=1, max_length=120)
+
+
+class MangaTermEntry(BaseModel):
+    ja: str = Field(min_length=1, max_length=120)
+    zh: str = Field(min_length=1, max_length=120)
+    aliases: list[str] = Field(default_factory=list, max_length=12)
+
+
+class MangaApplyDiscoveredTerms(BaseModel):
+    terms: list[MangaTermEntry] = Field(min_length=1, max_length=60)
 
 
 def _pdf_id(name):
@@ -882,6 +893,34 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary
             return {
                 "glossary_tsv": merged,
                 "term_hints": manga_term_hints(project, terms),
+            }
+
+    @app.get("/api/manga/projects/{project_id}/discover-terms")
+    def discover_manga_project_terms(project_id: str, limit: int = Query(default=30, ge=5, le=60)):
+        folder = _resolve_project(project_id)
+        with lock:
+            project = subtitles.read(folder / "pages.json")
+            _, g_terms = _project_glossary(folder)
+            candidates = term_discovery.discover_manga_terms(project, g_terms, limit=limit)
+            return {"candidates": candidates, "existing_count": len(g_terms)}
+
+    @app.post("/api/manga/projects/{project_id}/apply-discovered-terms")
+    def apply_manga_discovered_terms(project_id: str, body: MangaApplyDiscoveredTerms):
+        folder = _resolve_project(project_id)
+        with lock:
+            _, existing_terms = _project_glossary(folder)
+            try:
+                new_terms = series_terms([entry.model_dump() for entry in body.terms])
+                merged_terms = merge_terms(new_terms, existing_terms)
+                tsv = glossary_tsv(merged_terms)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            subtitles.write(folder / "glossary.tsv", tsv + "\n")
+            project = subtitles.read(folder / "pages.json")
+            return {
+                "added_count": len(new_terms),
+                "glossary_tsv": tsv,
+                "term_hints": manga_term_hints(project, merged_terms),
             }
 
     @app.post("/api/manga/projects/{project_id}/pages/{page_index}/confirm-clean")

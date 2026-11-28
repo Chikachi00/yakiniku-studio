@@ -13,7 +13,8 @@ class DownloadModelsTests(unittest.TestCase):
     def test_resolve_components_profiles_and_only(self):
         self.assertEqual(download_models.resolve_components("subtitle", None), ["whisper", "kotoba", "hymt", "llama"])
         self.assertEqual(download_models.resolve_components("manga", None), ["hymt", "llama", "tessdata"])
-        self.assertEqual(download_models.resolve_components("all", None), list(download_models.ALL_COMPONENTS))
+        self.assertEqual(download_models.resolve_components("all", None), list(download_models.PROFILES["all"]))
+        self.assertEqual(download_models.resolve_components("subtitle", "whisper-turbo"), ["whisper-turbo"])
         self.assertEqual(download_models.resolve_components("subtitle", "hymt, tessdata, hymt"), ["hymt", "tessdata"])
         with self.assertRaises(ValueError):
             download_models.resolve_components("subtitle", "unknown_model")

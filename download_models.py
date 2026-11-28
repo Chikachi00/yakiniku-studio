@@ -27,15 +27,17 @@ TESSDATA_BASE_URL = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fa
 USER_AGENT = "yakiniku-studio-downloader/1.0"
 
 WHISPER_FILES = ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt")
+WHISPER_TURBO_REPO = "deepdml/faster-whisper-large-v3-turbo-ct2"
+WHISPER_TURBO_FILES = ("config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json")
 KOTOBA_FILES = ("config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json")
 HYMT_FILE = "HY-MT1.5-1.8B-Q4_K_M.gguf"
 TESSDATA_FILES = ("jpn.traineddata", "jpn_vert.traineddata")
 
-ALL_COMPONENTS = ("whisper", "kotoba", "hymt", "llama", "tessdata", "pyannote")
+ALL_COMPONENTS = ("whisper", "whisper-turbo", "kotoba", "hymt", "llama", "tessdata", "pyannote")
 PROFILES = {
     "subtitle": ("whisper", "kotoba", "hymt", "llama"),
     "manga": ("hymt", "llama", "tessdata"),
-    "all": ALL_COMPONENTS,
+    "all": ("whisper", "kotoba", "hymt", "llama", "tessdata", "pyannote"),
 }
 
 
@@ -230,6 +232,21 @@ def build_plan(
             "items": [
                 {"url": hf_file_url(hf_endpoint, "Systran/faster-whisper-small", name), "dest": str(target / name)}
                 for name in WHISPER_FILES
+            ],
+        })
+
+    if "whisper-turbo" in components:
+        target = cache / "models/faster-whisper-large-v3-turbo"
+        present = all((target / f).is_file() for f in WHISPER_TURBO_FILES)
+        plan.append({
+            "component": "whisper-turbo",
+            "label": "高精度转写模型（Whisper large-v3-turbo）",
+            "kind": "files",
+            "target": str(target),
+            "present": present,
+            "items": [
+                {"url": hf_file_url(hf_endpoint, WHISPER_TURBO_REPO, name), "dest": str(target / name)}
+                for name in WHISPER_TURBO_FILES
             ],
         })
 

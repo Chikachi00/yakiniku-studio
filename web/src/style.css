@@ -887,3 +887,16 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
 }
 .media-dropzone .mini { margin-left: auto }
 .speed-btn { font: 650 11px var(--numbers); min-width: 40px }
+
+.term-discovery-panel { margin-bottom: 12px }
+.term-discovery-list { display: grid; gap: 8px; max-height: 320px; overflow: auto; margin: 10px 0 }
+.term-discovery-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface); display: grid; gap: 7px }
+.term-discovery-item.checked { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 5%, var(--surface)) }
+.term-discovery-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px }
+.term-discovery-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer }
+.term-discovery-ex { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted) }
+.term-discovery-ex > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.term-discovery-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px }
+.term-discovery-fields label { display: grid; gap: 3px; font-size: 11px; color: var(--muted) }
+.term-discovery-fields input { width: 100%; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--ink); font-size: 12.5px }
+@media (max-width: 780px) { .term-discovery-fields { grid-template-columns: 1fr } }

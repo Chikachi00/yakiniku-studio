@@ -26,6 +26,7 @@ import type { SharedGlossary } from './GlossaryLibrary'
 import { JobsPanel } from './JobsPanel'
 import { EnvDoctorPanel } from './EnvDoctorPanel'
 import { LlmSettingsDrawer } from './LlmSettingsDrawer'
+import { TermDiscoveryPanel } from './TermDiscoveryPanel'
 
 type Media = { id: string; name: string; audio_only: boolean }
 type Summary = { id: string; media: string | null; name: string; title?: string; start: number; end: number; model: string; audio_only: boolean; audio_track: number }
@@ -39,7 +40,7 @@ type TermHints = Record<string, { source: string; suggested: string; terms: { ja
 type SemanticHints = Record<string, { kind: string; detail: string; related?: string }[]>
 type DeletedCue = { id: string; start: number; end: number; ja: string; zh: string }
 type Project = Summary & { revision: string; cues: Cue[]; deleted_cues?: DeletedCue[]; candidates: Gap[]; dialogue?: Gap[]; dialogue_scan?: DialogueScan; caption_layout?: CaptionLayout | null; term_hints?: TermHints; semantic?: SemanticHints }
-type Library = { projects: Summary[]; videos: Media[]; jobs: Job[]; local_translation?: boolean; cloud_translation?: boolean; cloud_model?: string; unreadable_audio?: string[]; radio?: RadioCatalog }
+type Library = { projects: Summary[]; videos: Media[]; jobs: Job[]; local_translation?: boolean; cloud_translation?: boolean; cloud_model?: string; whisper_turbo?: boolean; unreadable_audio?: string[]; radio?: RadioCatalog }
 type Job = { id: string; project: string; media_name: string; state: 'running' | 'done' | 'error' | 'interrupted';
   label: string; step: number; completed: number; total: number; available: boolean; error?: string }
 type View = 'all' | 'flagged' | 'gaps'
@@ -142,6 +143,7 @@ function App() {
   const [overlay, setOverlay] = useState(true)
   const [speakerClusterOpen, setSpeakerClusterOpen] = useState(false)
   const [searchReplaceOpen, setSearchReplaceOpen] = useState(false)
+  const [termDiscoveryOpen, setTermDiscoveryOpen] = useState(false)
   const [captionOpen, setCaptionOpen] = useState(false)
   const [captionDraft, setCaptionDraft] = useState<{ project: string; layout: CaptionLayout }>()
   const [mediaShape, setMediaShape] = useState<{ id: string; aspect: number }>()
@@ -174,6 +176,7 @@ function App() {
     setBurnOpen(false)
     setSpeakerClusterOpen(false)
     setSearchReplaceOpen(false)
+    setTermDiscoveryOpen(false)
     setCaptionDraft((current) => current?.project === data.id ? current : {
       project: data.id, layout: readLayout(data.id, data.caption_layout, data.audio_only),
     })
@@ -762,6 +765,7 @@ function App() {
       const next = await api<Job>('/api/jobs', 'POST', {
         media: newMedia, start: entireAudio ? 0 : Number(values.get('start')),
         duration: entireAudio ? 60 : Number(values.get('duration')), entire_audio: entireAudio,
+        asr_model: String(values.get('asr_model') || 'small'),
         neon: values.get('translation') === 'neon',
         local_translation: values.get('translation') === 'local',
         cloud_translation: values.get('translation') === 'cloud',
@@ -1125,6 +1129,8 @@ function App() {
                   onClick={() => { setEpisodeOpen(false); setGlossaryOpen((current) => !current) }}>系列词表</button>}
                 {project.audio_only && project.media && <button className="secondary" type="button" aria-expanded={speakerClusterOpen}
                   disabled={busy || projectLocked} onClick={() => setSpeakerClusterOpen((current) => !current)}>角色分组</button>}
+                <button className="secondary" type="button" aria-expanded={termDiscoveryOpen}
+                  disabled={busy || projectLocked} onClick={() => setTermDiscoveryOpen((current) => !current)}>提取专名</button>
                 <button className="secondary" type="button" aria-expanded={searchReplaceOpen}
                   disabled={busy || projectLocked} onClick={() => setSearchReplaceOpen((current) => !current)}>查找替换</button>
                 {project.audio_only && project.media && <button className="secondary" type="button" aria-expanded={shareOpen}
@@ -1219,6 +1225,56 @@ function App() {
                 finally { setBusy(false) }
               }}
               saveLayout={saveCaption}/>}
+            {termDiscoveryOpen && <TermDiscoveryPanel
+              mode="subtitle"
+              key={`discover-${project.id}`}
+              fetchUrl={`/api/projects/${project.id}/discover-terms`}
+              busy={busy || projectLocked}
+              hasSeries={Boolean(episode)}
+              canRetranslate={Boolean(library.local_translation || library.cloud_translation)}
+              format={time}
+              onListen={(first, last) => void previewWindow(first, last)}
+              onJump={(ex) => {
+                const target = project.cues.find((c) => c.id === ex.id)
+                if (target) openCueForReview(target)
+              }}
+              onApply={async ({ terms, target, applyJaFixes, retranslateAfter }) => {
+                setBusy(true)
+                setError('')
+                try {
+                  const revision = await saveRevision()
+                  if (!revision) return
+                  const res = await api<{
+                    saved: number
+                    replaced: number
+                    replaced_ids: string[]
+                    project: Project
+                  }>(`/api/projects/${project.id}/apply-discovered-terms`, 'POST', {
+                    revision,
+                    target,
+                    apply_ja_fixes: applyJaFixes,
+                    terms,
+                  })
+                  setProject(res.project)
+                  if (target === 'shared') {
+                    const gl = await api<{ items: SharedGlossary[] }>('/api/glossaries').catch(() => null)
+                    if (gl) setSharedGlossaries(gl.items)
+                  }
+                  const canRet = Boolean(library.local_translation || library.cloud_translation)
+                  if (retranslateAfter && res.replaced_ids.length && canRet) {
+                    const provider = library.cloud_translation && !library.local_translation ? 'cloud' : 'local'
+                    const count = await retranslateCueIds(res.replaced_ids, res.project.revision, provider)
+                    setStatus(`已保存 ${res.saved} 条术语，修正 ${res.replaced} 条日文并重译 ${count} 条字幕`)
+                  } else if (res.replaced > 0) {
+                    setStatus(`已保存 ${res.saved} 条术语，并同步修正 ${res.replaced} 条日文`)
+                  } else {
+                    setStatus(`已保存 ${res.saved} 条术语并刷新术语提示`)
+                  }
+                } catch (e) { setError((e as Error).message) }
+                finally { setBusy(false) }
+              }}
+              onClose={() => setTermDiscoveryOpen(false)}
+            />}
             {searchReplaceOpen && <SubtitleSearchReplace
               key={`search-${project.id}`}
               cues={project.cues}
@@ -1538,6 +1594,14 @@ function App() {
             {sharedGlossaries.map((item) => <option key={item.id} value={item.id}>{item.name}（{item.count} 条）</option>)}
           </select>
         </label>}
+        <label>转写精度<select key={`asr-${library.whisper_turbo}`} name="asr_model" defaultValue="small">
+          <option value="small">标准速度（Whisper small · 推荐日常使用）</option>
+          <option value="large-v3-turbo" disabled={!library.whisper_turbo}>
+            {library.whisper_turbo
+              ? '高精度（Whisper large-v3-turbo · 专名与叠话更准）'
+              : '高精度（Whisper large-v3-turbo · 需运行 .\\download-models.ps1 --only whisper-turbo）'}
+          </option>
+        </select></label>
         <label>翻译方式<select key={`${library.local_translation}-${library.cloud_translation}`} name="translation"
           defaultValue={library.local_translation ? 'local' : library.cloud_translation ? 'cloud' : 'none'}>
           <option value="local" disabled={!library.local_translation}>

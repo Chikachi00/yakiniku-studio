@@ -39,8 +39,9 @@ import share_video
 import speaker_cluster
 import subtitle_repair
 import subtitles
+import term_discovery
 from cue_split import MIN_PART_MS, apply_delete, apply_merge, apply_restore, apply_split, split_hints
-from glossary import cue_term_hints, glossary_tsv, merge_terms, parse_glossary, read_glossary, series_terms
+from glossary import cue_term_hints, glossary_tsv, local_correction, merge_terms, parse_glossary, read_glossary, series_terms
 from glossary_store import GlossaryStore
 from web_jobs import JobStore, append_log, has_draft, job_diagnostics, media_snapshot, public_job, tail_lines
 
@@ -73,6 +74,7 @@ class NewProject(BaseModel):
     neon: bool = False
     local_translation: bool = False
     cloud_translation: bool = False
+    asr_model: Literal["small", "large-v3-turbo"] = "small"
     radio_episode: EpisodeSelection | None = None
     glossary_id: str | None = Field(default=None, max_length=32)
 
@@ -178,6 +180,15 @@ class LlmConfigPayload(BaseModel):
 
 class ProjectRename(BaseModel):
     title: str = Field(default="", max_length=120)
+
+
+class ApplyDiscoveredTermsRequest(BaseModel):
+    revision: str
+    terms: list[GlossaryEntry] = Field(min_length=1, max_length=60)
+    target: Literal["shared", "series"] = "shared"
+    glossary_id: str | None = Field(default=None, max_length=32)
+    glossary_name: str = Field(default="", max_length=80)
+    apply_ja_fixes: bool = True
 
 
 class ReviewTarget(BaseModel):
@@ -559,6 +570,7 @@ def create_app(root, output=None):
         cloud_cfg = cloud_translation.load_config(cache)
         return dict(projects=projects, jobs=unfinished, radio=radio,
                     local_translation=llama_server.is_file() and translation_model.is_file(),
+                    whisper_turbo=(cache / "models/faster-whisper-large-v3-turbo/model.bin").is_file(),
                     cloud_translation=cloud_cfg is not None,
                     cloud_model=cloud_cfg["model"] if cloud_cfg else "",
                     videos=[dict(id=key, name=f.name, audio_only=is_audio(f)) for key, f in files.items()],
@@ -658,6 +670,90 @@ def create_app(root, output=None):
             path = get_project(project)
             merged = subtitles.merged_cues(*load_editing(path), require_chinese=False)
             return term_hints(path, merged)
+
+    @app.get("/api/projects/{project}/discover-terms")
+    def discover_project_terms(project: str, limit: int = Query(default=30, ge=5, le=60)):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            merged = subtitles.merged_cues(rows, edits, require_chinese=False)
+            existing = project_terms(path)
+            episode = radio_catalog()["episodes"].get(path.name)
+            candidates = term_discovery.discover_subtitle_terms(merged, existing, limit=limit)
+            return {
+                "candidates": candidates,
+                "existing_count": len(existing),
+                "has_series": bool(episode),
+                "series_id": episode["series_id"] if episode else None,
+                "glossary_id": project_glossary_id(path),
+            }
+
+    @app.post("/api/projects/{project}/apply-discovered-terms")
+    def apply_discovered_project_terms(project: str, body: ApplyDiscoveredTermsRequest):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            ensure_revision(edits, body.revision)
+            try:
+                new_terms = series_terms([entry.model_dump() for entry in body.terms])
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+
+            saved_glossary_id = project_glossary_id(path)
+            if body.target == "series":
+                episode = radio_catalog()["episodes"].get(path.name)
+                if not episode:
+                    raise HTTPException(422, "当前工程尚未归属广播剧系列，请选择保存到通用术语库。")
+                sid = episode["series_id"]
+                existing_series = read_series_terms(sid)
+                try:
+                    merged_series = merge_terms(new_terms, existing_series)
+                    tsv = glossary_tsv(merged_series)
+                except ValueError as error:
+                    raise HTTPException(422, str(error)) from error
+                subtitles.write(glossary_path(sid), tsv)
+            else:
+                gid = body.glossary_id or saved_glossary_id
+                try:
+                    if gid and glossary_store.get(gid) is not None:
+                        current_g = glossary_store.get(gid)
+                        existing_shared = glossary_store.get_terms(gid)
+                        merged_shared = merge_terms(new_terms, existing_shared)
+                        glossary_store.update(gid, revision=current_g["revision"], terms=merged_shared)
+                    else:
+                        info = summary(path)
+                        gname = body.glossary_name.strip() or f"{info.get('title') or Path(info['name']).stem[:24]} 词表"
+                        created = glossary_store.create(gname[:80], terms=new_terms)
+                        gid = created["id"]
+                except (KeyError, PermissionError, ValueError) as error:
+                    raise HTTPException(422, str(error)) from error
+                subtitles.save(path / ".project-glossary.json", {"glossary_id": gid})
+                saved_glossary_id = gid
+
+            replaced_ids: list[str] = []
+            if body.apply_ja_fixes:
+                merged = subtitles.merged_cues(rows, edits, require_chinese=False)
+                edit_by_id = {item["id"]: item for item in edits["cues"] + edits.get("insertions", [])}
+                resolved = set(edits.get("web_resolved", []))
+                for cue in merged:
+                    corrected, changes = local_correction(cue["ja"], new_terms)
+                    if changes and corrected != cue["ja"]:
+                        row = edit_by_id.get(cue["id"])
+                        if row is not None:
+                            row["ja_edit" if "ja_edit" in row else "ja"] = corrected
+                            resolved.discard(cue["id"])
+                            replaced_ids.append(cue["id"])
+                if replaced_ids:
+                    edits["web_resolved"] = sorted(resolved)
+                    subtitles.merged_cues(rows, edits, require_chinese=False)
+                    save_editing(path, edits)
+
+            return {
+                "added_count": len(new_terms),
+                "glossary_id": saved_glossary_id,
+                "replaced_ids": replaced_ids,
+                "project": details(project),
+            }
 
     @app.get("/api/glossaries")
     def list_shared_glossaries():
@@ -1638,11 +1734,17 @@ def create_app(root, output=None):
         if overlap_model.is_file():
             recheck_args.extend(["--overlap-model", str(overlap_model)])
         chunk_dir = store.directory / f"{job_id}-transcribe-chunks"
+        use_turbo = getattr(body, "asr_model", "small") == "large-v3-turbo"
+        asr_model_arg = (
+            local_model("faster-whisper-large-v3-turbo", "deepdml/faster-whisper-large-v3-turbo-ct2")
+            if use_turbo else local_model("faster-whisper-small", "small")
+        )
         steps = [
-            ("正在转写日语", ["transcribe", str(file), "--start", str(body.start), "--duration", str(body.duration),
-                             *(["--media-id", body.media] if file.parent == audio_dir else []),
-                             "--checkpoint-dir", str(chunk_dir),
-                             "--model", local_model("faster-whisper-small", "small"), *glossary_args]),
+            ("正在高精度转写日语（large-v3-turbo）" if use_turbo else "正在转写日语",
+             ["transcribe", str(file), "--start", str(body.start), "--duration", str(body.duration),
+              *(["--media-id", body.media] if file.parent == audio_dir else []),
+              "--checkpoint-dir", str(chunk_dir),
+              "--model", asr_model_arg, *glossary_args]),
             ("正在用 GPU 复识漏句" if cuda_recheck else "正在复识漏句", recheck_args),
         ]
         if body.neon:
@@ -1701,7 +1803,19 @@ def create_app(root, output=None):
                     else:
                         with TemporaryDirectory(prefix="transcribe-", dir=store.directory) as temp:
                             draft = Path(temp) / "draft"
-                            run_step(args, draft)
+                            if use_turbo and cuda_recheck:
+                                try:
+                                    run_step([*args, "--device", "cuda"], draft, cuda_env)
+                                except RuntimeError as error:
+                                    with lock:
+                                        job = store.save(
+                                            job,
+                                            label="GPU 转写失败，自动回退 CPU 转写",
+                                            logs=append_log(job, f"GPU 转写失败（{error}），回退 CPU", level="warn", step=index + 1),
+                                        )
+                                    run_step(args, draft)
+                            else:
+                                run_step(args, draft)
                             subtitles.load_project(draft)
                             draft.rename(folder)
                         shutil.rmtree(chunk_dir, ignore_errors=True)
@@ -1791,6 +1905,8 @@ def create_app(root, output=None):
             raise HTTPException(422, "本地翻译模型或运行程序尚未安装。")
         if body.cloud_translation and cloud_translation.load_config(cache) is None:
             raise HTTPException(422, "请先在顶栏「模型 API」中配置在线翻译接口与密钥。")
+        if body.asr_model == "large-v3-turbo" and not (cache / "models/faster-whisper-large-v3-turbo/model.bin").is_file():
+            raise HTTPException(422, "尚未安装高精度转写模型（large-v3-turbo），请先运行 .\\download-models.ps1 --only whisper-turbo。")
         with lock:
             if dialogue_running or any(job["state"] == "running" for job in jobs.values()):
                 raise HTTPException(409, "已有一个素材正在处理。")

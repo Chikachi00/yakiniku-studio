@@ -424,6 +424,14 @@ def run_diagnostics(
         fix="" if whisper_ok else "运行 .\\download-models.ps1 --only whisper，或手动下载 Systran/faster-whisper-small 到 data/cache/models/faster-whisper-small/",
     ))
 
+    turbo_ok, turbo_detail = _check_whisper_dir(cache / "models/faster-whisper-large-v3-turbo")
+    checks.append(CheckItem(
+        id="model_whisper_turbo", category="models", label="高精度转写模型（Whisper large-v3-turbo，可选）",
+        level="optional", status="ok" if turbo_ok else "info",
+        detail=turbo_detail if turbo_ok else "未下载（可选高精度档位，不影响默认 small 转写）",
+        fix="" if turbo_ok else "如需高精度多人综艺/方言转写，运行 .\\download-models.ps1 --only whisper-turbo",
+    ))
+
     kotoba_ok, kotoba_detail = _check_whisper_dir(cache / "models/kotoba-whisper-v2.0-faster")
     checks.append(CheckItem(
         id="model_kotoba", category="models", label="空档与对白复识模型（Kotoba v2.0）",

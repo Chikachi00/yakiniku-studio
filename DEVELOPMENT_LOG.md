@@ -802,3 +802,18 @@
 
 - 完成 `v1.3.0` 发布前全检：后端单元测试 **129/129 通过**（`5.13s`），`.\doctor.ps1 --strict` 全部 **17/17 OK**，前端 `tsc --noEmit && vite build` 零报错通过。
 - 同步 [README.md](README.md)、[PRODUCT.md](PRODUCT.md)、[DESIGN.md](DESIGN.md) 至 `v1.3.0` 基线，打标 **`v1.3.0`** 并推送至 GitHub，同步发布 `Yakiniku Studio v1.3.0`（Latest）Release。
+
+
+## 78. 2026-11-28 方向一：高精度 ASR 档位（Whisper large-v3-turbo）与「专名与高频词自动提取向导」
+
+- **可选高精度转写模型档位（`Whisper large-v3-turbo`）**（[download_models.py](download_models.py)、[env_doctor.py](env_doctor.py)、[studio_web.py](studio_web.py)、[main.tsx](web/src/main.tsx)）：
+  - 在 `download_models.py` 中新增按需下载组件 `whisper-turbo`（源仓库 `deepdml/faster-whisper-large-v3-turbo-ct2`，下载至 `data/cache/models/faster-whisper-large-v3-turbo`，通过 `.\download-models.ps1 --only whisper-turbo` 安装，不拖慢默认首次安装）。
+  - 在 `env_doctor.py` 中新增可选体检项 `model_whisper_turbo`（`level="optional"`，未下载时报 `INFO`，`.\doctor.ps1 --strict` 维持 `0 WARN / 0 FAIL`）。
+  - `GET /api/library` 新增 `whisper_turbo` 就绪标记；`POST /api/jobs` 新增 `asr_model: "small" | "large-v3-turbo"`（未下载时返回 422 引导提示），并在 `run_pipeline()` 中优先启用 CUDA、显存/运行异常时自动回退 CPU；前端「新建字幕工程」弹窗新增「转写精度」下拉选择器。
+- **专名与高频词自动提取向导（字幕 & 漫画双工作台）**（[term_discovery.py](term_discovery.py)、[studio_web.py](studio_web.py)、[manga_web.py](manga_web.py)、[TermDiscoveryPanel.tsx](web/src/TermDiscoveryPanel.tsx)、[main.tsx](web/src/main.tsx)、[MangaWorkbench.tsx](web/src/MangaWorkbench.tsx)、[style.css](web/src/style.css)）：
+  - 新增纯标准库 `term_discovery.py`，自动提取工程中未收录进词表的高频片假名、人名称谓（`さん/ちゃん/くん/様/先輩/先生`）、地名/机构后缀、话题标签/拉丁专名与低置信重复词，过滤常见停用词与已有词表，按出现频次与低置信权重排序并返回最多 3 条代表例句（含起止毫秒或页码）。
+  - 字幕工作台新增 `GET /api/projects/{project}/discover-terms` 与 `POST /api/projects/{project}/apply-discovered-terms`：支持逐条听原声/跳原句、编辑规范日文/中文译名/误识别别名、一键写入通用术语库或系列词表，并可选联动 `local_correction` 批量修正日文误识与立即重译受影响句子。
+  - 漫画工作台新增 `GET /api/manga/projects/{project_id}/discover-terms` 与 `POST /api/manga/projects/{project_id}/apply-discovered-terms`：支持跳页核对原图气泡并一键追加写入本册 `glossary.tsv`、同步刷新全册术语提示。
+- **验收与回归**：
+  - 新增 [tests/test_term_discovery.py](tests/test_term_discovery.py)（覆盖 `whisper-turbo` 下载计划与 `env_doctor` 可选体检、`term_discovery` 提取过滤排序、字幕与漫画 discover/apply HTTP 路由）；全量后端单元测试 **132/132 通过**（`7.73s`），`.\doctor.ps1 --strict` **17 OK / 0 WARN / 0 FAIL / 1 INFO**，前端 `tsc --noEmit && vite build` 通过（`2.01s`）。
+  - 在真实 10 分钟盲审工程 `hakodate-part1-10m-blind-v1.1`（190 句）上实测 `discover_subtitle_terms()`：Top 15 精准命中 `オールド・パブリック`、`ワードパブリックホール`、`リア`、`ルビー`、`ねえ様`、`じゃまるちゃん` 等核心专名与高频误识。

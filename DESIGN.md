@@ -75,6 +75,7 @@ flowchart LR
 | `cue_split.py` | 词级时间码拆分候选与非破坏式字幕结构操作：一分为二（`apply_split`）、紧邻合并（`apply_merge`）、逻辑删除（`apply_delete`）与恢复（`apply_restore`） |
 | `glossary.py` | 解析 `.glossary.tsv` 与系列词表 JSON，执行按优先级合并、命中检索与完整话题标签优先匹配 |
 | `glossary_store.py` | 跨工程通用术语库存储（`data/output/.glossary-library.json`）与漫画逐框术语提示计算（`manga_term_hints()`），统一服务字幕与漫画工作台 |
+| `term_discovery.py` | 纯标准库日语专名与高频词发现引擎：提取未入库的高频片假名、人名称谓、地名/机构、话题标签与低置信重复词并返回代表例句，同时服务字幕与漫画「提取专名」向导 |
 | `caption_layout.py` | 最多 8 层的字幕与自定义文字样式模型（`caption-layout.json`）、视频/音频默认样式模板及 ASS 样式脚本序列化 |
 | `burn_video.py` | 视频工程一键硬压成品引擎：基于纯 `ffmpeg -i` 分辨率探测、Pillow 透明 RGBA PNG 字幕叠加层与 FFmpeg `concat` + `overlay` 实现零 `libass` 依赖的片段/全片 H.264/AAC MP4 压制 |
 | `share_video.py` | 将音频字幕与 `caption-layout.json` 渲染为 `1280×720`（16:9）或 `1080×1920`（9:16）、`25fps` H.264/AAC MP4；对 >`2000ms` 静态尾段自动 `<=2.0s` 切片并配合 `-vf fps=25` 避免 FFmpeg 尾帧截断 |
@@ -105,6 +106,7 @@ flowchart LR
 | `JobsPanel.tsx` | 顶栏统一后台任务队列与诊断日志抽屉：合并展示字幕与漫画任务进度、阶段日志、stderr 尾段复制、续跑与工程直达 |
 | `EnvDoctorPanel.tsx` | 顶栏只读环境自检抽屉：展示 Python / FFmpeg / 模型 / GPU / 字体就绪状态与修复指引 |
 | `LlmSettingsDrawer.tsx` | 顶栏可选在线模型 API 配置抽屉：OpenAI 兼容 / Gemini 预设、脱敏密钥保存、连通性测试与清除 |
+| `TermDiscoveryPanel.tsx` | 字幕与漫画双工作台共用的「专名与高频词自动提取向导」面板：候选分类展示、回听/跳句核对、规范日文/译名/别名编辑、一键入库及可选同步日文纠偏与重译 |
 
 ---
 
