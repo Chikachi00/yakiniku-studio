@@ -104,7 +104,7 @@ class BurnVideoApiTests(unittest.TestCase):
             put_res = client.put("/api/projects/vid-demo/burn-video", json=settings)
             self.assertEqual(put_res.status_code, 200)
 
-            def fake_render(_ffmpeg, _media, _track, _source, _settings, _layout, _rows, directory):
+            def fake_render(_ffmpeg, _media, _track, _source, _settings, _layout, _rows, directory, **_kwargs):
                 out = Path(directory) / "video.mp4"
                 out.write_bytes(b"\x00\x00\x00\x18ftypmp42")
                 return out, (1280, 720)

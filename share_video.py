@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
+import time
 from typing import Literal
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -58,10 +59,96 @@ class Settings(BaseModel):
     cover: str | None = Field(default=None, pattern="^[0-9a-f]{24}$")
     captions: Literal["layout", "bilingual", "zh", "ja", "none"] = "layout"
     speakers: bool = True
+    dynamic_wave: bool = False
+    progress_bar: bool = False
 
 
 def canvas_size(settings):
     return SIZES.get(getattr(settings, "aspect", "16:9"), SIZE)
+
+
+def waveform_rect(settings, has_layers):
+    """Return (left, top, width, height) of the waveform band for static or dynamic rendering."""
+    aspect = getattr(settings, "aspect", "16:9")
+    if aspect == "9:16":
+        width = SIZES["9:16"][0]
+        left, right = 72, width - 72
+        offset = 0 if has_layers else 260
+        if settings.cover:
+            wave_y = 1125 + offset
+            amp = 54
+        else:
+            wave_y = 960 + offset
+            amp = 68
+        w = (right - left) - ((right - left) % 2)
+        h = (amp * 2) - ((amp * 2) % 2)
+        return left, wave_y - h // 2, w, h
+    offset = 0 if has_layers else 132
+    left = 432 if settings.cover else 64
+    right = 1216
+    wave_y = 350 + offset
+    amp = 38
+    w = (right - left) - ((right - left) % 2)
+    h = (amp * 2) - ((amp * 2) % 2)
+    return left, wave_y - h // 2, w, h
+
+
+def run_ffmpeg_with_progress(command, total_duration_ms, *, timeout=600, on_progress=None):
+    """Run an FFmpeg command while streaming -progress pipe:1 to report pct & ETA."""
+    if not command:
+        raise ValueError("FFmpeg 命令为空。")
+    if on_progress is None:
+        subprocess.run(command, capture_output=True, check=True, timeout=timeout)
+        return
+    cmd = [command[0], "-progress", "pipe:1", "-nostats", *command[1:]]
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    started = time.monotonic()
+    last_emit = 0.0
+    last_pct = -1
+    total_ms = max(1, int(total_duration_ms))
+    stderr_lines = []
+    try:
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.strip()
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key in ("out_time_us", "out_time_ms"):
+                try:
+                    out_ms = int(value) / 1000.0
+                except ValueError:
+                    continue
+                pct = min(99, max(0, int(round(out_ms / total_ms * 100))))
+                now = time.monotonic()
+                if now - started > timeout:
+                    proc.kill()
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                if on_progress and (pct >= last_pct + 2 or now - last_emit >= 0.45):
+                    elapsed = now - started
+                    eta = int(round(elapsed * (100 - pct) / pct)) if pct >= 2 and elapsed >= 0.4 else None
+                    on_progress(pct, eta)
+                    last_emit = now
+                    last_pct = pct
+            elif key == "progress" and value == "end" and on_progress:
+                on_progress(100, 0)
+        remaining_timeout = max(5, timeout - (time.monotonic() - started))
+        _, err_text = proc.communicate(timeout=remaining_timeout)
+        if err_text:
+            stderr_lines.append(err_text)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, cmd, stderr="".join(stderr_lines))
 
 
 class Preview(BaseModel):
@@ -279,8 +366,10 @@ def jpeg(image):
     return output.getvalue()
 
 
-def _draw_waveform(draw, peaks, left, right, wave_y, *, max_bars, max_amp, bar_width):
+def _draw_waveform(draw, peaks, left, right, wave_y, *, max_bars, max_amp, bar_width, baseline_only=False):
     draw.line((left, wave_y, right, wave_y), fill="#784c67", width=1 if bar_width <= 3 else 2)
+    if baseline_only or not peaks:
+        return
     bars = min(max_bars, len(peaks))
     for i in range(bars):
         first, last = i * len(peaks) // bars, (i + 1) * len(peaks) // bars
@@ -289,7 +378,7 @@ def _draw_waveform(draw, peaks, left, right, wave_y, *, max_bars, max_amp, bar_w
         draw.line((x, wave_y - amplitude, x, wave_y + amplitude), fill="#eab1c8", width=bar_width)
 
 
-def _base_image_vertical(settings, directory, title, series, peaks, has_layers):
+def _base_image_vertical(settings, directory, title, series, peaks, has_layers, *, for_render=False):
     width, height = SIZES["9:16"]
     canvas = Image.new("RGB", (width, height), "#2d202e")
     draw = ImageDraw.Draw(canvas)
@@ -297,6 +386,7 @@ def _base_image_vertical(settings, directory, title, series, peaks, has_layers):
     content_w = right - left
     offset = 0 if has_layers else 260
     heading = settings.title.strip() or title.strip() or ("广播剧整集" if settings.scope == "full" else "广播剧选段")
+    baseline_only = bool(for_render and getattr(settings, "dynamic_wave", False))
 
     if settings.cover:
         cover_size = 540
@@ -324,7 +414,7 @@ def _base_image_vertical(settings, directory, title, series, peaks, has_layers):
         for i, line in enumerate(lines[:4]):
             draw.text((width // 2, cursor_y + i * (fit + 10)), line, fill="#fff6ed", font=face, anchor="mt")
         wave_y = 1125 + offset
-        _draw_waveform(draw, peaks, left, right, wave_y, max_bars=96, max_amp=54, bar_width=4)
+        _draw_waveform(draw, peaks, left, right, wave_y, max_bars=96, max_amp=54, bar_width=4, baseline_only=baseline_only)
     else:
         cursor_y = 320 + offset
         if series:
@@ -341,7 +431,7 @@ def _base_image_vertical(settings, directory, title, series, peaks, has_layers):
         for i, line in enumerate(lines[:5]):
             draw.text((width // 2, cursor_y + i * (fit + 12)), line, fill="#fff6ed", font=face, anchor="mt")
         wave_y = 960 + offset
-        _draw_waveform(draw, peaks, left, right, wave_y, max_bars=96, max_amp=68, bar_width=4)
+        _draw_waveform(draw, peaks, left, right, wave_y, max_bars=96, max_amp=68, bar_width=4, baseline_only=baseline_only)
 
     if has_layers:
         draw.rectangle((0, 1240, width, height), fill="#211723")
@@ -349,11 +439,11 @@ def _base_image_vertical(settings, directory, title, series, peaks, has_layers):
     return canvas
 
 
-def base_image(settings, directory, title, series, peaks, has_layers=None):
+def base_image(settings, directory, title, series, peaks, has_layers=None, *, for_render=False):
     if has_layers is None:
         has_layers = settings.captions != "none"
     if getattr(settings, "aspect", "16:9") == "9:16":
-        return _base_image_vertical(settings, directory, title, series, peaks, has_layers)
+        return _base_image_vertical(settings, directory, title, series, peaks, has_layers, for_render=for_render)
     canvas = Image.new("RGB", SIZE, "#2d202e")
     draw = ImageDraw.Draw(canvas)
     left = 64
@@ -365,7 +455,8 @@ def base_image(settings, directory, title, series, peaks, has_layers=None):
         left = 432
     right = 1216
     wave_y = 350 + offset
-    _draw_waveform(draw, peaks, left, right, wave_y, max_bars=112, max_amp=38, bar_width=3)
+    baseline_only = bool(for_render and getattr(settings, "dynamic_wave", False))
+    _draw_waveform(draw, peaks, left, right, wave_y, max_bars=112, max_amp=38, bar_width=3, baseline_only=baseline_only)
     if series:
         for i, line in enumerate(wrap(series, font(27), right - left)[:2]):
             draw.text((left, 67 + offset + i * 32), line, fill="#eab1c8", font=font(27), anchor="lt")
@@ -547,19 +638,27 @@ def _draw_credit(canvas, credit_text, active_layers):
     return canvas
 
 
-def compose_frame(base, state, active_layers):
+def compose_frame(base, state, active_layers, *, progress_ratio=None):
     credit_text, has_card, items = state
-    if not credit_text and not has_card and not items:
+    if not credit_text and not has_card and not items and progress_ratio is None:
         return base
     canvas = Image.new("RGB", base.size, "#000000") if has_card else base.copy()
     for idx, text in items:
         canvas = _draw_styled_layer(canvas, active_layers[idx], text)
     if credit_text:
         canvas = _draw_credit(canvas, credit_text, active_layers)
+    if progress_ratio is not None:
+        w, h = canvas.size
+        bar_h = 8 if h > w else 6
+        draw = ImageDraw.Draw(canvas)
+        draw.rectangle((0, h - bar_h, w, h), fill="#4a324d")
+        fill_w = max(0, min(w, round(w * max(0.0, min(1.0, float(progress_ratio))))))
+        if fill_w > 0:
+            draw.rectangle((0, h - bar_h, fill_w, h), fill="#eab1c8")
     return canvas
 
 
-def render(ffmpeg, media, track, source, settings, timeline, active_layers, base, directory):
+def render(ffmpeg, media, track, source, settings, timeline, active_layers, base, directory, *, on_progress=None):
     range_start, range_end = effective_range(settings, source)
     duration = range_end - range_start
     if not timeline:
@@ -582,14 +681,55 @@ def render(ffmpeg, media, track, source, settings, timeline, active_layers, base
     subtitles.write(directory / "frames.ffconcat", "\n".join(entries) + "\n")
     output = directory / "video.mp4"
     subt = duration / 1000
-    command = [ffmpeg, "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "1",
-               "-i", str(directory / "frames.ffconcat"), "-ss", f"{range_start / 1000:.3f}",
-               "-protocol_whitelist", "file", "-i", str(media), "-map", "0:v:0", "-map", f"1:a:{track}",
-               "-vf", f"fps={FPS}", "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage",
-               "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ac", "2",
-               "-af", "apad", "-t", f"{subt:.3f}", "-movflags", "+faststart", str(output)]
-    timeout = max(480, int(subt * 2) + 120)
-    subprocess.run(command, capture_output=True, check=True, timeout=timeout)
+    dynamic_wave = bool(getattr(settings, "dynamic_wave", False))
+    progress_bar = bool(getattr(settings, "progress_bar", False))
+    width, height = base.size
+
+    if dynamic_wave or progress_bar:
+        parts = [f"[0:v:0]fps={FPS}[v0]"]
+        cur = "v0"
+        if dynamic_wave:
+            wx, wy, ww, wh = waveform_rect(settings, bool(active_layers))
+            parts.append(
+                f"[1:a:{track}]asplit=2[aout][awave];"
+                f"[awave]showwaves=s={ww}x{wh}:mode=cline:rate={FPS}:colors=0xeab1c8:scale=sqrt,"
+                f"format=rgba,colorkey=0x000000:0.12:0.1[wave]"
+            )
+            parts.append(f"[{cur}][wave]overlay={wx}:{wy}:shortest=1[v1]")
+            cur = "v1"
+        else:
+            parts.append(f"[1:a:{track}]acopy[aout]")
+        if progress_bar:
+            bar_h = 8 if height > width else 6
+            parts.append(f"color=c=0x4a324d:s={width}x{bar_h}:r={FPS}[pbg]")
+            parts.append(f"color=c=0xeab1c8:s={width}x{bar_h}:r={FPS}[pfg]")
+            parts.append(f"[{cur}][pbg]overlay=0:{height - bar_h}:shortest=1[vpb]")
+            parts.append(
+                f"[vpb][pfg]overlay=x='-w+(w*min(1,t/{max(0.1, subt):.3f}))':y={height - bar_h}:shortest=1[vout]"
+            )
+            cur = "vout"
+        parts.append("[aout]apad[apadded]")
+        command = [
+            ffmpeg, "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "1",
+            "-i", str(directory / "frames.ffconcat"), "-ss", f"{range_start / 1000:.3f}",
+            "-protocol_whitelist", "file", "-i", str(media),
+            "-filter_complex", ";".join(parts),
+            "-map", f"[{cur}]", "-map", "[apadded]",
+            "-c:v", "libx264", "-preset", "veryfast",
+            "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ac", "2",
+            "-t", f"{subt:.3f}", "-movflags", "+faststart", str(output),
+        ]
+    else:
+        command = [
+            ffmpeg, "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "1",
+            "-i", str(directory / "frames.ffconcat"), "-ss", f"{range_start / 1000:.3f}",
+            "-protocol_whitelist", "file", "-i", str(media), "-map", "0:v:0", "-map", f"1:a:{track}",
+            "-vf", f"fps={FPS}", "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage",
+            "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ac", "2",
+            "-af", "apad", "-t", f"{subt:.3f}", "-movflags", "+faststart", str(output),
+        ]
+    timeout = max(480, int(subt * 3) + 120)
+    run_ffmpeg_with_progress(command, duration, timeout=timeout, on_progress=on_progress)
     if not output.stat().st_size:
         raise ValueError("视频编码未生成有效文件。")
     return output

@@ -77,8 +77,8 @@ flowchart LR
 | `glossary_store.py` | 跨工程通用术语库存储（`data/output/.glossary-library.json`）与漫画逐框术语提示计算（`manga_term_hints()`），统一服务字幕与漫画工作台 |
 | `term_discovery.py` | 纯标准库日语专名与高频词发现引擎：提取未入库的高频片假名、人名称谓、地名/机构、话题标签与低置信重复词并返回代表例句，同时服务字幕与漫画「提取专名」向导 |
 | `caption_layout.py` | 最多 8 层的字幕与自定义文字样式模型（`caption-layout.json`）、视频/音频默认样式模板及 ASS 样式脚本序列化 |
-| `burn_video.py` | 视频工程一键硬压成品引擎：基于纯 `ffmpeg -i` 分辨率探测、Pillow 透明 RGBA PNG 字幕叠加层与 FFmpeg `concat` + `overlay` 实现零 `libass` 依赖的片段/全片 H.264/AAC MP4 压制 |
-| `share_video.py` | 将音频字幕与 `caption-layout.json` 渲染为 `1280×720`（16:9）或 `1080×1920`（9:16）、`25fps` H.264/AAC MP4；对 >`2000ms` 静态尾段自动 `<=2.0s` 切片并配合 `-vf fps=25` 避免 FFmpeg 尾帧截断 |
+| `burn_video.py` | 视频工程硬压与软字幕封装引擎：基于纯 `ffmpeg -i` 分辨率探测、Pillow 透明 RGBA PNG 字幕叠加层与 FFmpeg `concat` + `overlay` 实现零 `libass` 依赖的片段/全片硬压（带实时进度/ETA），并提供 `-c copy` 秒封 MKV（ASS）/ MP4（`mov_text`）软字幕 |
+| `share_video.py` | 将音频字幕与 `caption-layout.json` 渲染为 `1280×720`（16:9）或 `1080×1920`（9:16）、`25fps` H.264/AAC MP4（带 `-progress` 实时进度/ETA、可选 `showwaves` 动态波形与底部进度条，及对 >`2000ms` 静态尾段自动切片） |
 | `manual_review.py` | 免 API Key 的 Gemini 校对材料包打包（`audio.wav` + `frame.jpg` + `prompt.txt`）与返回 JSON 的工程/字幕 ID 一致性校验 |
 | `gemini_api.py` / `gemini_audio.py` | Gemini Developer API 封装与 60 秒以内短音频片段原声复核 |
 | `manga.py` | 漫画汉化全链路引擎（PDF 拆页、参考图配准、气泡与文字区域检测、Tesseract OCR、清字掩码生成、Hy-MT 翻译、安全区与字迹偏离检查、本机字体排版渲染、PDF/ZIP 打包） |

@@ -842,3 +842,15 @@
   - 新增 `manga.export_long_strip()`（将全册 `translated.png` 等宽纵向拼接为条漫长图 `.png`，超过 20,000px 自动按页拆分为分段 ZIP）与 `manga.export_compare_zip()`（生成「左日文原图 / 右汉化结果」等高双拼校对 PNG 合集 ZIP），挂入 `GET /api/manga/projects/{project_id}/export/{long-strip|compare-zip}` 及「导出整册」下拉菜单。
 - **验收与回归**：
   - 新增 [tests/test_manga_refinements.py](tests/test_manga_refinements.py)（覆盖 `font_scale` 校验/清除、`apply_mask_strokes` 像素操作、`PUT .../mask` 原子落盘重渲染、`compare-zip` 双拼尺寸校验以及 `long-strip` 单图 PNG 与超长分段 ZIP）；全量后端单元测试 **136/136 通过**（`9.21s`），前端 `tsc --noEmit && vite build` 通过（`2.18s`）。
+
+
+## 81. 2026-11-28 方向四：压制实时进度与 ETA、秒封软字幕（MKV/MP4）、动态音频波形/进度条与系列模板记忆
+
+- **视频硬压 / 分享视频实时进度与 ETA + 秒封软字幕（MKV/MP4）**（[share_video.py](share_video.py)、[burn_video.py](burn_video.py)、[studio_web.py](studio_web.py)、[BurnVideo.tsx](web/src/BurnVideo.tsx)、[ShareVideo.tsx](web/src/ShareVideo.tsx)、[style.css](web/src/style.css)）：
+  - 新增 `share_video.run_ffmpeg_with_progress()`，解析 FFmpeg `-progress pipe:1` 的 `out_time_us` / `progress=end` 实时计算百分比与预计剩余秒数（`eta_seconds`），经由内存进度表透出至 `/burn-video/status` 与 `/share-video/status`，前端在硬压与分享视频面板展示实时进度条与倒计时。
+  - 新增 `burn_video.mux_softsub()` 与 `POST /api/projects/{project}/burn-video/softsub`：基于 FFmpeg `-c:v copy -c:a copy` 零重编码秒级封装软字幕，支持 **MKV（完整样式 ASS）** 与 **MP4（通用 `mov_text`）**，切片模式下自动按起点对齐字幕时间码。
+- **广播剧分享视频「动态音频波形 / 底部播放进度条」与系列模板记忆**（[share_video.py](share_video.py)、[studio_web.py](studio_web.py)、[ShareVideo.tsx](web/src/ShareVideo.tsx)）：
+  - `share_video.Settings` 新增 `dynamic_wave`（使用 FFmpeg `showwaves` + `colorkey` 在波形区域叠加实时跳动人声频谱）与 `progress_bar`（预览与成片底部渲染细进度条，成片通过 25fps 动态 `overlay` 推进）。
+  - 新增系列模板持久化（`data/output/subtitles/.series-share-templates.json` 与 `.series-share-covers/`）及 `PUT .../share-video/series-template`、`POST .../share-video/apply-series-template`：支持在广播剧面板一键「存为系列模板」「套用系列模板」，同系列尚未保存配置的新集打开时自动继承画面比例、署名、封面、动态波形与进度条设置（保留本集独立标题与选段）。
+- **验收与回归**：
+  - 新增 [tests/test_video_encoding_v14.py](tests/test_video_encoding_v14.py)（覆盖 `-progress` 解析与真实 FFmpeg 实测：MKV/MP4 软字幕秒封、系列模板自动继承、`9:16` 竖屏 + `dynamic_wave` + `progress_bar` 真实压制与 `100%` 进度回传）；全量后端单元测试 **138/138 通过**，前端 `tsc --noEmit && vite build` 通过（`2.14s`）。

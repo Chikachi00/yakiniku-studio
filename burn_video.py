@@ -224,7 +224,7 @@ def compose_overlay(size, state, active_layers):
     return canvas
 
 
-def render(ffmpeg, media, track, source, settings, layout, rows, directory):
+def render(ffmpeg, media, track, source, settings, layout, rows, directory, *, on_progress=None):
     directory = Path(directory)
     width, height = video_dimensions(ffmpeg, media)
     range_start, range_end = effective_range(settings, source)
@@ -270,7 +270,69 @@ def render(ffmpeg, media, track, source, settings, layout, rows, directory):
         str(output),
     ]
     timeout = max(600, int(duration_sec * 4) + 180)
-    subprocess.run(command, capture_output=True, check=True, timeout=timeout)
+    share_video.run_ffmpeg_with_progress(command, duration, timeout=timeout, on_progress=on_progress)
     if not output.is_file() or not output.stat().st_size:
         raise ValueError("视频硬压未生成有效文件。")
     return output, (width, height)
+
+
+def mux_softsub(ffmpeg, media, track, source, settings, layout, rows, directory, *, container="mkv"):
+    """Stream-copy (-c copy) mux subtitles into MKV (styled ASS) or MP4 (mov_text SRT) in seconds."""
+    if container not in ("mkv", "mp4"):
+        raise ValueError("软字幕封装仅支持 mkv 或 mp4。")
+    directory = Path(directory)
+    range_start, range_end = effective_range(settings, source)
+    duration = range_end - range_start
+    duration_sec = duration / 1000
+
+    # Shift cues relative to range_start so clipped outputs align cleanly from 00:00:00.
+    shifted_rows = []
+    for row in rows:
+        first = max(row["start_ms"], range_start)
+        last = min(row["end_ms"], range_end)
+        if first >= last:
+            continue
+        shifted = dict(row, start_ms=first - range_start, end_ms=last - range_start)
+        shifted_rows.append(shifted)
+
+    if container == "mkv":
+        from caption_layout import render_ass
+        shifted_source = dict(source, start_ms=0, duration_ms=duration)
+        sub_path = directory / "ja-zh.ass"
+        subtitles.write(sub_path, render_ass(shifted_rows, shifted_source, layout))
+        output = directory / "softsub.mkv"
+        sub_codec = "ass"
+        extra = []
+    else:
+        def fmt_row(row):
+            if settings.captions == "zh":
+                return row.get("zh", "").strip()
+            if settings.captions == "ja":
+                return row.get("ja", "").strip()
+            parts = [p for p in (row.get("zh", "").strip(), row.get("ja", "").strip()) if p]
+            return "\n".join(parts)
+
+        srt_rows = [dict(row, text=fmt_row(row)) for row in shifted_rows if fmt_row(row)]
+        sub_path = directory / "ja-zh.srt"
+        subtitles.write(sub_path, subtitles.srt(srt_rows, lambda r: r["text"]) if srt_rows else "")
+        output = directory / "softsub.mp4"
+        sub_codec = "mov_text"
+        extra = ["-movflags", "+faststart"]
+
+    input_seek = ["-ss", f"{range_start / 1000:.3f}", "-t", f"{duration_sec:.3f}"] if settings.scope == "clip" else []
+    command = [
+        ffmpeg, "-nostdin", "-loglevel", "error",
+        *input_seek,
+        "-protocol_whitelist", "file", "-i", str(media),
+        "-i", str(sub_path),
+        "-map", "0:v:0", "-map", f"0:a:{track}?", "-map", "1:0",
+        "-c:v", "copy", "-c:a", "copy", "-c:s", sub_codec,
+        "-metadata:s:s:0", "language=zho",
+        "-disposition:s:0", "default",
+        *extra,
+        str(output),
+    ]
+    subprocess.run(command, capture_output=True, check=True, timeout=180)
+    if not output.is_file() or not output.stat().st_size:
+        raise ValueError("软字幕封装未生成有效文件。")
+    return output

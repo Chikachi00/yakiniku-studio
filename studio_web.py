@@ -148,6 +148,11 @@ class InsertCueRequest(BaseModel):
     zh: str = Field(default="", max_length=4000)
 
 
+class SoftsubRequest(BaseModel):
+    settings: burn_video.Settings
+    container: Literal["mkv", "mp4"] = "mkv"
+
+
 class SplitText(BaseModel):
     ja: str = Field(min_length=1, max_length=4000)
     zh: str = Field(max_length=4000)
@@ -813,6 +818,45 @@ def create_app(root, output=None):
             raise HTTPException(422, "请选择音频工程来制作分享视频。")
         return path, path / "share-video", subtitles.read(path / "source.ja.json"), files.get(info["media"])
 
+    encode_progress: dict[str, dict] = {}
+    series_templates_file = output / ".series-share-templates.json"
+    series_covers_dir = output / ".series-share-covers"
+
+    def _load_series_templates():
+        if not series_templates_file.is_file():
+            return {}
+        try:
+            data = subtitles.read(series_templates_file)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _project_series(project):
+        catalog = radio_catalog()
+        episode = catalog["episodes"].get(project)
+        if not episode:
+            return None, ""
+        sid = episode["series_id"]
+        return sid, catalog["series"].get(sid, "")
+
+    def _merge_series_template(base_dict, tpl, directory):
+        merged = dict(base_dict)
+        for key in ("aspect", "scope", "credit", "credit_ms", "captions", "speakers", "dynamic_wave", "progress_bar"):
+            if key in tpl:
+                merged[key] = tpl[key]
+        cover_key = tpl.get("cover")
+        if cover_key:
+            src_cover = series_covers_dir / f"{cover_key}.jpg"
+            dst_cover = directory / "covers" / f"{cover_key}.jpg"
+            if src_cover.is_file():
+                dst_cover.parent.mkdir(parents=True, exist_ok=True)
+                if not dst_cover.is_file():
+                    shutil.copy2(src_cover, dst_cover)
+                merged["cover"] = cover_key
+            elif dst_cover.is_file():
+                merged["cover"] = cover_key
+        return merged
+
     def share_job(directory):
         latest = directory / "latest.json"
         if not latest.is_file():
@@ -820,6 +864,10 @@ def create_app(root, output=None):
         job = subtitles.read(latest)
         if job["state"] == "running" and job["id"] not in share_running:
             return dict(job, state="error", error="导出已中断，可以重新导出。")
+        if job["state"] == "running":
+            prog = encode_progress.get(job["id"])
+            if prog:
+                return dict(job, **prog)
         return job
 
     def share_title(project, source):
@@ -859,6 +907,9 @@ def create_app(root, output=None):
             _, directory, source, _ = share_context(project)
             file = directory / "settings.json"
             start = source["start_ms"]
+            series_id, series_title = _project_series(project)
+            templates = _load_series_templates()
+            series_tpl = templates.get(series_id) if series_id else None
             if file.is_file():
                 saved = subtitles.read(file)
                 saved.setdefault("scope", "clip")
@@ -866,12 +917,68 @@ def create_app(root, output=None):
                 saved.setdefault("credit_ms", 5000)
                 settings = share_video.Settings(**saved).model_dump()
             else:
-                settings = share_video.Settings(
+                base_settings = share_video.Settings(
                     scope="clip", start_ms=start, end_ms=start + min(source["duration_ms"], 60_000),
                     title=share_title(project, source)[0][:100], credit="", credit_ms=5000,
                     cover=None, captions="layout", speakers=True,
                 ).model_dump()
-            return {"settings": settings, "job": share_job(directory)}
+                if series_tpl:
+                    base_settings = _merge_series_template(base_settings, series_tpl, directory)
+                settings = share_video.Settings(**base_settings).model_dump()
+            return {
+                "settings": settings,
+                "job": share_job(directory),
+                "series_id": series_id,
+                "series_title": series_title,
+                "has_series_template": bool(series_tpl),
+            }
+
+    @app.put("/api/projects/{project}/share-video/series-template")
+    def save_share_series_template(project: str, settings: share_video.Settings):
+        with lock:
+            _, directory, source, _ = share_context(project)
+            share_options(settings, source, directory)
+            series_id, series_title = _project_series(project)
+            if not series_id:
+                raise HTTPException(422, "当前音频工程未归属任何广播剧系列，请先在「分集设置」中归属系列。")
+            templates = _load_series_templates()
+            dumped = settings.model_dump()
+            tpl = {
+                k: dumped[k]
+                for k in ("aspect", "scope", "credit", "credit_ms", "cover", "captions", "speakers", "dynamic_wave", "progress_bar")
+            }
+            if settings.cover:
+                src_cover = directory / "covers" / f"{settings.cover}.jpg"
+                if src_cover.is_file():
+                    series_covers_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_cover, series_covers_dir / f"{settings.cover}.jpg")
+            templates[series_id] = tpl
+            subtitles.save(series_templates_file, templates)
+            return {"series_id": series_id, "series_title": series_title, "template": tpl}
+
+    @app.post("/api/projects/{project}/share-video/apply-series-template")
+    def apply_share_series_template(project: str):
+        with lock:
+            _, directory, source, _ = share_context(project)
+            series_id, _ = _project_series(project)
+            if not series_id:
+                raise HTTPException(422, "当前音频工程未归属任何广播剧系列。")
+            tpl = _load_series_templates().get(series_id)
+            if not tpl:
+                raise HTTPException(404, "该系列尚未保存默认分享视频模板。")
+            file = directory / "settings.json"
+            start = source["start_ms"]
+            if file.is_file():
+                current = share_video.Settings(**subtitles.read(file)).model_dump()
+            else:
+                current = share_video.Settings(
+                    scope="clip", start_ms=start, end_ms=start + min(source["duration_ms"], 60_000),
+                    title=share_title(project, source)[0][:100], credit="", credit_ms=5000,
+                    cover=None, captions="layout", speakers=True,
+                ).model_dump()
+            merged = share_video.Settings(**_merge_series_template(current, tpl, directory)).model_dump()
+            subtitles.save(file, merged)
+            return {"settings": merged}
 
     @app.put("/api/projects/{project}/share-video")
     def save_share(project: str, settings: share_video.Settings):
@@ -913,7 +1020,8 @@ def create_app(root, output=None):
             range_start, range_end = share_video.effective_range(settings, source)
             at = min(max(body.at_ms - range_start, 0), range_end - range_start - 1)
             state = share_video.state_at(timeline, at)
-            return Response(share_video.jpeg(share_video.compose_frame(base, state, active_layers)),
+            ratio = (at / max(1, range_end - range_start)) if settings.progress_bar else None
+            return Response(share_video.jpeg(share_video.compose_frame(base, state, active_layers, progress_ratio=ratio)),
                             media_type="image/jpeg", headers={"Cache-Control": "no-store"})
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
@@ -927,12 +1035,19 @@ def create_app(root, output=None):
                 raise ValueError("音频源文件已修改，请重新选择素材。")
             peaks = share_peaks(file, source, settings)
             timeline, active_layers = share_video.build_timeline(rows, source, settings, layout)
-            base = share_video.base_image(settings, directory, title, series, peaks, has_layers=bool(active_layers))
+            base = share_video.base_image(
+                settings, directory, title, series, peaks, has_layers=bool(active_layers), for_render=True,
+            )
             captions = share_video.caption_rows(rows, source, settings, layout)
             destination = directory / "renders" / job["id"]
+
+            def _on_share_progress(pct, eta):
+                with lock:
+                    encode_progress[job["id"]] = {"progress_pct": pct, "eta_seconds": eta}
+
             with TemporaryDirectory(prefix="render-", dir=directory) as temp:
                 video = share_video.render(ffmpeg, file, source.get("audio_track", 0), source, settings,
-                                           timeline, active_layers, base, Path(temp))
+                                           timeline, active_layers, base, Path(temp), on_progress=_on_share_progress)
                 if media_snapshot(file) != snapshot:
                     raise ValueError("音频源文件在导出期间已修改，请重新导出。")
                 ready = Path(temp) / "result"
@@ -954,6 +1069,7 @@ def create_app(root, output=None):
                 try:
                     subtitles.save(directory / "latest.json", result)
                 finally:
+                    encode_progress.pop(job["id"], None)
                     share_running.discard(job["id"])
 
     @app.post("/api/projects/{project}/share-video/render", status_code=202)
@@ -1007,6 +1123,10 @@ def create_app(root, output=None):
         job = subtitles.read(latest)
         if job["state"] == "running" and job["id"] not in burn_running:
             return dict(job, state="error", error="压制已中断，可以重新压制。")
+        if job["state"] == "running":
+            prog = encode_progress.get(job["id"])
+            if prog:
+                return dict(job, **prog)
         return job
 
     def burn_layout(path, source):
@@ -1051,9 +1171,14 @@ def create_app(root, output=None):
             if media_snapshot(file) != snapshot:
                 raise ValueError("视频源文件已修改，请重新选择素材。")
             destination = directory / "renders" / job["id"]
+            def _on_burn_progress(pct, eta):
+                with lock:
+                    encode_progress[job["id"]] = {"progress_pct": pct, "eta_seconds": eta}
+
             with TemporaryDirectory(prefix="burn-", dir=directory) as temp:
                 video_out, (width, height) = burn_video.render(
                     ffmpeg, file, source.get("audio_track", 0), source, settings, layout, rows, Path(temp),
+                    on_progress=_on_burn_progress,
                 )
                 if media_snapshot(file) != snapshot:
                     raise ValueError("视频源文件在压制期间已修改，请重新压制。")
@@ -1078,7 +1203,43 @@ def create_app(root, output=None):
                 try:
                     subtitles.save(directory / "latest.json", result)
                 finally:
+                    encode_progress.pop(job["id"], None)
                     burn_running.discard(job["id"])
+
+    @app.post("/api/projects/{project}/burn-video/softsub")
+    def export_softsub_video(project: str, body: SoftsubRequest):
+        with lock:
+            path, directory, source, file = burn_context(project)
+            try:
+                burn_video.check_settings(body.settings, source)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            if file is None:
+                raise HTTPException(404, "找不到工程使用的视频文件。")
+            layout = burn_layout(path, source)
+            rows = subtitles.merged_cues(*load_editing(path), require_chinese=False)
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            with TemporaryDirectory(prefix="softsub-", dir=directory) as temp:
+                out_path = burn_video.mux_softsub(
+                    ffmpeg, file, source.get("audio_track", 0), source, body.settings, layout, rows,
+                    Path(temp), container=body.container,
+                )
+                payload = out_path.read_bytes()
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        except (OSError, subprocess.SubprocessError) as error:
+            raise HTTPException(422, "软字幕封装失败，请检查原视频编码与 FFmpeg。") from error
+        ext = body.container
+        media_type = "video/x-matroska" if ext == "mkv" else "video/mp4"
+        return Response(
+            content=payload,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{project}-softsub.{ext}"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app.post("/api/projects/{project}/burn-video/render", status_code=202)
     def start_burn(project: str, settings: burn_video.Settings):

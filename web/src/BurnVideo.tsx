@@ -18,6 +18,8 @@ type BurnJob = {
   height?: number
   duration_ms?: number
   has_ass?: boolean
+  progress_pct?: number
+  eta_seconds?: number | null
   error?: string
 }
 
@@ -147,6 +149,25 @@ export function BurnVideo({
   const activeSummary = layout.layers.filter((layer) => layer.enabled)
     .map((layer) => `${layer.name}（${layer.font} ${layer.size}px）`).join(' · ')
   const resultLabel = job?.scope === 'full' ? '全片硬压 MP4' : '片段硬压 MP4'
+  const progressText = running
+    ? `正在硬压 ${job?.progress_pct ?? 0}%${typeof job?.eta_seconds === 'number' && job.eta_seconds > 0 ? ` · 预计剩余 ${job.eta_seconds} 秒` : ''}`
+    : ''
+
+  async function downloadSoftsub(container: 'mkv' | 'mp4') {
+    if (!settings) return
+    await action(async () => {
+      if (!await saveSubtitles()) return
+      if (!await saveLayout()) return
+      const response = await checked(base + '/softsub', json('POST', { settings, container }))
+      const url = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${projectId}-softsub.${container}`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setStatus(`已秒封软字幕 ${container.toUpperCase()}（零重编码）`)
+    })
+  }
 
   return <section className="share-video burn-video" aria-label="硬压成品视频">
     <div className="share-preview">
@@ -154,7 +175,8 @@ export function BurnVideo({
         {result ? <video key={job?.id} src={result + '/video.mp4'} controls playsInline preload="metadata" aria-label="硬压成品预览"/>
           : <div className="burn-empty">
             <Film size={28}/>
-            <p>{running ? '正在将当前字幕样式硬压进原视频，请稍候...' : '设置范围与字幕轨道后，点击右侧按钮一键硬压成品 MP4'}</p>
+            <p>{running ? progressText : '设置范围与字幕轨道后，点击右侧按钮一键硬压成品 MP4 或秒封软字幕'}</p>
+            {running && <progress className="encode-progress" value={job?.progress_pct ?? 0} max={100} aria-label="硬压进度"/>}
           </div>}
       </div>
       {result && <div className="share-downloads">
@@ -229,13 +251,19 @@ export function BurnVideo({
           setSaved(settings)
           setStatus('设置已保存')
         })}>保存设置</button>
+        <button type="button" className="secondary" disabled={lock || !rangeValid}
+          title="不重编码视频画质，秒级封装带完整样式的 ASS 软字幕 MKV"
+          onClick={() => void downloadSoftsub('mkv')}>秒封 MKV（样式 ASS）</button>
+        <button type="button" className="secondary" disabled={lock || !rangeValid}
+          title="不重编码视频画质，秒级封装通用软字幕 MP4（mov_text）"
+          onClick={() => void downloadSoftsub('mp4')}>秒封 MP4（软字幕）</button>
         <button type="button" className="primary" disabled={lock || !rangeValid} onClick={() => void action(async () => {
           if (!await saveSubtitles()) return
           if (!await saveLayout()) return
           const next = await (await checked(base + '/render', json('POST', settings))).json() as BurnJob
           setJob(next)
           setSaved(settings)
-        })}>{running ? '正在硬压...' : settings.scope === 'full' ? '硬压全片 MP4' : '硬压片段 MP4'}</button>
+        })}>{running ? (progressText || '正在硬压...') : settings.scope === 'full' ? '硬压全片 MP4' : '硬压片段 MP4'}</button>
       </div>
       {(error || job?.error) && <p className="form-error" role="alert">{error || job?.error}</p>}
       {status && <p className="share-duration" role="status">{status}</p>}
