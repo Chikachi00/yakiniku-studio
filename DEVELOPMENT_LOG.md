@@ -830,3 +830,15 @@
   - 审校列表新增「长句/高语速」筛选页签（带计数角标）并在字幕行展示紧凑字数/语速标签；编辑器简中栏实时显示最宽字数与语速，并提供一键「自然断行」（按中/日文标点、空格与从句连接词居中换行，规避行首孤立标点与英文单词截断）与「合并单行」。
 - **验收与回归**：
   - 新增 [tests/test_waveform_insert.py](tests/test_waveform_insert.py)（覆盖 `apply_insert` 校验与排序、视频 `.mp4` 工程 `/waveform` 路由、`/insert-cue` 落盘与 `source.ja.json` 不可变）；全量后端单元测试 **134/134 通过**，前端 `tsc --noEmit && vite build` 通过（`1.96s`）。
+
+
+## 80. 2026-11-28 方向三：漫画精修深水区（清字掩码画笔微调、单框字号倍率与条漫/双拼导出）
+
+- **清字掩码「补擦画笔 / 保留橡皮」精修面板**（[manga.py](manga.py)、[manga_web.py](manga_web.py)、[MangaMaskEditor.tsx](web/src/MangaMaskEditor.tsx)、[MangaWorkbench.tsx](web/src/MangaWorkbench.tsx)、[style.css](web/src/style.css)）：
+  - 新增 `manga.apply_mask_strokes()` 与 `PUT /api/manga/projects/{project_id}/pages/{page_index}/regions/{region_id}/mask`（带 `revision` 乐观锁），按局部像素坐标对 `mask-{region_id}.png` 执行抗锯齿圆笔擦除（`255`）或橡皮保留（`0`），并通过 `manga.render_page()` 原子替换掩码及重嵌本页成图。
+  - 气泡编辑器新增「精修清字掩码」按钮，弹出局部放大画布并半透明橙色叠加当前掩码，提供「补擦画笔 / 保留橡皮」模式、3–40px 笔刷滑块、「撤销一笔」「清空」「保存掩码并重嵌」。
+- **单框独立字号倍率滑块 + 条漫长图 / 双拼校对包导出**（[manga.py](manga.py)、[manga_web.py](manga_web.py)、[MangaWorkbench.tsx](web/src/MangaWorkbench.tsx)）：
+  - `apply_region_edit()` 与 `render()` 新增单框 `font_scale`（`0.6–1.6`，保留默认自动上限语义，为 `1.0` 时自动清理字段）；气泡编辑器新增 `60%–160%` 单框字号倍率滑块及「重置 100%」按钮。
+  - 新增 `manga.export_long_strip()`（将全册 `translated.png` 等宽纵向拼接为条漫长图 `.png`，超过 20,000px 自动按页拆分为分段 ZIP）与 `manga.export_compare_zip()`（生成「左日文原图 / 右汉化结果」等高双拼校对 PNG 合集 ZIP），挂入 `GET /api/manga/projects/{project_id}/export/{long-strip|compare-zip}` 及「导出整册」下拉菜单。
+- **验收与回归**：
+  - 新增 [tests/test_manga_refinements.py](tests/test_manga_refinements.py)（覆盖 `font_scale` 校验/清除、`apply_mask_strokes` 像素操作、`PUT .../mask` 原子落盘重渲染、`compare-zip` 双拼尺寸校验以及 `long-strip` 单图 PNG 与超长分段 ZIP）；全量后端单元测试 **136/136 通过**（`9.21s`），前端 `tsc --noEmit && vite build` 通过（`2.18s`）。

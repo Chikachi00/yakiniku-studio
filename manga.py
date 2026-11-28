@@ -882,7 +882,10 @@ def extract_pdf_pages(pdf_path, out_dir, *, start_page=1, end_page=None, target_
         doc.close()
 
 
-def apply_region_edit(region, *, ja=None, zh=None, enabled=None, direction=None, note=None, reviewed=None, style_preset=None):
+def apply_region_edit(
+    region, *, ja=None, zh=None, enabled=None, direction=None,
+    note=None, reviewed=None, style_preset=None, font_scale=None,
+):
     if direction is not None:
         if direction not in ("vertical", "horizontal"):
             raise ValueError("排版方向仅支持 vertical 或 horizontal。")
@@ -895,6 +898,14 @@ def apply_region_edit(region, *, ja=None, zh=None, enabled=None, direction=None,
             raise ValueError(f"不支持的单框样式预设：{cleaned_preset}")
         else:
             region["style_preset"] = cleaned_preset
+    if font_scale is not None:
+        scale = round(float(font_scale), 2)
+        if not (0.6 <= scale <= 1.6):
+            raise ValueError("单框字号倍率须在 0.6 至 1.6 之间。")
+        if abs(scale - 1.0) < 0.005:
+            region.pop("font_scale", None)
+        else:
+            region["font_scale"] = scale
     if ja is not None:
         if "ja_initial" not in region and ja != region.get("ja", ""):
             region["ja_initial"] = region.get("ja", "")
@@ -1241,11 +1252,25 @@ def render(folder, font_path, *, page_index=None, page_indices=None, project=Non
                 continue
             inner_w, inner_h = right_text - left_text - 8, bottom_text - top_text - 8
             use_vertical = region.get("direction") == "vertical" and inner_h >= inner_w * 1.35
+            raw_scale = region.get("font_scale")
+            font_scale = float(raw_scale) if isinstance(raw_scale, (int, float)) else 1.0
+            font_scale = max(0.6, min(1.6, font_scale))
+            base_font_size = lettering["font_size"]
+            if base_font_size is not None:
+                vert_max = (max(12, min(140, int(round(base_font_size * font_scale))))
+                            if abs(font_scale - 1.0) >= 0.005 else base_font_size)
+                horiz_max = vert_max
+            elif abs(font_scale - 1.0) >= 0.005:
+                vert_max = max(12, min(140, int(round(46 * font_scale))))
+                horiz_max = max(12, min(140, int(round(52 * font_scale))))
+            else:
+                vert_max = None
+                horiz_max = None
             fit = (fit_vertical_text(text, inner_w, inner_h, selected_font,
-                                     max_size=lettering["font_size"], weight=weight) if use_vertical else None)
+                                     max_size=vert_max, weight=weight) if use_vertical else None)
             layout_mode = "vertical"
             if fit is None:
-                fit = fit_text(text, inner_w, inner_h, selected_font, max_size=lettering["font_size"], weight=weight)
+                fit = fit_text(text, inner_w, inner_h, selected_font, max_size=horiz_max, weight=weight)
                 layout_mode = "horizontal"
             if fit is None:
                 blocked.append(dict(id=key, reason="译文超出可嵌字范围"))
@@ -1449,6 +1474,129 @@ def export_book_zip(folder):
             for variant in ("translated", "clean"):
                 archive.write(page_dir / f"{variant}.png", arcname=f"{variant}/{name}")
     return buf.getvalue()
+
+
+def apply_mask_strokes(mask, strokes):
+    """Apply brush ('erase' -> 255) and eraser ('keep' -> 0) strokes onto a 2D uint8 mask."""
+    if mask is None or getattr(mask, "ndim", 0) != 2:
+        raise ValueError("清字掩码格式无效。")
+    updated = np.array(mask, dtype=np.uint8, copy=True)
+    h, w = updated.shape
+    for stroke in strokes:
+        mode = stroke.get("mode") if isinstance(stroke, dict) else getattr(stroke, "mode", None)
+        if mode not in ("erase", "keep"):
+            raise ValueError(f"不支持的掩码画笔模式：{mode}")
+        value = 255 if mode == "erase" else 0
+        raw_radius = stroke.get("radius") if isinstance(stroke, dict) else getattr(stroke, "radius", 8)
+        radius = max(1, min(120, int(round(float(raw_radius)))))
+        raw_points = stroke.get("points") if isinstance(stroke, dict) else getattr(stroke, "points", ())
+        pts = [
+            (max(0, min(w - 1, int(round(float(p[0]))))), max(0, min(h - 1, int(round(float(p[1]))))))
+            for p in raw_points
+        ]
+        if not pts:
+            continue
+        cv2.circle(updated, pts[0], radius, value, -1, lineType=cv2.LINE_AA)
+        for p1, p2 in zip(pts, pts[1:]):
+            cv2.line(updated, p1, p2, value, thickness=max(2, radius * 2), lineType=cv2.LINE_AA)
+            cv2.circle(updated, p2, radius, value, -1, lineType=cv2.LINE_AA)
+    return updated
+
+
+def export_compare_zip(folder):
+    """Export side-by-side (left original, right translated) comparison PNGs in a ZIP archive."""
+    folder = Path(folder)
+    project = subtitles.read(folder / "pages.json")
+    pages = project.get("pages", [])
+    if not pages:
+        raise ValueError("漫画工程没有可导出的页面。")
+    gap = 16
+    buf = BytesIO()
+    with ZipFile(buf, "w", compression=ZIP_DEFLATED) as archive:
+        for number, _page in enumerate(pages, 1):
+            page_dir = folder / f"{number:03}"
+            orig_path = page_dir / "original.png"
+            trans_path = page_dir / "translated.png"
+            if not orig_path.is_file() or not trans_path.is_file():
+                raise ValueError(f"缺少第 {number} 页原图或汉化图。")
+            with Image.open(orig_path) as left_im, Image.open(trans_path) as right_im:
+                left = left_im.convert("RGB")
+                right = right_im.convert("RGB")
+                h = max(left.height, right.height)
+                if left.height != h:
+                    left = left.resize((max(1, round(left.width * h / left.height)), h), Image.Resampling.LANCZOS)
+                if right.height != h:
+                    right = right.resize((max(1, round(right.width * h / right.height)), h), Image.Resampling.LANCZOS)
+                combined = Image.new("RGB", (left.width + gap + right.width, h), (232, 226, 216))
+                combined.paste(left, (0, 0))
+                combined.paste(right, (left.width + gap, 0))
+                out = BytesIO()
+                combined.save(out, format="PNG", optimize=True)
+                archive.writestr(f"compare/{number:03}-compare.png", out.getvalue())
+    return buf.getvalue()
+
+
+def export_long_strip(folder, *, max_width=1080, max_strip_height=20000):
+    """Export translated pages stitched vertically into a webtoon PNG (or sliced PNGs in a ZIP)."""
+    folder = Path(folder)
+    project = subtitles.read(folder / "pages.json")
+    pages = project.get("pages", [])
+    if not pages:
+        raise ValueError("漫画工程没有可导出的页面。")
+    loaded = []
+    for number, _page in enumerate(pages, 1):
+        path = folder / f"{number:03}" / "translated.png"
+        if not path.is_file():
+            raise ValueError(f"缺少第 {number} 页汉化图。")
+        with Image.open(path) as img:
+            loaded.append(img.convert("RGB"))
+    target_w = min(max_width, max(im.width for im in loaded))
+    scaled = []
+    for im in loaded:
+        if im.width != target_w:
+            new_h = max(1, round(im.height * target_w / im.width))
+            scaled.append(im.resize((target_w, new_h), Image.Resampling.LANCZOS))
+            im.close()
+        else:
+            scaled.append(im)
+
+    chunks = []
+    current = []
+    current_h = 0
+    for im in scaled:
+        if current and current_h + im.height > max_strip_height:
+            chunks.append(current)
+            current = [im]
+            current_h = im.height
+        else:
+            current.append(im)
+            current_h += im.height
+    if current:
+        chunks.append(current)
+
+    def _stitch(group):
+        total_h = sum(im.height for im in group)
+        canvas = Image.new("RGB", (target_w, total_h), (255, 255, 255))
+        y = 0
+        for im in group:
+            canvas.paste(im, (0, y))
+            y += im.height
+        out = BytesIO()
+        canvas.save(out, format="PNG", optimize=True)
+        canvas.close()
+        return out.getvalue()
+
+    try:
+        if len(chunks) == 1:
+            return "image/png", _stitch(chunks[0]), ".png"
+        buf = BytesIO()
+        with ZipFile(buf, "w", compression=ZIP_DEFLATED) as archive:
+            for idx, group in enumerate(chunks, 1):
+                archive.writestr(f"strip-{idx:02}.png", _stitch(group))
+        return "application/zip", buf.getvalue(), ".zip"
+    finally:
+        for im in scaled:
+            im.close()
 
 
 def collect_review_items(project, blocked=()):

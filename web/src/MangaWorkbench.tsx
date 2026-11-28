@@ -1,10 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import {
-  BookMarked, BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
-  CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen, Keyboard, LayoutGrid,
-  Pencil, Plus, RefreshCw, Save, ScanText, Search, Sparkles, Trash2, Type, Upload, X,
-} from 'lucide-react'
+import { BookMarked, BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen, Keyboard, LayoutGrid, Paintbrush, Pencil, Plus, RefreshCw, Save, ScanText, Search, Sparkles, Trash2, Type, Upload, X } from 'lucide-react'
 import { boxPosition, MangaRegionDrawing } from './MangaRegionDrawing'
 import type { MangaBox } from './MangaRegionDrawing'
 import { MangaSearchReplace } from './MangaSearchReplace'
@@ -13,6 +9,8 @@ import { MangaStylePanel } from './MangaStylePanel'
 import type { MangaStyle, MangaTypeface } from './MangaStylePanel'
 import type { SharedGlossary } from './GlossaryLibrary'
 import { TermDiscoveryPanel } from './TermDiscoveryPanel'
+import { MangaMaskEditor } from './MangaMaskEditor'
+import type { MaskStroke } from './MangaMaskEditor'
 
 type MangaPdf = { id: string; name: string; size: number; pages: number | null }
 type MangaSummaryStats = {
@@ -85,6 +83,7 @@ type MangaRegion = {
   manual_mask?: 'dark' | 'light'
   split_from?: string
   style_preset?: string
+  font_scale?: number
 }
 type MangaPage = {
   index: number
@@ -203,6 +202,8 @@ export function MangaWorkbench({
   const [draftNote, setDraftNote] = useState('')
   const [draftDir, setDraftDir] = useState<'vertical' | 'horizontal'>('vertical')
   const [draftStylePreset, setDraftStylePreset] = useState('')
+  const [draftFontScale, setDraftFontScale] = useState(1)
+  const [maskEditorOpen, setMaskEditorOpen] = useState(false)
   const [draftEnabled, setDraftEnabled] = useState(true)
   const [draftReviewed, setDraftReviewed] = useState(false)
 
@@ -253,6 +254,7 @@ export function MangaWorkbench({
     draftNote !== (selectedRegion.note || '') ||
     draftDir !== (selectedRegion.direction || 'vertical') ||
     draftStylePreset !== (selectedRegion.style_preset || '') ||
+    Math.abs(draftFontScale - (selectedRegion.font_scale ?? 1)) > 0.005 ||
     draftEnabled !== Boolean(selectedRegion.enabled) ||
     draftReviewed !== Boolean(selectedRegion.reviewed)
   ))
@@ -287,6 +289,8 @@ export function MangaWorkbench({
       setDraftNote('')
       setDraftDir('vertical')
       setDraftStylePreset('')
+      setDraftFontScale(1)
+      setMaskEditorOpen(false)
       setDraftEnabled(false)
       setDraftReviewed(false)
       return
@@ -296,6 +300,8 @@ export function MangaWorkbench({
     setDraftNote(region.note || '')
     setDraftDir(region.direction || 'vertical')
     setDraftStylePreset(region.style_preset || '')
+    setDraftFontScale(region.font_scale ?? 1)
+    setMaskEditorOpen(false)
     setDraftEnabled(Boolean(region.enabled))
     setDraftReviewed(Boolean(region.reviewed))
   }
@@ -539,6 +545,7 @@ export function MangaWorkbench({
         note: draftNote,
         direction: draftDir,
         style_preset: draftStylePreset,
+        font_scale: draftFontScale,
         enabled: draftEnabled,
         reviewed: nextReviewed,
       })
@@ -754,6 +761,29 @@ export function MangaWorkbench({
     }
   }
 
+  async function saveMaskStrokes(strokes: MaskStroke[]) {
+    if (!project || !currentPage || !selectedRegion || busy || drawing) return
+    setBusy(true)
+    setError('')
+    setStatus('')
+    try {
+      const updated = await mangaApi<PageUpdate & { region: MangaRegion }>(
+        `/api/manga/projects/${project.id}/pages/${currentPage.index}/regions/${selectedRegion.id}/mask`,
+        'PUT',
+        { revision: project.revision, strokes },
+      )
+      const nextRegions = currentPage.regions.map((r) => r.id === updated.region.id ? updated.region : r)
+      commitPageUpdate(project.id, updated, nextRegions)
+      syncDraft(updated.region)
+      setMaskEditorOpen(false)
+      setStatus(`已保存 ${updated.region.layout_id || updated.region.id} 清字掩码并重渲染本页`)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function rerenderCurrentPage() {
     if (!project || !currentPage || busy) return
     setBusy(true)
@@ -770,15 +800,24 @@ export function MangaWorkbench({
     }
   }
 
-  async function exportBook(kind: 'pdf' | 'clean-pdf' | 'zip') {
+  async function exportBook(kind: 'pdf' | 'clean-pdf' | 'zip' | 'compare-zip' | 'long-strip') {
     if (!project || busy) return
     setBusy(true)
     setError('')
     setStatus('')
     try {
       const response = await mangaRequest(`/api/manga/projects/${project.id}/export/${kind}`)
-      const ext = kind === 'zip' ? 'zip' : 'pdf'
-      const suffix = kind === 'clean-pdf' ? '清字' : kind === 'pdf' ? '汉化' : '漫画工程'
+      const contentType = (response.headers.get('content-type') || '').toLowerCase()
+      const ext = kind === 'zip' || kind === 'compare-zip' ? 'zip'
+        : kind === 'long-strip' ? (contentType.includes('zip') ? 'zip' : 'png')
+          : 'pdf'
+      const suffix = {
+        'clean-pdf': '清字',
+        pdf: '汉化',
+        zip: '漫画工程',
+        'compare-zip': '双拼校对',
+        'long-strip': '条漫长图',
+      }[kind]
       await saveBlob(response, `${project.name}-${suffix}.${ext}`)
       setStatus(`已导出${suffix}文件`)
     } catch (e) {
@@ -1085,6 +1124,8 @@ export function MangaWorkbench({
               <div className="export-menu">
                 <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('pdf') }}>导出汉化 PDF</button>
                 <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('clean-pdf') }}>导出清字 PDF</button>
+                <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('long-strip') }}>导出条漫长图（PNG / 分段 ZIP）</button>
+                <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('compare-zip') }}>导出双拼校对包（左原图右汉化 ZIP）</button>
                 <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('zip') }}>导出整册 ZIP（含 JSON）</button>
               </div>
             </details>
@@ -1229,6 +1270,17 @@ export function MangaWorkbench({
             onClick={() => void saveLayout(drawing)}>保存文字框</button>
         </div>}
 
+        {maskEditorOpen && selectedRegion && currentPage && <MangaMaskEditor
+          key={`mask-edit-${currentPage.index}-${selectedRegion.id}-${renderTick}`}
+          originalSrc={`/api/manga/projects/${project.id}/pages/${currentPage.index}/image/original?v=${renderTick}`}
+          maskSrc={`/api/manga/projects/${project.id}/pages/${currentPage.index}/regions/${selectedRegion.id}/mask?v=${renderTick}`}
+          box={selectedRegion.box}
+          regionLabel={selectedRegion.layout_id || selectedRegion.id}
+          busy={busy}
+          onSave={saveMaskStrokes}
+          onClose={() => setMaskEditorOpen(false)}
+        />}
+
         <div className="manga-workgrid">
           <section className={drawing ? 'manga-compare drawing' : 'manga-compare'} aria-label="漫画并排对照">
             {renderPageCanvas(leftPane, leftPane === 'reference' ? '中文参考版' : '日文原图')}
@@ -1324,6 +1376,11 @@ export function MangaWorkbench({
                   <button type="button" className="mini" aria-pressed={showMask} onClick={() => { setLeftPane('original'); setShowMask(!showMask) }}>
                     {showMask ? '隐藏清字范围' : '显示清字范围'}
                   </button>
+                  <button type="button" className="mini" aria-expanded={maskEditorOpen}
+                    title="使用补擦画笔与保留橡皮微调当前气泡清字掩码"
+                    onClick={() => setMaskEditorOpen((v) => !v)}>
+                    <Paintbrush size={12}/> 精修清字掩码
+                  </button>
                   <label>阅读顺序 <select aria-label="阅读顺序" value={selectedIndex + 1}
                     onChange={(e) => void saveLayout({ action: 'move', region_id: selectedRegion.id, position: Number(e.target.value) })}>
                     {currentPage?.regions.map((region, idx) => <option key={region.id} value={idx + 1}>{idx + 1}</option>)}
@@ -1383,6 +1440,15 @@ export function MangaWorkbench({
                     </select>
                   </label>
                 </div>
+                <label className="manga-field">
+                  <span>单框字号倍率（{Math.round(draftFontScale * 100)}%）</span>
+                  <div className="manga-font-scale-row">
+                    <input type="range" min={0.6} max={1.6} step={0.05} value={draftFontScale}
+                      onChange={(e) => setDraftFontScale(Number(e.target.value))}/>
+                    {Math.abs(draftFontScale - 1) > 0.005 && <button type="button" className="mini"
+                      onClick={() => setDraftFontScale(1)}>重置 100%</button>}
+                  </div>
+                </label>
                 <label className="manga-field">
                   <span>校对备注</span>
                   <input type="text" value={draftNote} placeholder="可选备注" onChange={(e) => setDraftNote(e.target.value)}/>

@@ -78,6 +78,18 @@ class MangaRegionPatch(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
     reviewed: bool | None = None
     style_preset: str | None = Field(default=None, max_length=32)
+    font_scale: float | None = Field(default=None, ge=0.6, le=1.6)
+
+
+class MangaMaskStroke(BaseModel):
+    mode: Literal["erase", "keep"]
+    radius: float = Field(ge=1, le=120)
+    points: list[tuple[float, float]] = Field(min_length=1, max_length=2000)
+
+
+class MangaMaskPatch(BaseModel):
+    revision: str = Field(min_length=1, max_length=128)
+    strokes: list[MangaMaskStroke] = Field(min_length=1, max_length=200)
 
 
 class MangaRegionRecognizeRequest(BaseModel):
@@ -704,6 +716,51 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary
             raise HTTPException(404, "找不到此气泡的清字范围。")
         return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
 
+    @app.put("/api/manga/projects/{project_id}/pages/{page_index}/regions/{region_id}/mask")
+    def update_manga_region_mask(project_id: str, page_index: int, region_id: str, body: MangaMaskPatch):
+        manga = _load_manga_module()
+        folder = _resolve_project(project_id)
+        if page_index < 1 or not re.fullmatch(rf"{page_index:03}-[0-9]{{3}}", region_id):
+            raise HTTPException(404, "找不到此气泡的清字范围。")
+        with lock:
+            project = subtitles.read(folder / "pages.json")
+            if subtitles.fingerprint(project) != body.revision:
+                raise HTTPException(409, "工程已有新改动，请刷新后再保存。")
+            pages = project.get("pages", [])
+            if not (1 <= page_index <= len(pages)):
+                raise HTTPException(404, "页码超出范围。")
+            page = pages[page_index - 1]
+            region = next((item for item in page.get("regions", []) if item.get("id") == region_id), None)
+            if region is None:
+                raise HTTPException(404, "找不到指定的气泡区域。")
+            mask_path = folder / f"{page_index:03}/mask-{region_id}.png"
+            if not mask_path.is_file():
+                raise HTTPException(404, "找不到此气泡的清字范围。")
+            try:
+                from PIL import Image
+                import numpy as np
+                with Image.open(mask_path) as im:
+                    current_mask = np.array(im.convert("L"))
+                updated_mask = manga.apply_mask_strokes(
+                    current_mask,
+                    [s.model_dump() for s in body.strokes],
+                )
+                blocked = manga.render_page(
+                    folder, manga.DEFAULT_FONT, page_index,
+                    edited_project=project, new_masks={region_id: updated_mask},
+                )
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            except OSError as error:
+                raise HTTPException(500, "未能保存清字掩码并重渲染本页。") from error
+            return {
+                "revision": subtitles.fingerprint(project),
+                "page_index": page_index,
+                "region": region,
+                "blocked": blocked,
+                "review_queue": manga.collect_review_items(project, blocked),
+            }
+
     @app.put("/api/manga/projects/{project_id}/pages/{page_index}/layout")
     def update_manga_layout(project_id: str, page_index: int,
                             body: MangaDrawPatch | MangaMovePatch | MangaDeletePatch = Body(discriminator="action")):
@@ -757,6 +814,7 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary
                     note=body.note,
                     reviewed=body.reviewed,
                     style_preset=body.style_preset,
+                    font_scale=body.font_scale,
                 )
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error
@@ -1054,14 +1112,27 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary
                 except ValueError as error:
                     raise HTTPException(422, str(error)) from error
                 media_type, filename = "application/zip", f"{stem}-漫画工程.zip"
+            elif kind == "compare-zip":
+                try:
+                    payload = manga.export_compare_zip(folder)
+                except ValueError as error:
+                    raise HTTPException(422, str(error)) from error
+                media_type, filename = "application/zip", f"{stem}-双拼校对.zip"
+            elif kind == "long-strip":
+                try:
+                    media_type, payload, ext = manga.export_long_strip(folder)
+                except ValueError as error:
+                    raise HTTPException(422, str(error)) from error
+                filename = f"{stem}-条漫长图{ext}"
             else:
                 raise HTTPException(404, "不支持的导出格式。")
         encoded = quote(filename)
+        fallback_ext = filename.rsplit(".", 1)[-1] if "." in filename else "bin"
         return Response(
             content=payload,
             media_type=media_type,
             headers={
-                "Content-Disposition": f"attachment; filename=\"manga-export.{kind.split('-')[-1]}\"; filename*=UTF-8''{encoded}",
+                "Content-Disposition": f"attachment; filename=\"manga-export.{fallback_ext}\"; filename*=UTF-8''{encoded}",
                 "Cache-Control": "no-store",
             },
         )
