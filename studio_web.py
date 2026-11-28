@@ -47,7 +47,16 @@ from web_jobs import JobStore, append_log, has_draft, job_diagnostics, media_sna
 
 MAX_AUDIO_SECONDS = share_video.MAX_FULL_MS // 1000
 MAX_VIDEO_SECONDS = MAX_AUDIO_SECONDS
+MAX_MEDIA_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
 LOCAL_DRAFT_READY = 3
+
+
+def _safe_media_name(raw_name: str) -> str:
+    base = Path(raw_name or "media.mp4").name
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", base).strip(" .")
+    if not cleaned:
+        cleaned = "media.mp4"
+    return cleaned[:140]
 
 
 class EpisodeSelection(BaseModel):
@@ -165,6 +174,10 @@ class LlmConfigPayload(BaseModel):
     model: str = Field(min_length=1, max_length=120)
     api_key: str = Field(default="", max_length=300)
     timeout_s: int = Field(default=60, ge=5, le=180, strict=True)
+
+
+class ProjectRename(BaseModel):
+    title: str = Field(default="", max_length=120)
 
 
 class ReviewTarget(BaseModel):
@@ -305,7 +318,16 @@ def create_app(root, output=None):
         audio_only = is_audio(files[media]) if media is not None else (
             bool(source.get("media_id")) or Path(source["media"]).suffix.lower() in LEGACY_AUDIO_TYPES
         )
-        return dict(id=path.name, media=media, name=source["media"],
+        meta_path = path / "meta.json"
+        custom_title = ""
+        if meta_path.is_file():
+            try:
+                meta = subtitles.read(meta_path)
+                if isinstance(meta, dict):
+                    custom_title = str(meta.get("title") or "").strip()
+            except (OSError, ValueError):
+                custom_title = ""
+        return dict(id=path.name, media=media, name=source["media"], title=custom_title,
                     audio_only=audio_only, audio_track=source.get("audio_track", 0), start=source["start_ms"],
                     end=source["start_ms"] + source["duration_ms"], model=source["model"])
 
@@ -1012,6 +1034,96 @@ def create_app(root, output=None):
                 raise HTTPException(422, "无法生成音频预览，请检查音频文件和 FFmpeg。") from error
             return FileResponse(preview, media_type="audio/mp4")
         return FileResponse(file)
+
+    @app.post("/api/media/upload", status_code=201)
+    async def upload_media(
+        request: Request,
+        filename: str = Query(default="media.mp4", max_length=180),
+        kind: Literal["auto", "video", "audio"] = Query(default="auto"),
+    ):
+        safe_name = _safe_media_name(filename)
+        ext = Path(safe_name).suffix.lower()
+        is_aud = kind == "audio" or (kind == "auto" and ext not in {".mp4", ".webm", ".m4v"})
+        dest_dir = audio_dir if is_aud else media_dir
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        temp_path = dest_dir / f".upload-{uuid4().hex[:12]}{ext or '.tmp'}"
+        hasher = hashlib.sha256()
+        total_bytes = 0
+        try:
+            with temp_path.open("wb") as fp:
+                async for chunk in request.stream():
+                    if not chunk:
+                        continue
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_MEDIA_UPLOAD_BYTES:
+                        raise HTTPException(413, "单个素材文件不能超过 2 GB。")
+                    hasher.update(chunk)
+                    fp.write(chunk)
+            if total_bytes == 0:
+                raise HTTPException(422, "上传文件为空。")
+            decodable = await run_in_threadpool(audio_media.can_decode, ffmpeg, temp_path)
+            if not decodable and not is_aud:
+                try:
+                    await run_in_threadpool(burn_video.video_dimensions, ffmpeg, temp_path)
+                    decodable = True
+                except ValueError:
+                    decodable = False
+            if not decodable:
+                raise HTTPException(422, "无法解码该音视频文件，请确认文件未损坏且格式受支持。")
+            digest = hasher.hexdigest()
+            target = dest_dir / safe_name
+            if target.is_file():
+                existing_hash = hashlib.sha256()
+                with target.open("rb") as existing_fp:
+                    for block in iter(lambda: existing_fp.read(1024 * 1024), b""):
+                        existing_hash.update(block)
+                if existing_hash.hexdigest() == digest:
+                    temp_path.unlink(missing_ok=True)
+                else:
+                    target = dest_dir / f"{target.stem}-{digest[:6]}{target.suffix}"
+                    os.replace(temp_path, target)
+            else:
+                os.replace(temp_path, target)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
+        return {
+            "id": media_id(target, audio=is_aud),
+            "name": target.name,
+            "audio_only": is_aud,
+            "size": target.stat().st_size,
+        }
+
+    @app.patch("/api/projects/{project}")
+    def rename_project(project: str, body: ProjectRename):
+        with lock:
+            path = get_project(project)
+            meta_path = path / "meta.json"
+            meta = subtitles.read(meta_path) if meta_path.is_file() else {}
+            if not isinstance(meta, dict):
+                meta = {}
+            cleaned = " ".join(body.title.split())
+            if cleaned:
+                meta["title"] = cleaned
+            else:
+                meta.pop("title", None)
+            subtitles.save(meta_path, meta)
+            return summary(path)
+
+    @app.delete("/api/projects/{project}")
+    def delete_project(project: str):
+        with lock:
+            path = get_project(project)
+            if project in dialogue_running or any(j["state"] == "running" and j["project"] == project for j in jobs.values()):
+                raise HTTPException(409, "该工程有后台任务正在运行，请等待完成后再删除。")
+            if share_running or burn_running:
+                raise HTTPException(409, "当前有视频压制任务正在运行，请稍后再删除工程。")
+            shutil.rmtree(path)
+            catalog = radio_catalog()
+            if project in catalog.get("episodes", {}):
+                catalog["episodes"].pop(project, None)
+                subtitles.save(radio_file, catalog)
+            return {"deleted": project}
 
     @app.get("/api/poster/{project}")
     def poster(project: str):

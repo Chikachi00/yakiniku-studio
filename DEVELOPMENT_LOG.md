@@ -785,3 +785,20 @@
 - **验收与回归**：
   - 新增 [tests/test_cloud_translation.py](tests/test_cloud_translation.py)（配置校验/脱敏/URL 限制、OpenAI/Gemini JSON 解析、前后 5 句上下文窗口、`batch_translation` 断点续跑且 `run.json` 无密钥泄露、`/api/llm-config` 与云端 `/retranslate` 路由）及 [tests/test_manga_workbench.py](tests/test_manga_workbench.py) 单框 `/recognize` 单测；全量后端测试 **126/126 通过**（`5.76s`），前端 `tsc --noEmit && vite build` 通过（`2.03s`）。
   - 在真实 56 页漫画 `black-jack-v1-round1` 隔离副本上实测手动画框 → 真实调用 Node `manga_ocr/worker.mjs` + 本地 `HY-MT1.5-1.8B` 单框 `/recognize`：总耗时 **`5.29 秒`**（OCR 87 分，产出自然简中译文且第 2 页逐字节未变）；并借由实测及时将单框本地翻译切换为无上下文漂移的 `local_translation.translate(..., kind="manga")`。
+
+
+## 76. 2026-11-28 P2-6 与 P2-7：工程管理、素材拖拽导入、编辑撤销/重做与倍速播放
+
+- **工程管理与音视频流式拖拽导入（P2-6）**（[studio_web.py](studio_web.py)、[manga_web.py](manga_web.py)、[main.tsx](web/src/main.tsx)、[MangaWorkbench.tsx](web/src/MangaWorkbench.tsx)、[style.css](web/src/style.css)）：
+  - 字幕与漫画双工作台均新增工程「重命名」（`PATCH /api/projects/{project}`、`PATCH /api/manga/projects/{project_id}`，持久化至各自 `meta.json`，零路径副作用）与「删除工程」（`DELETE` 路由带运行任务 409 保护，字幕删除同步清理 `.radio-series.json` 分集记录）。
+  - 新增 `POST /api/media/upload`（2 GB 上限流式写入，自动按格式分流至 `data/input/videos/` 或 `data/input/audio/`，调用 FFmpeg 实测校验可解码性，损坏文件返回 422 并清理临时文件，同内容自动复用、同名异内容自动加短哈希防覆盖）；前端在「新建字幕工程」弹窗及侧边栏媒体库底部均支持拖拽或点击直接导入。
+- **编辑撤销/重做与倍速回听（P2-7）**（[main.tsx](web/src/main.tsx)）：
+  - 字幕工作台新增 50 步轻量编辑历史栈（连续编辑同一句 600ms 内自动合并快照，并覆盖批量角色映射），审校栏提供「撤销 / 重做」按钮及 `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` 快捷键（非文本输入焦点下生效，不干扰输入框原生字级撤销）。
+  - 播放器控制栏新增倍速循环切换按钮（`0.75× / 1× / 1.25× / 1.5×`）。
+- **验收**：新增 [tests/test_project_management.py](tests/test_project_management.py)（字幕/漫画重命名与删除、真实 FFmpeg 校验的 WAV 流式上传/去重/重名改名与损坏文件 422 拦截），全量后端测试 **129/129 通过**（`5.13s`）。
+
+
+## 77. 2026-11-28 封板 v1.3.0 与 GitHub Release 发布
+
+- 完成 `v1.3.0` 发布前全检：后端单元测试 **129/129 通过**（`5.13s`），`.\doctor.ps1 --strict` 全部 **17/17 OK**，前端 `tsc --noEmit && vite build` 零报错通过。
+- 同步 [README.md](README.md)、[PRODUCT.md](PRODUCT.md)、[DESIGN.md](DESIGN.md) 至 `v1.3.0` 基线，打标 **`v1.3.0`** 并推送至 GitHub，同步发布 `Yakiniku Studio v1.3.0`（Latest）Release。

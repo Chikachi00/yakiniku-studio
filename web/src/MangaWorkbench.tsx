@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent } from 'react'
 import {
   BookMarked, BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
   CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen, Keyboard, LayoutGrid,
-  Plus, RefreshCw, Save, ScanText, Search, Sparkles, Type, Upload, X,
+  Pencil, Plus, RefreshCw, Save, ScanText, Search, Sparkles, Trash2, Type, Upload, X,
 } from 'lucide-react'
 import { boxPosition, MangaRegionDrawing } from './MangaRegionDrawing'
 import type { MangaBox } from './MangaRegionDrawing'
@@ -667,6 +667,44 @@ export function MangaWorkbench({
     }
   }
 
+  async function renameMangaProject() {
+    if (!project || busy || loading) return
+    const nextTitle = window.prompt('输入新的漫画工程名称：', project.name)
+    if (nextTitle === null || !nextTitle.trim()) return
+    setBusy(true)
+    setError('')
+    try {
+      const updated = await mangaApi<MangaProjectSummary>(`/api/manga/projects/${project.id}`, 'PATCH', { title: nextTitle.trim() })
+      setProject((curr) => curr?.id === project.id ? { ...curr, name: updated.name } : curr)
+      setLibrary((curr) => ({
+        ...curr,
+        projects: curr.projects.map((item) => item.id === project.id ? { ...item, name: updated.name } : item),
+      }))
+      setStatus('漫画工程名称已更新')
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  async function deleteMangaProject() {
+    if (!project || busy || loading) return
+    if (!window.confirm(`确定永久删除漫画工程「${project.name}」吗？\n\n原始 PDF 仍保留在 data/input/manga/ 中。`)) return
+    setBusy(true)
+    setError('')
+    try {
+      await mangaApi<{ deleted: string }>(`/api/manga/projects/${project.id}`, 'DELETE')
+      const nextLib = await mangaApi<MangaLibrary>('/api/manga/library')
+      setLibrary(nextLib)
+      if (nextLib.projects[0]) {
+        await openProject(nextLib.projects[0].id)
+      } else {
+        setProject(undefined)
+        setSelectedId('')
+      }
+      setStatus('漫画工程已删除')
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
   async function saveProjectGlossary() {
     if (!project || busy) return
     setBusy(true)
@@ -999,7 +1037,13 @@ export function MangaWorkbench({
       </section> : <>
         <div className="head">
           <div className="heading">
-            <h1>{project.name}</h1>
+            <div className="heading-row">
+              <h1>{project.name}</h1>
+              <button type="button" className="icon" title="重命名漫画工程" aria-label="重命名漫画工程" disabled={busy || loading}
+                onClick={() => void renameMangaProject()}><Pencil size={14}/></button>
+              <button type="button" className="icon cue-delete-btn" title="删除漫画工程" aria-label="删除漫画工程" disabled={busy || loading}
+                onClick={() => void deleteMangaProject()}><Trash2 size={14}/></button>
+            </div>
             <div className="meta">
               <span>共 {project.pages.length} 页</span>
               <span className="dot"/>

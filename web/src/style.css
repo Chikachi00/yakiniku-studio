@@ -875,3 +875,15 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
   margin-left: 6px; height: 28px; padding: 0 7px; border-radius: 6px;
   border: 1px solid var(--field-line); background: var(--neutral-soft); color: var(--ink); font-size: 12px;
 }
+.heading-row { display: flex; align-items: center; gap: 6px }
+.heading-row h1 { margin: 0 }
+.media-dropzone {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px;
+  border: 1.5px dashed var(--field-line); border-radius: 8px; background: var(--ground);
+  font-size: 12px; color: var(--muted); transition: border-color .15s ease, background .15s ease;
+}
+.media-dropzone.drag-over, .sidebar-bottom.drag-over {
+  border-color: var(--accent); background: var(--lavender-soft); color: var(--lavender-ink);
+}
+.media-dropzone .mini { margin-left: auto }
+.speed-btn { font: 650 11px var(--numbers); min-width: 40px }

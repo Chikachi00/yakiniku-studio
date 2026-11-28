@@ -118,6 +118,10 @@ class MangaStylePatch(BaseModel):
     outline_color: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
 
 
+class MangaProjectRename(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+
+
 def _pdf_id(name):
     return hashlib.sha256(f"manga-pdf/{name}".encode("utf-8")).hexdigest()[:16]
 
@@ -555,6 +559,32 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary
         with lock:
             folder = _resolve_project(project_id)
             return _serialize_project(project_id, folder)
+
+    @app.patch("/api/manga/projects/{project_id}")
+    def rename_manga_project(project_id: str, body: MangaProjectRename):
+        cleaned = " ".join(body.title.split())
+        if not cleaned:
+            raise HTTPException(422, "工程名称不能为空。")
+        with lock:
+            folder = _resolve_project(project_id)
+            meta_path = folder / "meta.json"
+            meta = subtitles.read(meta_path) if meta_path.is_file() else {}
+            if not isinstance(meta, dict):
+                meta = {}
+            meta["title"] = cleaned
+            subtitles.save(meta_path, meta)
+            return _project_summary(project_id, folder)
+
+    @app.delete("/api/manga/projects/{project_id}")
+    def delete_manga_project(project_id: str):
+        with lock:
+            if any(job["state"] == "running" and job.get("project") == project_id for job in jobs.values()):
+                raise HTTPException(409, "该漫画工程正在后台处理中，无法删除。")
+            _resolve_project(project_id)
+            target = manga_output / project_id
+            if target.is_dir():
+                shutil.rmtree(target)
+            return {"deleted": project_id}
 
     def _read_project_with_style(folder, manga, body):
         project = subtitles.read(folder / "pages.json")

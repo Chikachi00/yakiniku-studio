@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, KeyRound, Keyboard, Maximize2, Pause, Play, Plus, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Sparkles, Trash2, Type, Volume2, VolumeX, X } from 'lucide-react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, KeyRound, Keyboard, Maximize2, Pause, Pencil, Play, Plus, Redo2, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Sparkles, Trash2, Type, Undo2, Upload, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -28,7 +28,9 @@ import { EnvDoctorPanel } from './EnvDoctorPanel'
 import { LlmSettingsDrawer } from './LlmSettingsDrawer'
 
 type Media = { id: string; name: string; audio_only: boolean }
-type Summary = { id: string; media: string | null; name: string; start: number; end: number; model: string; audio_only: boolean; audio_track: number }
+type Summary = { id: string; media: string | null; name: string; title?: string; start: number; end: number; model: string; audio_only: boolean; audio_track: number }
+type HistoryEntry = { cues: Cue[]; dirty: string[] }
+const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5] as const
 type Correction = { ja: string; zh: string }
 type Cue = Correction & { id: string; start: number; end: number; note: string; speaker: string; flag: string; resolved: boolean; suggestion?: Correction | null }
 type Gap = Pick<Cue, 'id' | 'start' | 'end' | 'ja'> & { kind?: 'gap' | 'short-gap' | 'in-cue' | 'overlap' | 'turn' | 'disagreement'; cue_id?: string | null; reference?: string }
@@ -123,6 +125,13 @@ function App() {
   const [view, setView] = useState<View>('all')
   const [query, setQuery] = useState('')
   const [dirty, setDirty] = useState<string[]>([])
+  const [undoStack, setUndoStack] = useState<HistoryEntry[]>([])
+  const [redoStack, setRedoStack] = useState<HistoryEntry[]>([])
+  const [playbackRate, setPlaybackRate] = useState<number>(1)
+  const [uploadingMedia, setUploadingMedia] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
+  const lastEditMeta = useRef<{ cueId: string; ts: number }>({ cueId: '', ts: 0 })
+  const mediaInputRef = useRef<HTMLInputElement>(null)
   const [editing, setEditing] = useState(false)
   const [splitInfo, setSplitInfo] = useState<SplitInfo>()
   const [review, setReview] = useState<{ target: Gap; candidate: boolean }>()
@@ -171,6 +180,9 @@ function App() {
     setCaptionOpen(false)
     setSelected(selectedId || data.cues[0]?.id || '')
     setDirty([])
+    setUndoStack([])
+    setRedoStack([])
+    lastEditMeta.current = { cueId: '', ts: 0 }
     setView('all')
     setQuery('')
     setEditing(Boolean(selectedId))
@@ -322,10 +334,116 @@ function App() {
     setMuted(next === 0)
   }
 
+  function pushUndoSnapshot(cuesSnapshot: Cue[], dirtySnapshot: string[]) {
+    setUndoStack((prev) => [...prev.slice(-49), { cues: cuesSnapshot, dirty: dirtySnapshot }])
+    setRedoStack([])
+  }
+
+  function clearHistory() {
+    setUndoStack([])
+    setRedoStack([])
+    lastEditMeta.current = { cueId: '', ts: 0 }
+  }
+
+  function undoEdit() {
+    if (!project || !undoStack.length || busy || projectLocked) return
+    const prevEntry = undoStack[undoStack.length - 1]
+    setUndoStack((stack) => stack.slice(0, -1))
+    setRedoStack((stack) => [...stack.slice(-49), { cues: project.cues, dirty }])
+    setProject((curr) => curr && curr.id === project.id ? { ...curr, cues: prevEntry.cues } : curr)
+    setDirty(prevEntry.dirty)
+    lastEditMeta.current = { cueId: '', ts: 0 }
+    setStatus('已撤销上一步编辑')
+  }
+
+  function redoEdit() {
+    if (!project || !redoStack.length || busy || projectLocked) return
+    const nextEntry = redoStack[redoStack.length - 1]
+    setRedoStack((stack) => stack.slice(0, -1))
+    setUndoStack((stack) => [...stack.slice(-49), { cues: project.cues, dirty }])
+    setProject((curr) => curr && curr.id === project.id ? { ...curr, cues: nextEntry.cues } : curr)
+    setDirty(nextEntry.dirty)
+    lastEditMeta.current = { cueId: '', ts: 0 }
+    setStatus('已重做编辑')
+  }
+
   function change(id: string, patch: Partial<Cue>) {
+    if (project) {
+      const now = Date.now()
+      const sameRecent = lastEditMeta.current.cueId === id && now - lastEditMeta.current.ts < 600
+      if (!sameRecent) {
+        pushUndoSnapshot(project.cues, dirty)
+      }
+      lastEditMeta.current = { cueId: id, ts: now }
+    }
     setProject((curr) => curr && { ...curr, cues: curr.cues.map((cue) => cue.id === id ? { ...cue, ...patch } : cue) })
     setDirty((draft) => draft.includes(id) ? draft : [...draft, id])
     setStatus('')
+  }
+
+  async function renameCurrentProject() {
+    if (!project || busy || projectLocked) return
+    const currentName = project.title || episode?.title || titleOf(project.name)
+    const nextTitle = window.prompt('输入新的工程显示名称（留空恢复默认文件名）：', currentName)
+    if (nextTitle === null) return
+    setBusy(true)
+    setError('')
+    try {
+      const updated = await api<Summary>(`/api/projects/${project.id}`, 'PATCH', { title: nextTitle })
+      setProject((curr) => curr?.id === project.id ? { ...curr, title: updated.title } : curr)
+      setLibrary((curr) => ({
+        ...curr,
+        projects: curr.projects.map((item) => item.id === project.id ? { ...item, title: updated.title } : item),
+      }))
+      setStatus(updated.title ? '工程名称已更新' : '已恢复默认工程名称')
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  async function deleteCurrentProject() {
+    if (!project || busy || projectLocked) return
+    const label = project.title || episode?.title || titleOf(project.name)
+    if (!window.confirm(`确定永久删除字幕工程「${label}」吗？\n\n这会删除工程目录内的字幕与压制缓存（不会删除 data/input/ 中的原始音视频）。`)) return
+    setBusy(true)
+    setError('')
+    try {
+      const removedId = project.id
+      await api<{ deleted: string }>(`/api/projects/${removedId}`, 'DELETE')
+      const nextLib = await api<Library>('/api/library')
+      setLibrary(nextLib)
+      if (nextLib.projects[0]) {
+        const nextProj = await api<Project>(`/api/projects/${nextLib.projects[0].id}`)
+        load(nextProj)
+      } else {
+        setProject(undefined)
+        setDirty([])
+        clearHistory()
+      }
+      setStatus('字幕工程已删除')
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  async function uploadMediaFile(file: File) {
+    if (uploadingMedia) return
+    setUploadingMedia(true)
+    setError('')
+    try {
+      const response = await fetch(`/api/media/upload?filename=${encodeURIComponent(file.name)}`, {
+        method: 'POST',
+        body: file,
+      })
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}))
+        throw new Error(typeof payload.detail === 'string' ? payload.detail : '素材上传失败。')
+      }
+      const uploaded = await response.json() as Media & { size: number }
+      const nextLib = await api<Library>('/api/library')
+      setLibrary(nextLib)
+      setNewMedia(uploaded.id)
+      setStatus(`素材已导入：${uploaded.name}`)
+    } catch (e) { setError((e as Error).message) }
+    finally { setUploadingMedia(false) }
   }
 
   async function saveRevision(): Promise<string | null> {
@@ -765,10 +883,16 @@ function App() {
       .catch(() => {})
   }, [])
 
+  useEffect(() => {
+    if (video.current) video.current.playbackRate = playbackRate
+  }, [playbackRate, project?.id])
+
   const shortcutActions = useRef({
     active: false,
     save: () => {},
     resolveNext: () => {},
+    undo: () => {},
+    redo: () => {},
     move: (_offset: number) => {},
     replay: () => {},
     togglePlay: () => {},
@@ -781,6 +905,8 @@ function App() {
       void save().finally(() => setBusy(false))
     },
     resolveNext: () => resolveAndJumpNextFlagged(),
+    undo: () => undoEdit(),
+    redo: () => redoEdit(),
     move: (offset: number) => moveCue(offset),
     replay: () => {
       if (current && project?.media) void previewWindow(current.start, current.end)
@@ -806,6 +932,17 @@ function App() {
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
         event.preventDefault()
         actions.resolveNext()
+        return
+      }
+      if (!inField && (event.ctrlKey || event.metaKey) && key === 'z') {
+        event.preventDefault()
+        if (event.shiftKey) actions.redo()
+        else actions.undo()
+        return
+      }
+      if (!inField && (event.ctrlKey || event.metaKey) && key === 'y') {
+        event.preventDefault()
+        actions.redo()
         return
       }
       if (event.altKey && !event.ctrlKey && !event.metaKey) {
@@ -928,7 +1065,7 @@ function App() {
         <nav aria-label="字幕工程">
           {libraryProjects.map((item) => {
             const part = radio.episodes[item.id]
-            const title = part?.title || libraryTitle(item.name)
+            const title = item.title || part?.title || libraryTitle(item.name)
             return <button key={item.id} className={`project-button ${project?.id === item.id ? 'chosen' : ''}`}
               onClick={() => void open(item.id)} aria-current={project?.id === item.id ? 'page' : undefined}>
               <span className="folder-icon">{item.audio_only ? <AudioLines size={17}/> : <Film size={17}/>}</span>
@@ -939,7 +1076,22 @@ function App() {
           })}
           {seriesFilter && !libraryProjects.length && <p className="library-empty">暂无符合条件的工程</p>}
         </nav>
-        <div className="sidebar-bottom"><FolderOpen size={16}/><span>媒体库</span><strong>{library.videos.length} 个文件</strong></div>
+        <div
+          className={`sidebar-bottom ${dragOver ? 'drag-over' : ''}`}
+          title="拖拽音视频文件到此处可直接导入媒体库"
+          onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault()
+            setDragOver(false)
+            const file = e.dataTransfer.files?.[0]
+            if (file) void uploadMediaFile(file)
+          }}
+        >
+          <FolderOpen size={16}/>
+          <span>{uploadingMedia ? '正在导入...' : '媒体库'}</span>
+          <strong>{library.videos.length} 个文件</strong>
+        </div>
       </aside>
       <main>
         {job && <div className={`job ${job.state}`} role="status">
@@ -955,7 +1107,14 @@ function App() {
           {!loading && <button className="primary" onClick={() => dialog.current?.showModal()}><Plus size={16}/> 新建工程</button>}</section> :
           <>
             <div className="head">
-              <div className="heading"><h1>{episode?.title || titleOf(project.name)}</h1>
+              <div className="heading">
+                <div className="heading-row">
+                  <h1>{project.title || episode?.title || titleOf(project.name)}</h1>
+                  <button type="button" className="icon" title="重命名工程" aria-label="重命名工程" disabled={busy || projectLocked}
+                    onClick={() => void renameCurrentProject()}><Pencil size={14}/></button>
+                  <button type="button" className="icon cue-delete-btn" title="删除工程" aria-label="删除工程" disabled={busy || projectLocked}
+                    onClick={() => void deleteCurrentProject()}><Trash2 size={14}/></button>
+                </div>
                 {episode && <p className="episode-line"><span>{radio.series[episode.series_id]}</span> <span>第 {episode.number} 集</span></p>}
                 <div className="meta"><span>{time(project.start)} 至 {time(project.end)}</span><span className="dot"/><span>日语 / 简体中文</span><span className="dot"/><span>{project.cues.length} 条字幕</span></div>
               </div>
@@ -1021,6 +1180,7 @@ function App() {
                   return { ...cue, speaker: mapped }
                 })
                 if (changedIds.length) {
+                  pushUndoSnapshot(project.cues, dirty)
                   setProject((curr) => curr && curr.id === project.id ? { ...curr, cues: nextCues } : curr)
                   setDirty((prev) => Array.from(new Set([...prev, ...changedIds])))
                 }
@@ -1094,6 +1254,7 @@ function App() {
                       const element = e.currentTarget
                       element.currentTime = pendingSeek.current
                       element.volume = volume / 100
+                      element.playbackRate = playbackRate
                       if (element.videoWidth && element.videoHeight) {
                         setMediaShape({ id: project.id, aspect: element.videoWidth / element.videoHeight })
                       }
@@ -1121,6 +1282,10 @@ function App() {
                   </div>
                   <span className="timecode"><strong>{time(clock, true)}</strong><span> / {time(project.end)}</span></span>
                   <div className="transport-group">
+                    <button type="button" className="mini speed-btn" disabled={!project.media} aria-label="切换播放倍速" title="切换播放倍速"
+                      onClick={() => setPlaybackRate((cur) => PLAYBACK_RATES[(PLAYBACK_RATES.indexOf(cur as typeof PLAYBACK_RATES[number]) + 1) % PLAYBACK_RATES.length])}>
+                      {playbackRate}×
+                    </button>
                     <div ref={volumeControl} className={`volume-control ${touchVolumeOpen ? 'touch-open' : ''}`}>
                       <button className="icon" aria-label={muted ? '取消静音' : '静音'} aria-pressed={muted}
                         disabled={!project.media} onClick={(event) => {
@@ -1155,12 +1320,17 @@ function App() {
               <section className="inspector" aria-label="字幕审校">
                 <div className="panel-head"><h2><AudioLines size={17}/> 字幕审校</h2>
                   <div className="inspector-head-right">
+                    <button type="button" className="mini" disabled={!undoStack.length || busy || projectLocked}
+                      title="撤销编辑（非输入焦点时可按 Ctrl+Z）" onClick={() => undoEdit()}><Undo2 size={12}/> 撤销</button>
+                    <button type="button" className="mini" disabled={!redoStack.length || busy || projectLocked}
+                      title="重做编辑（Ctrl+Shift+Z / Ctrl+Y）" onClick={() => redoEdit()}><Redo2 size={12}/> 重做</button>
                     <button type="button" className="mini" aria-expanded={shortcutsOpen} onClick={() => setShortcutsOpen((v) => !v)}><Keyboard size={12}/> 快捷键</button>
                     <span className="check-count"><Flag size={13}/> {count} 条待复核</span>
                   </div>
                 </div>
                 {shortcutsOpen && <div className="shortcut-bar" role="note">
                   <span><kbd>Ctrl+S</kbd> 保存</span>
+                  <span><kbd>Ctrl+Z</kbd>/<kbd>Y</kbd> 撤销/重做</span>
                   <span><kbd>Ctrl+Enter</kbd> 确认并跳下条待复核</span>
                   <span><kbd>J</kbd>/<kbd>K</kbd> 或 <kbd>Alt+N</kbd>/<kbd>P</kbd> 切句</span>
                   <span><kbd>R</kbd> / <kbd>Alt+R</kbd> 回听原句</span>
@@ -1318,6 +1488,27 @@ function App() {
     <dialog ref={dialog} aria-labelledby="new-title">
       <form onSubmit={(event) => void start(event)}>
         <div className="dialog-title"><h2 id="new-title">新建字幕工程</h2><button type="button" aria-label="关闭" className="icon" onClick={() => dialog.current?.close()}><X size={20}/></button></div>
+        <div
+          className={`media-dropzone ${dragOver ? 'drag-over' : ''}`}
+          onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault()
+            setDragOver(false)
+            const file = e.dataTransfer.files?.[0]
+            if (file) void uploadMediaFile(file)
+          }}
+        >
+          <input ref={mediaInputRef} type="file" hidden accept="video/*,audio/*,.mp4,.webm,.m4v,.mp3,.wav,.m4a,.flac,.ogg,.opus,.aac"
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              if (file) void uploadMediaFile(file)
+            }}/>
+          <Upload size={16}/>
+          <span>{uploadingMedia ? '正在校验并导入本地素材...' : '拖拽音视频到此导入，或点击选择本地文件'}</span>
+          <button type="button" className="mini" disabled={uploadingMedia} onClick={() => mediaInputRef.current?.click()}>选择文件</button>
+        </div>
         <label>本地素材<select required value={newMedia} onChange={(e) => { setNewMedia(e.target.value); setNewSeries(''); setEntireAudio(false) }}>
           <option value="" disabled>从本地媒体库选择</option>{library.videos.map((item) => <option key={item.id} value={item.id}>{item.audio_only ? `音频 · ${item.name}` : titleOf(item.name)}</option>)}</select></label>
         <p className="fineprint">将音频放入 data/input/audio，或将视频放入 data/input/videos，然后重新加载。</p>
