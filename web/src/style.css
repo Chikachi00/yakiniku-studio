@@ -900,3 +900,44 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
 .term-discovery-fields label { display: grid; gap: 3px; font-size: 11px; color: var(--muted) }
 .term-discovery-fields input { width: 100%; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--ink); font-size: 12.5px }
 @media (max-width: 780px) { .term-discovery-fields { grid-template-columns: 1fr } }
+
+.timeline-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px }
+.waveform-lane { cursor: ew-resize; user-select: none; touch-action: none }
+.waveform-lane.draw-mode { cursor: crosshair }
+.waveform-lane .waveform-sr-range {
+  position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none;
+}
+.waveform-selection { border-inline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); pointer-events: none; z-index: 2 }
+.waveform-handle {
+  position: absolute; top: 0; bottom: 0; width: 10px; padding: 0; border: 0;
+  background: transparent; cursor: col-resize; pointer-events: auto; z-index: 4;
+}
+.waveform-handle.left { left: -5px }
+.waveform-handle.right { right: -5px }
+.waveform-handle::after {
+  content: ""; position: absolute; top: 9px; bottom: 9px; left: 3px; width: 4px;
+  border-radius: 2px; background: var(--accent); opacity: .75; transition: opacity .12s, transform .12s;
+}
+.waveform-handle:hover::after, .waveform-lane.dragging .waveform-handle::after { opacity: 1; transform: scaleX(1.25) }
+.waveform-draw-box {
+  position: absolute; inset-block: 2px; border: 1.5px dashed var(--accent); border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none; z-index: 3;
+}
+.waveform-drag-tip {
+  position: absolute; top: -22px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+  padding: 2px 6px; border-radius: 4px; background: var(--ink); color: var(--on-dark);
+  font: 650 10.5px var(--numbers); font-variant-numeric: tabular-nums; pointer-events: none; z-index: 5;
+}
+.waveform-drag-tip.handle-tip { top: -22px }
+
+.cue-metric-badge {
+  display: inline-flex; align-items: center; padding: 0 5px; border-radius: 99px;
+  font: 650 10px/1.55 var(--numbers); font-variant-numeric: tabular-nums;
+  background: var(--review-bg); color: var(--review-ink); white-space: nowrap;
+}
+.cue-metric-badge.muted { background: var(--neutral-strong); color: var(--muted) }
+.cue-metric-badge.warn { background: var(--review-bg); color: var(--review-ink) }
+.cue-metric-badge.severe { background: var(--error-bg); color: var(--error-ink) }
+.zh-label-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100% }
+.zh-metrics { display: inline-flex; align-items: center; gap: 4px }
+.zh-wrap-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto }

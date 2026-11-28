@@ -817,3 +817,16 @@
 - **验收与回归**：
   - 新增 [tests/test_term_discovery.py](tests/test_term_discovery.py)（覆盖 `whisper-turbo` 下载计划与 `env_doctor` 可选体检、`term_discovery` 提取过滤排序、字幕与漫画 discover/apply HTTP 路由）；全量后端单元测试 **132/132 通过**（`7.73s`），`.\doctor.ps1 --strict` **17 OK / 0 WARN / 0 FAIL / 1 INFO**，前端 `tsc --noEmit && vite build` 通过（`2.01s`）。
   - 在真实 10 分钟盲审工程 `hakodate-part1-10m-blind-v1.1`（190 句）上实测 `discover_subtitle_terms()`：Top 15 精准命中 `オールド・パブリック`、`ワードパブリックホール`、`リア`、`ルビー`、`ねえ様`、`じゃまるちゃん` 等核心专名与高频误识。
+
+
+## 79. 2026-11-28 方向二：视频工程波形轨、波形拖拽拉边调轴/框选加句与单行超长/高语速（CPS）预警断行
+
+- **视频工程开放波形轨 + 波形交互调轴与框选加句**（[cue_split.py](cue_split.py)、[studio_web.py](studio_web.py)、[WaveformTrack.tsx](web/src/WaveformTrack.tsx)、[main.tsx](web/src/main.tsx)、[style.css](web/src/style.css)）：
+  - `GET /api/projects/{project}/waveform` 解除仅限纯音频的限制，视频工程同样支持展开/折叠音频波形轨（复用 `audio_media.waveform_peaks` 的 `-vn` 提取）。
+  - 新增 `cue_split.apply_insert()` 与 `POST /api/projects/{project}/insert-cue`（严格保留 `source.ja.json` 不可变，新句写入 `web-edits/translation.json` 的 `insertions` 并自动按时间排序）。
+  - 重构 [WaveformTrack.tsx](web/src/WaveformTrack.tsx)：当前选中字幕高亮区左右边缘提供可直接拖拽的调轴手柄（实时浮动时间码提示、120ms 邻句防重叠吸附，按住 `Alt` 可自由重叠，拖动前自动压入单步 Undo 快照）；时间轴顶栏新增「波形」开关与「框选加句」模式（平时按住 `Shift` 拖选波形同样生效），抬起鼠标自动新建漏句、进入编辑态并回放该段原声。
+- **单行超长 / 超高语速（CPS）预警与一键自然断行**（[subtitleMetrics.ts](web/src/subtitleMetrics.ts)、[main.tsx](web/src/main.tsx)、[style.css](web/src/style.css)）：
+  - 新增 `subtitleMetrics.ts`，按中英文字符视觉权重计算每句单行最宽字数（`> 24` 字告警）与阅读语速 CPS（`> 16` 字/秒告警、`>= 20` 字/秒强告警）。
+  - 审校列表新增「长句/高语速」筛选页签（带计数角标）并在字幕行展示紧凑字数/语速标签；编辑器简中栏实时显示最宽字数与语速，并提供一键「自然断行」（按中/日文标点、空格与从句连接词居中换行，规避行首孤立标点与英文单词截断）与「合并单行」。
+- **验收与回归**：
+  - 新增 [tests/test_waveform_insert.py](tests/test_waveform_insert.py)（覆盖 `apply_insert` 校验与排序、视频 `.mp4` 工程 `/waveform` 路由、`/insert-cue` 落盘与 `source.ja.json` 不可变）；全量后端单元测试 **134/134 通过**，前端 `tsc --noEmit && vite build` 通过（`1.96s`）。

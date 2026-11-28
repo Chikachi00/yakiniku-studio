@@ -40,7 +40,7 @@ import speaker_cluster
 import subtitle_repair
 import subtitles
 import term_discovery
-from cue_split import MIN_PART_MS, apply_delete, apply_merge, apply_restore, apply_split, split_hints
+from cue_split import MIN_PART_MS, apply_delete, apply_insert, apply_merge, apply_restore, apply_split, split_hints
 from glossary import cue_term_hints, glossary_tsv, local_correction, merge_terms, parse_glossary, read_glossary, series_terms
 from glossary_store import GlossaryStore
 from web_jobs import JobStore, append_log, has_draft, job_diagnostics, media_snapshot, public_job, tail_lines
@@ -138,6 +138,14 @@ class SharedGlossaryUpdate(BaseModel):
 class Candidate(BaseModel):
     revision: str
     id: str
+
+
+class InsertCueRequest(BaseModel):
+    revision: str
+    start_ms: int = Field(ge=0, strict=True)
+    end_ms: int = Field(ge=1, strict=True)
+    ja: str = Field(default="", max_length=4000)
+    zh: str = Field(default="", max_length=4000)
 
 
 class SplitText(BaseModel):
@@ -1242,8 +1250,8 @@ def create_app(root, output=None):
         source = subtitles.read(get_project(project) / "source.ja.json")
         files = media_files()
         file = files.get(source_media_id(source, files))
-        if file is None or not is_audio(file):
-            raise HTTPException(404, "找不到工程的音频素材。")
+        if file is None:
+            raise HTTPException(404, "找不到工程的音视频素材。")
         try:
             stat = file.stat()
             peaks = waveform(file, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
@@ -1423,6 +1431,20 @@ def create_app(root, output=None):
                 raise HTTPException(422, str(error)) from error
             save_editing(path, edits)
             return {"id": restored_id, "project": details(project)}
+
+    @app.post("/api/projects/{project}/insert-cue")
+    def insert_cue(project: str, body: InsertCueRequest):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            ensure_revision(edits, body.revision)
+            new_id = f"manual-{uuid4().hex[:12]}"
+            try:
+                apply_insert(rows, edits, body.start_ms, body.end_ms, new_id, body.ja, body.zh)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            save_editing(path, edits)
+            return {"id": new_id, "project": details(project)}
 
     @app.post("/api/projects/{project}/retranslate")
     def retranslate_cues(project: str, body: RetranslateRequest):

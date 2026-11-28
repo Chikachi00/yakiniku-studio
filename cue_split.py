@@ -172,3 +172,19 @@ def apply_restore(rows, edits, cue_id):
         edits.pop("deleted", None)
     subtitles.merged_cues(rows, edits, require_chinese=False)
     return cue_id
+
+
+def apply_insert(rows, edits, start_ms, end_ms, new_id, ja="", zh=""):
+    if start_ms < 0 or end_ms - start_ms < MIN_PART_MS:
+        raise ValueError("新建字幕的时长至少需要 0.1 秒。")
+    entry = dict(
+        id=new_id,
+        start_ms=int(start_ms),
+        end_ms=int(end_ms),
+        ja=(ja or "").strip() or "（待填日文）",
+        zh=(zh or "").strip(),
+        note="",
+    )
+    edits.setdefault("insertions", []).append(entry)
+    subtitles.merged_cues(rows, edits, require_chinese=False)
+    return new_id
