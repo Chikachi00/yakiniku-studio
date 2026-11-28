@@ -64,17 +64,18 @@ flowchart LR
 | `download_models.py` | 纯 Python 标准库离线模型与 `llama.cpp` 下载校验模块（供 `download-models.ps1` 与 `setup.ps1 -DownloadModels` 调用）：支持 `.part` 断点续传、HF 镜像切换、GGUF 文件头校验与免 GitHub API 限流的 `llama.cpp` 资产解析 |
 | `subtitles.py` | 字幕 CLI 与核心转写/导出引擎，含 >30 分钟素材 5 分钟分块转写、`dedupe_chunk_cues()` 接缝去重与单调重编号、SRT/ASS 生成及 Neon 审校 |
 | `audio_media.py` | 基于 FFmpeg 实测解码的音频/视频探测、时长读取、试听 M4A 缓存与音频波形峰值采样 |
-| `local_translation.py` | 管理 `llama-server.exe` 本地环回进程与 Hy-MT1.5-1.8B 推理协议、GPU/CPU 回退及高频口语误译守护规则 |
+| `local_translation.py` | 管理 `llama-server.exe` 本地环回进程与 Hy-MT1.5-1.8B 推理协议、GPU/CPU 回退、单句/批量局部重译及高频口语误译守护规则（含 `結構 → 结构/构造`） |
 | `batch_translation.py` | 分批翻译调度器与检查点状态机（`requests/` → `accepted/` → `translated/`），支持本地模型、手动回填与 Gemini API 三种模式 |
 | `dialogue_review.py` | 音频工程「对白疑点」独立分析（Kotoba 复识分歧、疑似接话/叠话），输出只读参考标记，不覆盖译稿 |
 | `speaker_cluster.py` | 零额外模型依赖的离线声学说话人聚类辅助（FFmpeg 16 kHz PCM + NumPy MFCC/基频 K-means++），生成候选分组与代表句供回听确认与批量角色映射 |
 | `overlap_review.py` | 基于 `sherpa-onnx` pyannote 3.0 ONNX 模型的本地同时说话（叠话）片段检测 |
 | `semantic_review.py` | 日中语义与质量审校引擎（繁简归一化、数值/小数/单位/角色数量匹配、反问与否定反转、截断检测），同时服务字幕与漫画 |
 | `subtitle_repair.py` | 自动漏句补入决策（比对 Kotoba 与 faster-whisper 文本/时间/语音活动，过滤重叠与相邻重复）与词表安全替换 |
-| `cue_split.py` | 基于词级时间戳生成拆分候选点并执行字幕一分为二（同步重算相邻边界） |
+| `cue_split.py` | 词级时间码拆分候选与非破坏式字幕结构操作：一分为二（`apply_split`）、紧邻合并（`apply_merge`）、逻辑删除（`apply_delete`）与恢复（`apply_restore`） |
 | `glossary.py` | 解析 `.glossary.tsv` 与系列词表 JSON，执行按优先级合并、命中检索与完整话题标签优先匹配 |
 | `glossary_store.py` | 跨工程通用术语库存储（`data/output/.glossary-library.json`）与漫画逐框术语提示计算（`manga_term_hints()`），统一服务字幕与漫画工作台 |
-| `caption_layout.py` | 最多 8 层的字幕与自定义文字样式模型（`caption-layout.json`）及 ASS 样式脚本序列化 |
+| `caption_layout.py` | 最多 8 层的字幕与自定义文字样式模型（`caption-layout.json`）、视频/音频默认样式模板及 ASS 样式脚本序列化 |
+| `burn_video.py` | 视频工程一键硬压成品引擎：基于纯 `ffmpeg -i` 分辨率探测、Pillow 透明 RGBA PNG 字幕叠加层与 FFmpeg `concat` + `overlay` 实现零 `libass` 依赖的片段/全片 H.264/AAC MP4 压制 |
 | `share_video.py` | 将音频字幕与 `caption-layout.json` 渲染为 `1280×720`（16:9）或 `1080×1920`（9:16）、`25fps` H.264/AAC MP4；对 >`2000ms` 静态尾段自动 `<=2.0s` 切片并配合 `-vf fps=25` 避免 FFmpeg 尾帧截断 |
 | `manual_review.py` | 免 API Key 的 Gemini 校对材料包打包（`audio.wav` + `frame.jpg` + `prompt.txt`）与返回 JSON 的工程/字幕 ID 一致性校验 |
 | `gemini_api.py` / `gemini_audio.py` | Gemini Developer API 封装与 60 秒以内短音频片段原声复核 |
@@ -90,13 +91,18 @@ flowchart LR
 | `CaptionSettings.tsx` | 8 层字幕样式编辑器与「观前说明」快捷模板，状态持久化至后端 `caption-layout.json` |
 | `SplitEditor.tsx` | 词级时间码拆分弹窗与拆分点前后局部试听 |
 | `EpisodeEditor.tsx` / `SeriesGlossary.tsx` | 音频系列/分集设置与系列词表行内编辑面板 |
-| `ShareVideo.tsx` | 分享视频片段/整集切换、封面上传、16:9 实时预览 Scrub 条与异步压制下载 |
+| `ShareVideo.tsx` | 音频分享视频 16:9/9:16 双画幅与片段/整集切换、封面上传、实时预览 Scrub 条与异步压制下载 |
+| `BurnVideo.tsx` | 视频工程硬压成品面板：片段试压/全片压制切换、播放头取时、字幕轨道/层开关、CRF 画质档位、成片回看与 MP4/ASS 下载 |
+| `SubtitleSearchReplace.tsx` | 字幕跨句批量查找替换面板：日/中范围搜索、差异高亮预览、逐条勾选批量保存及替换日文后一键局部重译 |
+| `SpeakerClusterPanel.tsx` | 音频离线说话人聚类辅助面板：候选分组、代表句回听与定位、批量角色映射 |
 | `GeminiReview.tsx` | 免 API Key Gemini 校对材料包导出、JSON 粘贴预览与选择性采纳 |
-| `MangaWorkbench.tsx` | 漫画工作台主视图：工程/PDF 导入、翻页与对比视图、气泡检视器、溯源信息与逐框校对 |
+| `MangaWorkbench.tsx` | 漫画工作台主视图：工程/PDF 导入、页码缩略图导航、翻页与对比视图、气泡检视器、单框拟声词样式预设与逐框校对 |
+| `MangaSearchReplace.tsx` | 漫画全册跨页搜索与选择性批量替换面板（仅原子重嵌受影响页面） |
 | `MangaRegionDrawing.tsx` | 原图交互画框层：补框、拆成两框、重画框坐标采集与清字掩码覆盖预览 |
 | `MangaStylePanel.tsx` | 漫画整册嵌字样式面板：本机字体选择、字号/字色/描边控制与当前气泡实时预览 |
 | `GlossaryLibrary.tsx` | 顶栏跨工程通用术语库抽屉：支持新建/编辑/删除可复用作品词表，供字幕工程与漫画工程联动选用 |
 | `JobsPanel.tsx` | 顶栏统一后台任务队列与诊断日志抽屉：合并展示字幕与漫画任务进度、阶段日志、stderr 尾段复制、续跑与工程直达 |
+| `EnvDoctorPanel.tsx` | 顶栏只读环境自检抽屉：展示 Python / FFmpeg / 模型 / GPU / 字体就绪状态与修复指引 |
 
 ---
 
@@ -116,6 +122,8 @@ flowchart LR
 ├── gap-review/             # 空档/短空档复识候选与叠话标记（candidates.json / candidates.ja.srt）
 ├── dialogue-review/        # 音频「对白疑点」独立分析缓存
 ├── local-translation/      # Hy-MT 分批翻译检查点（requests/ -> accepted/ -> translated/）
+├── speaker-clusters.json   # 音频离线说话人聚类候选分组缓存
+├── burn-video/             # 视频硬压配置及最新压制成品 MP4 / 同样式 ASS
 └── share-video/            # 分享视频配置、上传封面与最新导出 MP4 / 零起点 SRT
 ```
 

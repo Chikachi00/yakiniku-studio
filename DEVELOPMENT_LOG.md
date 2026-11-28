@@ -766,3 +766,9 @@
 - **验收与回归**：
   - 新增 [tests/test_burn_video.py](tests/test_burn_video.py)（分辨率解析与偶数化、片段/全片范围校验、透明/字幕/观前卡 Alpha 通道像素校验及 HTTP 路由全链路单测），全量后端测试 **120/120 通过**（`5.09s`），前端 `tsc --noEmit && vite build` 通过（`2.18s`）。
   - 在真实视频工程 `hakodate-part1-10m-blind-v1.1`（`悠闲漫步Aqours 函馆前篇.mp4`，`1280×720`）隔离副本实测硬压 `10.00s` 片段：耗时 **`1.64 秒`**，输出 `video.mp4` `4,325.7 KB`（`1280×720`、`10.00s`、附可下载 `ja-zh.ass`）；抽取首条对白中点帧对比原片，字幕带平均像素差分 **`11.75`** vs 非字幕区域 **`1.75`**，确认字幕清晰烧录进画面像素。
+
+
+## 74. 2026-11-28 封板 v1.2.0 与全量文档同步
+
+- 完成 `v1.2.0` 发布前全量复检：后端单元测试 **120/120 通过**（`6.27s`），`.\doctor.ps1 --strict` 全部 **17/17 OK**，前端 `tsc --noEmit && vite build` 零报错通过，HTTP 冒烟覆盖 `/`、`/api/diagnostics`、`/api/library`、`/api/glossaries`、`/api/jobs`、`/api/manga/library`、视频 `GET /api/projects/{id}` 与 `/burn-video`、音频 `/share-video` 全部 200 OK。
+- 全面同步 [README.md](README.md)、[PRODUCT.md](PRODUCT.md) 与 [DESIGN.md](DESIGN.md) 至 `v1.1 + v1.2` 最新能力基线，正式封板打标 **`v1.2.0`** 并推送 `main` 与全部标签（`v1.0.0`、`v1.1.0`、`v1.2.0`）至 GitHub。
