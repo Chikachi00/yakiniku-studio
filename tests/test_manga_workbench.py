@@ -575,6 +575,87 @@ class MangaWorkbenchTests(unittest.TestCase):
                 server.should_exit = True
                 thread.join(timeout=5)
 
+    def test_single_region_recognize_ocr_and_translate(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from unittest.mock import patch
+        import manga_web
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manga_out = root / "data/output/manga"
+            proj_dir = manga_out / "box-demo"
+            pdir = proj_dir / "001"
+            pdir.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (320, 240), (255, 255, 255)).save(pdir / "original.png")
+            subtitles.save(proj_dir / "pages.json", {
+                "schema": 1,
+                "pages": [{
+                    "file": "001.png",
+                    "size": [320, 240],
+                    "regions": [{
+                        "id": "001-001",
+                        "box": [40, 40, 180, 160],
+                        "text_box": [40, 40, 180, 160],
+                        "direction": "vertical",
+                        "ja": "",
+                        "zh": "",
+                        "enabled": False,
+                        "confidence": 0,
+                        "reviewed": False,
+                        "note": "",
+                    }],
+                }],
+            })
+            app = FastAPI()
+            manga_web.register_manga_routes(app, root, root / "data/cache", {}, manga_output=manga_out)
+            client = TestClient(app, base_url="http://127.0.0.1")
+
+            proj = client.get("/api/manga/projects/box-demo").json()
+            rev = proj["revision"]
+
+            fake_result = {
+                "ja": "おはよう！",
+                "zh": "早上好！",
+                "confidence": 91,
+                "direction": "vertical",
+                "note": "",
+                "needs_review": "",
+                "ja_raw_ocr": None,
+                "ja_primary_ocr": "おはよう！",
+                "ja_ocr": None,
+            }
+            with patch.object(manga, "ocr_and_translate_region", return_value=fake_result):
+                # 409 on stale revision
+                stale = client.post("/api/manga/projects/box-demo/pages/1/regions/001-001/recognize", json={
+                    "revision": "wrong-rev", "ocr": True, "translate": True,
+                })
+                self.assertEqual(stale.status_code, 409)
+
+                # 404 on unknown region
+                missing = client.post("/api/manga/projects/box-demo/pages/1/regions/001-999/recognize", json={
+                    "revision": rev, "ocr": True, "translate": True,
+                })
+                self.assertEqual(missing.status_code, 404)
+
+                # 200 on valid single-box OCR + translate
+                ok = client.post("/api/manga/projects/box-demo/pages/1/regions/001-001/recognize", json={
+                    "revision": rev, "ocr": True, "translate": True, "direction": "vertical", "provider": "local",
+                })
+                self.assertEqual(ok.status_code, 200, ok.text)
+                body = ok.json()
+                self.assertEqual(body["region"]["ja"], "おはよう！")
+                self.assertEqual(body["region"]["zh"], "早上好！")
+                self.assertEqual(body["region"]["confidence"], 91)
+                self.assertFalse(body["region"]["enabled"])
+                rev2 = body["revision"]
+
+            # Translate-only with ja_override and cloud unconfigured -> 422
+            no_cloud = client.post("/api/manga/projects/box-demo/pages/1/regions/001-001/recognize", json={
+                "revision": rev2, "ocr": False, "translate": True, "ja_override": "こんばんは", "provider": "cloud",
+            })
+            self.assertEqual(no_cloud.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

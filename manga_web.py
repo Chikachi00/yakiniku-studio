@@ -1,6 +1,7 @@
 """FastAPI routes for the local manga proofreading workbench."""
 
 from concurrent.futures import ThreadPoolExecutor
+import copy
 from datetime import datetime, timezone
 from functools import lru_cache
 import hashlib
@@ -8,6 +9,7 @@ from io import BytesIO
 from pathlib import Path
 import re
 import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 from threading import RLock
 from time import time_ns
@@ -23,6 +25,7 @@ from pydantic import BaseModel, Field, StrictInt
 
 from glossary import glossary_tsv, merge_terms, parse_glossary, read_glossary
 from glossary_store import manga_term_hints
+import cloud_translation
 import env_doctor
 import local_translation
 import subtitles
@@ -74,6 +77,15 @@ class MangaRegionPatch(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
     reviewed: bool | None = None
     style_preset: str | None = Field(default=None, max_length=32)
+
+
+class MangaRegionRecognizeRequest(BaseModel):
+    revision: str = Field(min_length=1, max_length=128)
+    ocr: bool = True
+    translate: bool = True
+    direction: Literal["vertical", "horizontal"] | None = None
+    ja_override: str | None = Field(default=None, max_length=4000)
+    provider: Literal["local", "cloud"] = "local"
 
 
 class MangaDrawPatch(BaseModel):
@@ -153,6 +165,7 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary
     node = env_doctor.resolve_runtime_executable(runtime.get("node"), "node")
     gpu_layers = str(runtime.get("local_translation_gpu_layers") or "auto")
     lock = RLock()
+    recognize_lock = RLock()
     pool = ThreadPoolExecutor(max_workers=1)
 
     def _load_jobs():
@@ -720,6 +733,84 @@ def register_manga_routes(app, root, cache, runtime, manga_output=None, glossary
                 "blocked": blocked,
                 "review_queue": queue,
             }
+
+    @app.post("/api/manga/projects/{project_id}/pages/{page_index}/regions/{region_id}/recognize")
+    def recognize_manga_region(project_id: str, page_index: int, region_id: str, body: MangaRegionRecognizeRequest):
+        manga = _load_manga_module()
+        folder = _resolve_project(project_id)
+        with recognize_lock:
+            with lock:
+                project = subtitles.read(folder / "pages.json")
+                if subtitles.fingerprint(project) != body.revision:
+                    raise HTTPException(409, "工程已有新改动，请刷新后再识别。")
+                pages = project.get("pages", [])
+                if not (1 <= page_index <= len(pages)):
+                    raise HTTPException(404, "页码超出范围。")
+                page = pages[page_index - 1]
+                region = next((item for item in page.get("regions", []) if item.get("id") == region_id), None)
+                if region is None:
+                    raise HTTPException(404, "找不到指定的气泡区域。")
+                snapshot = copy.deepcopy(project)
+                _, g_terms = _project_glossary(folder)
+                cloud_cfg = cloud_translation.load_config(cache) if body.provider == "cloud" else None
+                if body.translate and body.provider == "cloud" and cloud_cfg is None:
+                    raise HTTPException(422, "请先在顶栏「模型 API」中配置在线翻译接口与密钥。")
+
+            try:
+                result = manga.ocr_and_translate_region(
+                    folder, snapshot, page_index, region_id,
+                    cache=cache, tessdata=tessdata, node=node, gpu_layers=gpu_layers,
+                    glossary=g_terms, direction=body.direction,
+                    ocr=body.ocr, translate=body.translate, ja_override=body.ja_override,
+                    translate_provider=body.provider, cloud_config=cloud_cfg,
+                )
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            except (RuntimeError, subprocess.SubprocessError, OSError) as error:
+                raise HTTPException(502, f"单框识别或翻译失败：{error}") from error
+
+            with lock:
+                project = subtitles.read(folder / "pages.json")
+                if subtitles.fingerprint(project) != body.revision:
+                    raise HTTPException(409, "识别期间工程已有新改动，请刷新后重试。")
+                page = project["pages"][page_index - 1]
+                region = next((item for item in page.get("regions", []) if item.get("id") == region_id), None)
+                if region is None:
+                    raise HTTPException(404, "找不到指定的气泡区域。")
+                region["ja"] = result["ja"]
+                region["direction"] = result["direction"]
+                if body.ocr:
+                    region["confidence"] = result["confidence"]
+                    if result.get("ja_primary_ocr") is not None:
+                        region["ja_primary_ocr"] = result["ja_primary_ocr"]
+                    if result.get("ja_raw_ocr"):
+                        region["ja_raw_ocr"] = result["ja_raw_ocr"]
+                    else:
+                        region.pop("ja_raw_ocr", None)
+                    if result.get("ja_ocr"):
+                        region["ja_ocr"] = result["ja_ocr"]
+                if body.translate:
+                    region["zh"] = result["zh"]
+                    region["note"] = result["note"]
+                region["needs_review"] = result["needs_review"] or (
+                    "请核对文字和清字范围，再确认启用嵌字。" if not region.get("enabled") else ""
+                )
+                region["reviewed"] = False
+                region.pop("reviewed_at", None)
+                if region.get("enabled"):
+                    blocked = manga.render_page(folder, manga.DEFAULT_FONT, page_index, edited_project=project)
+                else:
+                    subtitles.save(folder / "pages.json", project)
+                    blocked, _ = _read_status_and_queue(folder, project)
+                queue = manga.collect_review_items(project, blocked)
+                return {
+                    "revision": subtitles.fingerprint(project),
+                    "page_index": page_index,
+                    "region": region,
+                    "blocked": blocked,
+                    "review_queue": queue,
+                    "term_hints": manga_term_hints(project, g_terms),
+                }
 
     @app.post("/api/manga/projects/{project_id}/pages/{page_index}/render")
     def rerender_manga_page(project_id: str, page_index: int):

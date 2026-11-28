@@ -14,6 +14,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import RLock
 from types import SimpleNamespace
+from typing import Literal
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -27,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 import audio_media
 import burn_video
 import caption_layout
+import cloud_translation
 import dialogue_review
 import env_doctor
 import local_translation
@@ -61,6 +63,7 @@ class NewProject(BaseModel):
     entire_audio: bool = False
     neon: bool = False
     local_translation: bool = False
+    cloud_translation: bool = False
     radio_episode: EpisodeSelection | None = None
     glossary_id: str | None = Field(default=None, max_length=32)
 
@@ -153,6 +156,15 @@ class CueActionRequest(BaseModel):
 class RetranslateRequest(BaseModel):
     revision: str
     ids: list[str] = Field(min_length=1, max_length=60)
+    provider: Literal["local", "cloud"] = "local"
+
+
+class LlmConfigPayload(BaseModel):
+    provider: Literal["openai", "gemini"] = "openai"
+    base_url: str = Field(default="", max_length=300)
+    model: str = Field(min_length=1, max_length=120)
+    api_key: str = Field(default="", max_length=300)
+    timeout_s: int = Field(default=60, ge=5, le=180, strict=True)
 
 
 class ReviewTarget(BaseModel):
@@ -522,10 +534,51 @@ def create_app(root, output=None):
             unfinished = [public_job(job) for job in store.recoverable()]
             radio = public_catalog(radio_catalog())
         projects.sort(key=lambda row: (row["id"] != "aqours-year2-02m00s-v2", row["id"]))
+        cloud_cfg = cloud_translation.load_config(cache)
         return dict(projects=projects, jobs=unfinished, radio=radio,
                     local_translation=llama_server.is_file() and translation_model.is_file(),
+                    cloud_translation=cloud_cfg is not None,
+                    cloud_model=cloud_cfg["model"] if cloud_cfg else "",
                     videos=[dict(id=key, name=f.name, audio_only=is_audio(f)) for key, f in files.items()],
                     unreadable_audio=unreadable)
+
+    @app.get("/api/llm-config")
+    def get_llm_config():
+        with lock:
+            return cloud_translation.public_config(cloud_translation.load_config(cache))
+
+    @app.put("/api/llm-config")
+    def save_llm_config(body: LlmConfigPayload):
+        with lock:
+            existing = cloud_translation.load_config(cache)
+            raw = body.model_dump()
+            if not raw["api_key"].strip() and existing:
+                raw["api_key"] = existing["api_key"]
+            try:
+                saved = cloud_translation.save_config(cache, raw)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            return cloud_translation.public_config(saved)
+
+    @app.delete("/api/llm-config")
+    def remove_llm_config():
+        with lock:
+            cloud_translation.delete_config(cache)
+            return cloud_translation.public_config(None)
+
+    @app.post("/api/llm-config/test")
+    def test_llm_config(body: LlmConfigPayload):
+        with lock:
+            existing = cloud_translation.load_config(cache)
+            raw = body.model_dump()
+            if not raw["api_key"].strip() and existing:
+                raw["api_key"] = existing["api_key"]
+        try:
+            return cloud_translation.test_connection(raw)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(502, str(error)) from error
 
     @app.put("/api/projects/{project}/radio-episode")
     def save_radio_episode(project: str, body: RadioEpisodeChange):
@@ -1165,11 +1218,17 @@ def create_app(root, output=None):
 
     @app.post("/api/projects/{project}/retranslate")
     def retranslate_cues(project: str, body: RetranslateRequest):
-        if not (llama_server.is_file() and translation_model.is_file()):
+        use_cloud = body.provider == "cloud"
+        cloud_cfg = None
+        if use_cloud:
+            cloud_cfg = cloud_translation.load_config(cache)
+            if cloud_cfg is None:
+                raise HTTPException(422, "请先在顶栏「模型 API」中配置在线翻译接口与密钥。")
+        elif not (llama_server.is_file() and translation_model.is_file()):
             raise HTTPException(422, "本地翻译模型或运行程序尚未安装。")
         with retranslate_lock:
             with lock:
-                if dialogue_running or any(j["state"] == "running" for j in jobs.values()):
+                if not use_cloud and (dialogue_running or any(j["state"] == "running" for j in jobs.values())):
                     raise HTTPException(409, "已有转写或翻译任务正在运行，请稍后再局部重译。")
                 path = get_project(project)
                 rows, edits = load_editing(path)
@@ -1186,13 +1245,18 @@ def create_app(root, output=None):
                 terms = project_terms(path)
 
             try:
-                with local_translation.server(llama_server, translation_model, translation_gpu_layers) as complete:
-                    translated = local_translation.translate(
-                        complete,
-                        dict(request_id=f"retranslate-{uuid4().hex[:8]}", cues=target_cues, context=[], glossary=terms),
-                        enforce_terms=bool(terms),
-                        kind="subtitle",
+                if use_cloud:
+                    translated = cloud_translation.translate_subtitle_subset(
+                        cloud_cfg, merged, target_ids, terms, batch_size=12, context_radius=5,
                     )
+                else:
+                    with local_translation.server(llama_server, translation_model, translation_gpu_layers) as complete:
+                        translated = local_translation.translate(
+                            complete,
+                            dict(request_id=f"retranslate-{uuid4().hex[:8]}", cues=target_cues, context=[], glossary=terms),
+                            enforce_terms=bool(terms),
+                            kind="subtitle",
+                        )
             except (RuntimeError, ValueError) as error:
                 raise HTTPException(502, str(error)) from error
 
@@ -1482,6 +1546,15 @@ def create_app(root, output=None):
                                   *glossary_args]),
                 ("正在校验并导出双语字幕", ["publish-local"]),
             ])
+        elif body.cloud_translation:
+            cloud_run = folder / f"cloud-translation-v{cloud_translation.PROMPT_VERSION}"
+            translation_run = cloud_run
+            steps.extend([
+                ("正在用在线 API 上下文翻译", ["batch-translate", "--run", str(cloud_run),
+                                          "--cloud-config", str(cloud_translation.config_path(cache)),
+                                          "--batch-size", "12", *repair_args, *glossary_args]),
+                ("正在校验并导出双语字幕", ["publish-local"]),
+            ])
 
         last_output = []
 
@@ -1600,10 +1673,12 @@ def create_app(root, output=None):
             body = body.model_copy(update={"start": 0, "duration": duration})
         elif body.duration < 10 or (not audio and body.duration > MAX_VIDEO_SECONDS):
             raise HTTPException(422, "选段支持 10 秒至 2 小时。")
-        if body.neon and body.local_translation:
+        if sum(bool(x) for x in (body.neon, body.local_translation, body.cloud_translation)) > 1:
             raise HTTPException(422, "只能选择一种翻译方式。")
         if body.local_translation and not (llama_server.is_file() and translation_model.is_file()):
             raise HTTPException(422, "本地翻译模型或运行程序尚未安装。")
+        if body.cloud_translation and cloud_translation.load_config(cache) is None:
+            raise HTTPException(422, "请先在顶栏「模型 API」中配置在线翻译接口与密钥。")
         with lock:
             if dialogue_running or any(job["state"] == "running" for job in jobs.values()):
                 raise HTTPException(409, "已有一个素材正在处理。")
@@ -1616,8 +1691,8 @@ def create_app(root, output=None):
             job = dict(id=key, project=f"web-{key}", media_name=file.name, request=body.model_dump(),
                        input=media_snapshot(file), state="running", label="正在准备音轨", error="",
                        error_tail=[], logs=[], step=0, completed=0,
-                       total=4 if body.neon or body.local_translation else 2, available=False,
-                       local_repair=body.local_translation)
+                       total=4 if body.neon or body.local_translation or body.cloud_translation else 2, available=False,
+                       local_repair=body.local_translation or body.cloud_translation)
             job["logs"] = append_log(job, f"创建字幕任务：{file.name}", step=0)
             try:
                 glossary = glossary_tsv(effective_terms(file, episode.series_id if episode else None, body.glossary_id))

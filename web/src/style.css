@@ -868,3 +868,10 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
   font: 600 12px var(--numbers); font-variant-numeric: tabular-nums;
   color: var(--muted); margin-right: auto;
 }
+.llm-preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 12px; color: var(--muted) }
+.llm-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 12px }
+.llm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px }
+.sub-retranslate-opt select {
+  margin-left: 6px; height: 28px; padding: 0 7px; border-radius: 6px;
+  border: 1px solid var(--field-line); background: var(--neutral-soft); color: var(--ink); font-size: 12px;
+}

@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from time import sleep
 from types import SimpleNamespace
 
+import cloud_translation
 import gemini_api
 import local_translation
 import subtitle_repair
@@ -197,6 +198,16 @@ def run(args):
                                     gpu_layers=args.gpu_layers, prompt_version=local_translation.PROMPT_VERSION)
         if repair:
             manifest["provider"]["glossary_retry"] = 1
+    cloud_config_path = getattr(args, "cloud_config", None)
+    cloud_cfg = None
+    if cloud_config_path is not None:
+        cloud_cfg = cloud_translation.validate_config(subtitles.read(cloud_config_path))
+        manifest["provider"] = dict(
+            name=f"cloud:{cloud_cfg['provider']}",
+            base_url=cloud_cfg["base_url"],
+            model=cloud_cfg["model"],
+            prompt_version=cloud_translation.PROMPT_VERSION,
+        )
 
     directory.mkdir(parents=True, exist_ok=True)
     with lock_run(directory), ExitStack() as processes:
@@ -233,6 +244,8 @@ def run(args):
                             local_complete = processes.enter_context(local_translation.server(
                                 args.llama_server, local_model, args.gpu_layers))
                         reply = local_translation.translate(local_complete, request, enforce_terms=repair)
+                    elif cloud_cfg is not None:
+                        reply = cloud_translation.translate_batch(cloud_cfg, request, kind="subtitle")
                     elif response is not None and response.is_file():
                         reply = subtitles.read(response)
                     else:

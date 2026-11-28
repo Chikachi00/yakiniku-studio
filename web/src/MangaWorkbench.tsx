@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent } from 'react'
 import {
   BookMarked, BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
   CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen, Keyboard, LayoutGrid,
-  Plus, RefreshCw, Save, Search, Type, Upload, X,
+  Plus, RefreshCw, Save, ScanText, Search, Sparkles, Type, Upload, X,
 } from 'lucide-react'
 import { boxPosition, MangaRegionDrawing } from './MangaRegionDrawing'
 import type { MangaBox } from './MangaRegionDrawing'
@@ -174,10 +174,14 @@ export function MangaWorkbench({
   onDraftPendingChange,
   sharedGlossaries = [],
   openProjectRequest = '',
+  cloudTranslationReady = false,
+  cloudModel = '',
 }: {
   onDraftPendingChange: (pending: boolean) => void
   sharedGlossaries?: SharedGlossary[]
   openProjectRequest?: string
+  cloudTranslationReady?: boolean
+  cloudModel?: string
 }) {
   const [library, setLibrary] = useState<MangaLibrary>({ projects: [], pdfs: [], jobs: [], ready: false })
   const [project, setProject] = useState<MangaProject>()
@@ -508,7 +512,7 @@ export function MangaWorkbench({
       setStatus(
         change.action === 'delete' ? '已删除误画框并恢复原图'
           : change.action === 'move' ? '已保存阅读顺序'
-            : '已保存文字框，待确认后嵌字',
+            : '已保存文字框，可点击「识别此框」自动提取日文与译文',
       )
     } catch (e) {
       setError((e as Error).message)
@@ -560,6 +564,44 @@ export function MangaWorkbench({
             syncDraft(remaining)
           }
         }
+      }
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function recognizeRegion(options: { ocr: boolean; translate: boolean; provider: 'local' | 'cloud' }) {
+    if (!project || !currentPage || !selectedRegion || busy || drawing) return
+    setBusy(true)
+    setError('')
+    setStatus('')
+    try {
+      const updated = await mangaApi<PageUpdate & { region: MangaRegion; term_hints?: Record<string, MangaTermHint> }>(
+        `/api/manga/projects/${project.id}/pages/${currentPage.index}/regions/${selectedRegion.id}/recognize`,
+        'POST',
+        {
+          revision: project.revision,
+          ocr: options.ocr,
+          translate: options.translate,
+          direction: draftDir,
+          ja_override: options.ocr ? undefined : draftJa,
+          provider: options.provider,
+        },
+      )
+      const nextRegions = currentPage.regions.map((r) => r.id === updated.region.id ? updated.region : r)
+      commitPageUpdate(project.id, updated, nextRegions)
+      if (updated.term_hints) {
+        setProject((curr) => curr && curr.id === project.id ? { ...curr, term_hints: updated.term_hints } : curr)
+      }
+      syncDraft(updated.region)
+      if (options.ocr) {
+        setStatus(updated.region.ja
+          ? `已识别此框（OCR ${updated.region.confidence} 分）${options.translate ? '并生成译文' : ''}`
+          : '未识别出清晰日文，请手动填写或调整文字框')
+      } else {
+        setStatus(options.provider === 'cloud' ? '已用在线 API 重译此框' : '已用本地模型重译此框')
       }
     } catch (e) {
       setError((e as Error).message)
@@ -1186,6 +1228,20 @@ export function MangaWorkbench({
                       : <span className="manga-pill">未人工确认</span>}
                 </div>
                 <div className="manga-region-tools" role="group" aria-label="文字框操作">
+                  <button type="button" className="mini" title="对当前文字框执行单框 Tesseract OCR 并本地翻译"
+                    onClick={() => void recognizeRegion({ ocr: true, translate: true, provider: 'local' })}>
+                    <ScanText size={12}/> 识别此框
+                  </button>
+                  <button type="button" className="mini" disabled={!draftJa.trim()}
+                    title="使用本地 HY-MT 模型与工程词表重译当前日文"
+                    onClick={() => void recognizeRegion({ ocr: false, translate: true, provider: 'local' })}>
+                    <RefreshCw size={12}/> 本地重译
+                  </button>
+                  {cloudTranslationReady && <button type="button" className="mini" disabled={!draftJa.trim()}
+                    title={`使用在线模型（${cloudModel || 'API'}）带相邻气泡语境重译此框`}
+                    onClick={() => void recognizeRegion({ ocr: false, translate: true, provider: 'cloud' })}>
+                    <Sparkles size={12}/> API 重译
+                  </button>}
                   <button type="button" className="mini" onClick={() => beginDrawing('redraw')}>重画框</button>
                   <button type="button" className="mini" onClick={() => beginDrawing('split')}>拆成两框</button>
                   <button type="button" className="mini" aria-pressed={showMask} onClick={() => { setLeftPane('original'); setShowMask(!showMask) }}>

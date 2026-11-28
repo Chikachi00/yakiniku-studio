@@ -61,6 +61,8 @@ export function SubtitleSearchReplace({
   cues,
   busy,
   localTranslationReady,
+  cloudTranslationReady,
+  cloudModel,
   format,
   onJump,
   onApply,
@@ -70,10 +72,12 @@ export function SubtitleSearchReplace({
   cues: SearchCue[]
   busy: boolean
   localTranslationReady: boolean
+  cloudTranslationReady: boolean
+  cloudModel?: string
   format: (ms: number, fractions?: boolean) => string
   onJump: (cueId: string) => void
-  onApply: (updates: SubtitleReplaceItem[], options: { retranslateAfter: boolean }) => Promise<void>
-  onRetranslate: (ids: string[]) => Promise<void>
+  onApply: (updates: SubtitleReplaceItem[], options: { retranslateAfter: boolean; provider: 'local' | 'cloud' }) => Promise<void>
+  onRetranslate: (ids: string[], provider: 'local' | 'cloud') => Promise<void>
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
@@ -81,7 +85,13 @@ export function SubtitleSearchReplace({
   const [field, setField] = useState<'zh' | 'ja'>('zh')
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [retranslateAfter, setRetranslateAfter] = useState(true)
+  const [provider, setProvider] = useState<'local' | 'cloud'>(() => (!localTranslationReady && cloudTranslationReady ? 'cloud' : 'local'))
   const [excluded, setExcluded] = useState<Set<string>>(() => new Set())
+
+  const canRetranslateAny = localTranslationReady || cloudTranslationReady
+  const effectiveProvider: 'local' | 'cloud' = provider === 'cloud' && cloudTranslationReady
+    ? 'cloud'
+    : localTranslationReady ? 'local' : 'cloud'
 
   const hits = useMemo<MatchHit[]>(() => {
     if (!query) return []
@@ -117,7 +127,7 @@ export function SubtitleSearchReplace({
   const canApply = Boolean(
     !busy && query && selectedHits.length > 0 && selectedHits.some((hit) => hit.before !== hit.after && (field !== 'ja' || hit.after.trim())),
   )
-  const willRetranslate = field === 'ja' && retranslateAfter && localTranslationReady
+  const willRetranslate = field === 'ja' && retranslateAfter && canRetranslateAny
 
   function toggleHit(key: string) {
     setExcluded((prev) => {
@@ -144,7 +154,7 @@ export function SubtitleSearchReplace({
         ...(field === 'zh' ? { zh: hit.after } : { ja: hit.after }),
       }))
     if (!updates.length) return
-    await onApply(updates, { retranslateAfter: willRetranslate })
+    await onApply(updates, { retranslateAfter: willRetranslate, provider: effectiveProvider })
   }
 
   return <section className="manga-search-panel" aria-label="字幕批量查找替换">
@@ -189,10 +199,19 @@ export function SubtitleSearchReplace({
             <strong>共命中 {hits.length} 条字幕</strong>
             <span className="manga-search-selected">已选 {selectedHits.length} 条</span>
           </>}
-        {field === 'ja' && localTranslationReady && (
+        {field === 'ja' && canRetranslateAny && (
           <label className="manga-check sub-retranslate-opt">
             <input type="checkbox" checked={retranslateAfter} onChange={(e) => setRetranslateAfter(e.target.checked)}/>
-            <span>替换日文后立即本地重译已选句子</span>
+            <span>替换日文后立即重译已选句子</span>
+          </label>
+        )}
+        {localTranslationReady && cloudTranslationReady && (
+          <label className="sub-retranslate-opt">
+            <span>重译引擎</span>
+            <select aria-label="重译引擎" value={effectiveProvider} onChange={(e) => setProvider(e.target.value as 'local' | 'cloud')}>
+              <option value="local">本地 HY-MT</option>
+              <option value="cloud">在线 API（{cloudModel || '上下文'}）</option>
+            </select>
           </label>
         )}
       </div>
@@ -200,10 +219,12 @@ export function SubtitleSearchReplace({
         {hits.length > 0 && <button type="button" className="mini" onClick={toggleAll}>
           {allSelected ? <><Square size={13}/> 取消全选</> : <><CheckSquare size={13}/> 全选命中</>}
         </button>}
-        {localTranslationReady && selectedHits.length > 0 && (
+        {canRetranslateAny && selectedHits.length > 0 && (
           <button type="button" className="secondary" disabled={busy}
-            onClick={() => void onRetranslate(selectedHits.map((hit) => hit.cueId))}>
-            <RefreshCw size={13}/> {busy ? '处理中...' : `仅重译已选（${selectedHits.length} 条）`}
+            onClick={() => void onRetranslate(selectedHits.map((hit) => hit.cueId), effectiveProvider)}>
+            <RefreshCw size={13}/> {busy ? '处理中...' : effectiveProvider === 'cloud'
+              ? `API 润色已选（${selectedHits.length} 条）`
+              : `仅重译已选（${selectedHits.length} 条）`}
           </button>
         )}
         <button type="button" className="primary" disabled={!canApply} onClick={() => void submit()}>

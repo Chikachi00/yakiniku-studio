@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, Keyboard, Maximize2, Pause, Play, Plus, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Trash2, Type, Volume2, VolumeX, X } from 'lucide-react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, KeyRound, Keyboard, Maximize2, Pause, Play, Plus, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Sparkles, Trash2, Type, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -25,6 +25,7 @@ import { GlossaryLibrary } from './GlossaryLibrary'
 import type { SharedGlossary } from './GlossaryLibrary'
 import { JobsPanel } from './JobsPanel'
 import { EnvDoctorPanel } from './EnvDoctorPanel'
+import { LlmSettingsDrawer } from './LlmSettingsDrawer'
 
 type Media = { id: string; name: string; audio_only: boolean }
 type Summary = { id: string; media: string | null; name: string; start: number; end: number; model: string; audio_only: boolean; audio_track: number }
@@ -36,7 +37,7 @@ type TermHints = Record<string, { source: string; suggested: string; terms: { ja
 type SemanticHints = Record<string, { kind: string; detail: string; related?: string }[]>
 type DeletedCue = { id: string; start: number; end: number; ja: string; zh: string }
 type Project = Summary & { revision: string; cues: Cue[]; deleted_cues?: DeletedCue[]; candidates: Gap[]; dialogue?: Gap[]; dialogue_scan?: DialogueScan; caption_layout?: CaptionLayout | null; term_hints?: TermHints; semantic?: SemanticHints }
-type Library = { projects: Summary[]; videos: Media[]; jobs: Job[]; local_translation?: boolean; unreadable_audio?: string[]; radio?: RadioCatalog }
+type Library = { projects: Summary[]; videos: Media[]; jobs: Job[]; local_translation?: boolean; cloud_translation?: boolean; cloud_model?: string; unreadable_audio?: string[]; radio?: RadioCatalog }
 type Job = { id: string; project: string; media_name: string; state: 'running' | 'done' | 'error' | 'interrupted';
   label: string; step: number; completed: number; total: number; available: boolean; error?: string }
 type View = 'all' | 'flagged' | 'gaps'
@@ -145,7 +146,7 @@ function App() {
   const [newSeries, setNewSeries] = useState('')
   const [newGlossaryId, setNewGlossaryId] = useState('')
   const [sharedGlossaries, setSharedGlossaries] = useState<SharedGlossary[]>([])
-  const [utilityDrawer, setUtilityDrawer] = useState<'none' | 'glossary' | 'jobs' | 'doctor'>('none')
+  const [utilityDrawer, setUtilityDrawer] = useState<'none' | 'glossary' | 'jobs' | 'doctor' | 'llm'>('none')
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [mangaTargetProject, setMangaTargetProject] = useState<string>('')
   const video = useRef<HTMLVideoElement>(null)
@@ -554,7 +555,7 @@ function App() {
     finally { setBusy(false) }
   }
 
-  async function retranslateCueIds(ids: string[], initialRevision?: string): Promise<number> {
+  async function retranslateCueIds(ids: string[], initialRevision?: string, provider: 'local' | 'cloud' = 'local'): Promise<number> {
     if (!project || !ids.length) return 0
     const firstRev = initialRevision ?? await saveRevision()
     if (!firstRev) return 0
@@ -563,7 +564,7 @@ function App() {
     for (let i = 0; i < ids.length; i += 60) {
       const chunk = ids.slice(i, i + 60)
       const res: { updated: { id: string }[]; project: Project } = await api(
-        `/api/projects/${project.id}/retranslate`, 'POST', { revision: rev, ids: chunk },
+        `/api/projects/${project.id}/retranslate`, 'POST', { revision: rev, ids: chunk, provider },
       )
       rev = res.project.revision
       setProject(res.project)
@@ -572,18 +573,18 @@ function App() {
     return updatedCount
   }
 
-  async function runPartialRetranslate(ids: string[]) {
+  async function runPartialRetranslate(ids: string[], provider: 'local' | 'cloud' = 'local') {
     if (!project || busy || !ids.length) return
     setBusy(true)
     setError('')
     try {
-      const count = await retranslateCueIds(ids)
-      if (count > 0) setStatus(`已局部重译 ${count} 条字幕`)
+      const count = await retranslateCueIds(ids, undefined, provider)
+      if (count > 0) setStatus(provider === 'cloud' ? `已用在线 API 润色 ${count} 条字幕` : `已局部重译 ${count} 条字幕`)
     } catch (e) { setError((e as Error).message) }
     finally { setBusy(false) }
   }
 
-  async function applyBatchReplace(updates: SubtitleReplaceItem[], options: { retranslateAfter: boolean }) {
+  async function applyBatchReplace(updates: SubtitleReplaceItem[], options: { retranslateAfter: boolean; provider: 'local' | 'cloud' }) {
     if (!project || busy || !updates.length) return
     setBusy(true)
     setError('')
@@ -607,9 +608,10 @@ function App() {
         ? { ...curr, ...next, cues: [...changedCues].sort((a, b) => a.start - b.start) }
         : curr)
       setDirty([])
-      if (options.retranslateAfter && library.local_translation) {
-        const count = await retranslateCueIds(updates.map((item) => item.id), next.revision)
-        setStatus(`已批量替换并重译 ${count} 条字幕`)
+      const canUseProvider = options.provider === 'cloud' ? Boolean(library.cloud_translation) : Boolean(library.local_translation)
+      if (options.retranslateAfter && canUseProvider) {
+        const count = await retranslateCueIds(updates.map((item) => item.id), next.revision, options.provider)
+        setStatus(options.provider === 'cloud' ? `已批量替换并用在线 API 润色 ${count} 条字幕` : `已批量替换并重译 ${count} 条字幕`)
       } else {
         setStatus(`已批量替换 ${updates.length} 条字幕并保存`)
       }
@@ -644,6 +646,7 @@ function App() {
         duration: entireAudio ? 60 : Number(values.get('duration')), entire_audio: entireAudio,
         neon: values.get('translation') === 'neon',
         local_translation: values.get('translation') === 'local',
+        cloud_translation: values.get('translation') === 'cloud',
         radio_episode: newSeries ? { series_id: newSeries, number: Number(values.get('episode-number')),
           title: String(values.get('episode-title') || '') } : null,
         glossary_id: newGlossaryId || null,
@@ -862,6 +865,11 @@ function App() {
           onClick={() => setUtilityDrawer((cur) => cur === 'jobs' ? 'none' : 'jobs')}>
           <Activity size={14}/> 任务日志{pendingJobsCount > 0 && <span>{pendingJobsCount}</span>}
         </button>
+        <button type="button" className={utilityDrawer === 'llm' ? 'top-tool on' : 'top-tool'}
+          aria-expanded={utilityDrawer === 'llm'}
+          onClick={() => setUtilityDrawer((cur) => cur === 'llm' ? 'none' : 'llm')}>
+          <KeyRound size={14}/> 模型 API{library.cloud_translation && <span>已连</span>}
+        </button>
         <button type="button" className={utilityDrawer === 'doctor' ? 'top-tool on' : 'top-tool'}
           aria-expanded={utilityDrawer === 'doctor'}
           onClick={() => setUtilityDrawer((cur) => cur === 'doctor' ? 'none' : 'doctor')}>
@@ -870,6 +878,9 @@ function App() {
       </div>
       <div className="mode"><i/> 本地工作区</div>
     </header>
+    {utilityDrawer === 'llm' && <LlmSettingsDrawer
+      onClose={() => setUtilityDrawer('none')}
+      onChanged={(cfg) => setLibrary((curr) => ({ ...curr, cloud_translation: cfg.configured, cloud_model: cfg.configured ? cfg.model : '' }))}/>}
     {utilityDrawer === 'doctor' && <EnvDoctorPanel onClose={() => setUtilityDrawer('none')}/>}
     {utilityDrawer === 'glossary' && <GlossaryLibrary
       onClose={() => setUtilityDrawer('none')}
@@ -894,6 +905,8 @@ function App() {
       onDraftPendingChange={setMangaDraftPending}
       sharedGlossaries={sharedGlossaries}
       openProjectRequest={mangaTargetProject}
+      cloudTranslationReady={Boolean(library.cloud_translation)}
+      cloudModel={library.cloud_model}
     /> : <><div className="shell">
       <aside className="sidebar">
         <div className="library-heading"><h2>字幕工程</h2><span>{library.projects.length}</span></div>
@@ -1051,13 +1064,15 @@ function App() {
               cues={project.cues}
               busy={busy || projectLocked}
               localTranslationReady={Boolean(library.local_translation)}
+              cloudTranslationReady={Boolean(library.cloud_translation)}
+              cloudModel={library.cloud_model}
               format={time}
               onJump={(cueId) => {
                 const target = project.cues.find((c) => c.id === cueId)
                 if (target) openCueForReview(target)
               }}
               onApply={(updates, options) => applyBatchReplace(updates, options)}
-              onRetranslate={(ids) => runPartialRetranslate(ids)}
+              onRetranslate={(ids, provider) => runPartialRetranslate(ids, provider)}
               onClose={() => setSearchReplaceOpen(false)}
             />}
             <div className="workgrid" aria-busy={loading}>
@@ -1194,7 +1209,10 @@ function App() {
                         onClick={() => void beginSplit(current)}><Scissors size={13}/> 拆分</button>
                       {library.local_translation && <button className="mini" disabled={busy || projectLocked}
                         title="用本地 HY-MT 模型与词表重新翻译这一条的日文"
-                        onClick={() => void runPartialRetranslate([current.id])}><RefreshCw size={12}/> 局部重译</button>}
+                        onClick={() => void runPartialRetranslate([current.id], 'local')}><RefreshCw size={12}/> 局部重译</button>}
+                      {library.cloud_translation && <button className="mini" disabled={busy || projectLocked}
+                        title={`用在线模型（${library.cloud_model || 'API'}）带前后 5 句上下文润色此句`}
+                        onClick={() => void runPartialRetranslate([current.id], 'cloud')}><Sparkles size={12}/> API 润色</button>}
                       <button className="mini" disabled={busy || projectLocked || !nextCueInOrder}
                         title={nextCueInOrder ? `与下一句（${time(nextCueInOrder.start)}）合并` : '已是最后一条字幕'}
                         onClick={() => nextCueInOrder && void mergeCueWithNext(current, nextCueInOrder)}><GitMerge size={13}/> 合并下句</button>
@@ -1329,10 +1347,13 @@ function App() {
             {sharedGlossaries.map((item) => <option key={item.id} value={item.id}>{item.name}（{item.count} 条）</option>)}
           </select>
         </label>}
-        <label>翻译方式<select key={String(library.local_translation)} name="translation"
-          defaultValue={library.local_translation ? 'local' : 'none'}>
+        <label>翻译方式<select key={`${library.local_translation}-${library.cloud_translation}`} name="translation"
+          defaultValue={library.local_translation ? 'local' : library.cloud_translation ? 'cloud' : 'none'}>
           <option value="local" disabled={!library.local_translation}>
-            {library.local_translation ? '本地翻译并导出双语字幕' : '本地翻译（尚未安装模型）'}
+            {library.local_translation ? '本地翻译并导出双语字幕（离线 HY-MT）' : '本地翻译（尚未安装模型）'}
+          </option>
+          <option value="cloud" disabled={!library.cloud_translation}>
+            {library.cloud_translation ? `在线 API 上下文翻译（${library.cloud_model || '已配置'}）` : '在线 API 上下文翻译（请先在顶栏配置模型 API）'}
           </option>
           <option value="none">仅生成日语底稿</option>
           <option value="neon">Neon 翻译（发送日文、时间码和命中词表）</option>

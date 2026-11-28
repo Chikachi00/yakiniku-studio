@@ -772,3 +772,16 @@
 
 - 完成 `v1.2.0` 发布前全量复检：后端单元测试 **120/120 通过**（`6.27s`），`.\doctor.ps1 --strict` 全部 **17/17 OK**，前端 `tsc --noEmit && vite build` 零报错通过，HTTP 冒烟覆盖 `/`、`/api/diagnostics`、`/api/library`、`/api/glossaries`、`/api/jobs`、`/api/manga/library`、视频 `GET /api/projects/{id}` 与 `/burn-video`、音频 `/share-video` 全部 200 OK。
 - 全面同步 [README.md](README.md)、[PRODUCT.md](PRODUCT.md) 与 [DESIGN.md](DESIGN.md) 至 `v1.1 + v1.2` 最新能力基线，正式封板打标 **`v1.2.0`** 并推送 `main` 与全部标签（`v1.0.0`、`v1.1.0`、`v1.2.0`）至 GitHub。
+
+
+## 75. 2026-11-28 P1-4 与 P1-5：自带 API Key 在线大模型翻译通道 + 漫画单框局部 OCR 与重译
+
+- **可选在线大模型 API 翻译/润色通道（P1-4）**（[cloud_translation.py](cloud_translation.py)、[batch_translation.py](batch_translation.py)、[subtitles.py](subtitles.py)、[studio_web.py](studio_web.py)、[LlmSettingsDrawer.tsx](web/src/LlmSettingsDrawer.tsx)、[SubtitleSearchReplace.tsx](web/src/SubtitleSearchReplace.tsx)、[main.tsx](web/src/main.tsx)）：
+  - 保持本地离线 `HY-MT1.5-1.8B` 为零门槛默认；新增纯标准库 `cloud_translation.py`，支持 OpenAI 兼容接口（OpenAI / DeepSeek / 通义千问 DashScope / 自定义）与 Google Gemini API，配置落盘于 Git 忽略的 `data/cache/llm-api.json`，前端只展示脱敏提示（`sk-***xxxx`），支持快捷预设、连接测试与清空配置。
+  - 新增 `GET / PUT / DELETE /api/llm-config` 与 `POST /api/llm-config/test`；`POST /api/projects/{project}/retranslate` 新增 `provider: "local" | "cloud"`（在线模式自动附带前后各 5 句只读上下文与工程词表，每批最多 12 句并严格校验返回 ID）。
+  - `batch_translation.py` 与 `subtitles.py` 新增 `--cloud-config` 通道（`run.json` 绝不写入明文 `api_key`，完整复用 `accepted/*.json` 断点续跑）；新建字幕工程弹窗同步开放「在线 API 上下文翻译」选项。
+- **漫画单框局部 OCR + 重译（P1-5）**（[manga.py](manga.py)、[manga_web.py](manga_web.py)、[MangaWorkbench.tsx](web/src/MangaWorkbench.tsx)）：
+  - 新增 `manga.ocr_and_translate_region()` 与 `POST /api/manga/projects/{project_id}/pages/{page_index}/regions/{region_id}/recognize`（带独立 `recognize_lock` 与 `revision` 乐观锁），支持手动画框/拆框后一键「识别此框」（单框裁剪预处理 + 浅色字反相 + Node `manga_ocr/worker.mjs` 单框 Tesseract OCR + 本地 HY-MT 翻译 + 工程词表纠偏与语义检查），以及改日文后免先保存直接点击「本地重译」或「API 重译」（`ja_override`）。
+- **验收与回归**：
+  - 新增 [tests/test_cloud_translation.py](tests/test_cloud_translation.py)（配置校验/脱敏/URL 限制、OpenAI/Gemini JSON 解析、前后 5 句上下文窗口、`batch_translation` 断点续跑且 `run.json` 无密钥泄露、`/api/llm-config` 与云端 `/retranslate` 路由）及 [tests/test_manga_workbench.py](tests/test_manga_workbench.py) 单框 `/recognize` 单测；全量后端测试 **126/126 通过**（`5.76s`），前端 `tsc --noEmit && vite build` 通过（`2.03s`）。
+  - 在真实 56 页漫画 `black-jack-v1-round1` 隔离副本上实测手动画框 → 真实调用 Node `manga_ocr/worker.mjs` + 本地 `HY-MT1.5-1.8B` 单框 `/recognize`：总耗时 **`5.29 秒`**（OCR 87 分，产出自然简中译文且第 2 页逐字节未变）；并借由实测及时将单框本地翻译切换为无上下文漂移的 `local_translation.translate(..., kind="manga")`。

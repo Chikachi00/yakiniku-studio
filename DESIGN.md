@@ -65,6 +65,7 @@ flowchart LR
 | `subtitles.py` | 字幕 CLI 与核心转写/导出引擎，含 >30 分钟素材 5 分钟分块转写、`dedupe_chunk_cues()` 接缝去重与单调重编号、SRT/ASS 生成及 Neon 审校 |
 | `audio_media.py` | 基于 FFmpeg 实测解码的音频/视频探测、时长读取、试听 M4A 缓存与音频波形峰值采样 |
 | `local_translation.py` | 管理 `llama-server.exe` 本地环回进程与 Hy-MT1.5-1.8B 推理协议、GPU/CPU 回退、单句/批量局部重译及高频口语误译守护规则（含 `結構 → 结构/构造`） |
+| `cloud_translation.py` | 可选自带 API Key 在线大模型翻译通道（OpenAI 兼容 & Google Gemini API），密钥脱敏存储于 `data/cache/llm-api.json`，支持连通性测试、带前后 5 句上下文的字幕批量润色与漫画单框重译 |
 | `batch_translation.py` | 分批翻译调度器与检查点状态机（`requests/` → `accepted/` → `translated/`），支持本地模型、手动回填与 Gemini API 三种模式 |
 | `dialogue_review.py` | 音频工程「对白疑点」独立分析（Kotoba 复识分歧、疑似接话/叠话），输出只读参考标记，不覆盖译稿 |
 | `speaker_cluster.py` | 零额外模型依赖的离线声学说话人聚类辅助（FFmpeg 16 kHz PCM + NumPy MFCC/基频 K-means++），生成候选分组与代表句供回听确认与批量角色映射 |
@@ -103,6 +104,7 @@ flowchart LR
 | `GlossaryLibrary.tsx` | 顶栏跨工程通用术语库抽屉：支持新建/编辑/删除可复用作品词表，供字幕工程与漫画工程联动选用 |
 | `JobsPanel.tsx` | 顶栏统一后台任务队列与诊断日志抽屉：合并展示字幕与漫画任务进度、阶段日志、stderr 尾段复制、续跑与工程直达 |
 | `EnvDoctorPanel.tsx` | 顶栏只读环境自检抽屉：展示 Python / FFmpeg / 模型 / GPU / 字体就绪状态与修复指引 |
+| `LlmSettingsDrawer.tsx` | 顶栏可选在线模型 API 配置抽屉：OpenAI 兼容 / Gemini 预设、脱敏密钥保存、连通性测试与清除 |
 
 ---
 

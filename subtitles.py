@@ -827,6 +827,7 @@ def main():
     provider.add_argument("--gemini", nargs="?", const=batch_translation.DEFAULT_MODEL, metavar="MODEL",
                           help="Translate via the Gemini API (default model: %(const)s)")
     provider.add_argument("--local-model", type=Path, help="Translate locally with a Hy-MT GGUF model")
+    provider.add_argument("--cloud-config", type=Path, help="JSON config for OpenAI-compatible or Gemini API translation")
     batch.add_argument("--llama-server", type=Path, help="Local llama.cpp server executable for --local-model")
     batch.add_argument("--gpu-layers", default="auto", help="Model layers to offload or 0 for CPU only")
     batch.add_argument("--repair", action="store_true", help="Apply confirmed gaps and glossary aliases to the draft")

@@ -923,6 +923,156 @@ def apply_region_edit(region, *, ja=None, zh=None, enabled=None, direction=None,
     return region
 
 
+def ocr_and_translate_region(
+    folder, project, page_index, region_id, *,
+    cache, tessdata, node, gpu_layers="auto", glossary=(),
+    direction=None, ocr=True, translate=True, ja_override=None,
+    translate_provider="local", cloud_config=None,
+):
+    """Run targeted single-region OCR and/or translation without touching other bubbles."""
+    import cloud_translation
+
+    folder = Path(folder)
+    pages = project.get("pages", [])
+    if not (1 <= page_index <= len(pages)):
+        raise ValueError("页码超出范围。")
+    page = pages[page_index - 1]
+    regions = page.get("regions", [])
+    idx = next((i for i, item in enumerate(regions) if item.get("id") == region_id), None)
+    if idx is None:
+        raise ValueError("找不到指定的气泡区域。")
+    region = regions[idx]
+    dir_used = direction or region.get("direction") or "vertical"
+    if dir_used not in ("vertical", "horizontal"):
+        raise ValueError("文字方向仅支持 vertical 或 horizontal。")
+
+    ja_text = region.get("ja", "")
+    confidence = region.get("confidence", 0)
+    ja_raw_ocr = region.get("ja_raw_ocr")
+    ja_primary_ocr = region.get("ja_primary_ocr")
+    ja_ocr = region.get("ja_ocr")
+
+    if ocr:
+        tessdata = Path(tessdata)
+        for lang in ("jpn", "jpn_vert"):
+            if not (tessdata / f"{lang}.traineddata").is_file():
+                raise ValueError(f"缺少 {lang}.traineddata，无法运行单框 OCR。")
+        orig_path = folder / f"{page_index:03}/original.png"
+        if not orig_path.is_file():
+            raise ValueError("找不到该页原图，无法运行单框 OCR。")
+        box = region.get("box")
+        if not isinstance(box, list) or len(box) != 4:
+            raise ValueError("该气泡缺少有效的坐标框。")
+        x0, y0, x1, y1 = [int(v) for v in box]
+        with Image.open(orig_path) as raw:
+            image_rgb = np.array(raw.convert("RGB"))
+        crop_rgb = image_rgb[max(0, y0):max(0, y1), max(0, x0):max(0, x1)]
+        if crop_rgb.size == 0:
+            raise ValueError("文字框区域为空，无法识别。")
+        gray = cv2.cvtColor(crop_rgb, cv2.COLOR_RGB2GRAY)
+        if region.get("manual_mask") == "light":
+            prep = 255 - gray
+        else:
+            mask_path = folder / f"{page_index:03}/mask-{region_id}.png"
+            prep = gray
+            if mask_path.is_file():
+                with Image.open(mask_path) as m_img:
+                    erasure = np.array(m_img.convert("L"))
+                if erasure.shape == gray.shape:
+                    clean_gray, text_ink = _extract_bubble_ink(image_rgb, box, erasure)
+                    if clean_gray is not None and text_ink is not None and np.any(text_ink):
+                        prep = clean_gray
+        pad = cv2.copyMakeBorder(prep, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+        if min(pad.shape[:2]) < 120:
+            pad = cv2.resize(pad, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+
+        with TemporaryDirectory(prefix="manga-box-ocr-") as scratch:
+            scratch_path = Path(scratch)
+            crop_path = scratch_path / f"{region_id}.png"
+            Image.fromarray(pad).save(crop_path)
+            req_path = scratch_path / "ocr.json"
+            single_line = dir_used == "horizontal" and pad.shape[1] >= 3 * pad.shape[0]
+            subtitles.save(req_path, [dict(id=region_id, image=str(crop_path), direction=dir_used, singleLine=single_line)])
+            command = [node, str(ROOT / "manga_ocr/worker.mjs"), str(req_path), str(tessdata.resolve())]
+            raw_out = subprocess.check_output(command, encoding="utf-8", timeout=60)
+            ocr_rows = json.loads(raw_out)
+        if not ocr_rows:
+            raise ValueError("单框 OCR 未返回结果。")
+        first = ocr_rows[0]
+        raw_text = " ".join(str(first.get("text") or "").split())
+        cleaned = normalize_ocr(str(first.get("text") or ""))
+        confidence = int(round(float(first.get("confidence") or 0)))
+        ja_primary_ocr = cleaned
+        ja_raw_ocr = raw_text if raw_text != cleaned else None
+        ja_text = cleaned
+        if glossary and ja_text:
+            corrected, changes = local_correction(ja_text, glossary)
+            if changes:
+                ja_ocr = ja_text
+                ja_text = corrected
+    else:
+        ja_text = (ja_override if ja_override is not None else region.get("ja", "")).strip()
+        if not ja_text:
+            raise ValueError("请先识别或填写日文原文，再执行翻译。")
+
+    zh_text = region.get("zh", "")
+    note = ""
+    needs_review = ""
+    if translate and ja_text:
+        prev_ja = regions[idx - 1].get("ja", "") if idx > 0 else ""
+        next_ja = regions[idx + 1].get("ja", "") if idx + 1 < len(regions) else ""
+        if translate_provider == "cloud":
+            if not cloud_config:
+                raise ValueError("请先在顶栏「模型 API」中配置在线翻译接口与密钥。")
+            ctx = []
+            if prev_ja.strip():
+                ctx.append(dict(id="prev", ja=prev_ja.strip()))
+            if next_ja.strip():
+                ctx.append(dict(id="next", ja=next_ja.strip()))
+            req = dict(
+                request_id=f"manga-box-{region_id}",
+                cues=[dict(id=region_id, ja=ja_text)],
+                context=ctx,
+                glossary=list(glossary),
+            )
+            reply = cloud_translation.translate_batch(cloud_config, req, kind="manga")["cues"][0]
+            zh_text = reply["zh"]
+            note = reply.get("note", "").strip()
+        else:
+            binary, model = local_translation.installed_paths(Path(cache))
+            if not (binary.is_file() and model.is_file()):
+                raise ValueError("本地翻译模型或运行程序尚未安装。")
+            with local_translation.server(binary, model, gpu_layers) as complete:
+                reply = local_translation.translate(
+                    complete,
+                    dict(request_id=f"manga-box-{region_id}", cues=[dict(id=region_id, ja=ja_text)], context=[], glossary=list(glossary)),
+                    enforce_terms=bool(glossary),
+                    kind="manga",
+                )["cues"][0]
+            zh_text = reply["zh"]
+            note = reply.get("note", "").strip()
+        issues = semantic_review.manga_semantic_issues(ja_text, zh_text)
+        if issues:
+            reason = issues[0][1]
+            needs_review = f"{note} {reason}".strip() if note else reason
+        elif note:
+            needs_review = note
+    elif ocr and not ja_text:
+        needs_review = "单框 OCR 未识别到清晰日文，请手动填写或调整文字框。"
+
+    return {
+        "ja": ja_text,
+        "zh": zh_text,
+        "confidence": confidence,
+        "direction": dir_used,
+        "note": note,
+        "needs_review": needs_review,
+        "ja_raw_ocr": ja_raw_ocr,
+        "ja_primary_ocr": ja_primary_ocr,
+        "ja_ocr": ja_ocr,
+    }
+
+
 def edit_layout(folder, project, page_index, action, *, boxes=(), region_id=None, ink="dark", position=None):
     """Apply a geometry edit to one page and return the masks to publish with it."""
     page = project["pages"][page_index - 1]
