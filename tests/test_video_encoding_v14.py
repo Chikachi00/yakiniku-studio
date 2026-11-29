@@ -4,13 +4,15 @@ from pathlib import Path
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 import burn_video
-import caption_layout
 import share_video
 import studio_web
 import subtitles
@@ -137,6 +139,14 @@ class VideoEncodingV14Tests(unittest.TestCase):
             mp4 = client.post("/api/projects/vdemo/burn-video/softsub", json={"settings": burn_cfg, "container": "mp4"})
             self.assertEqual(mp4.status_code, 200)
             self.assertGreater(len(mp4.content), 1000)
+            for response, extension, codec in ((mkv, "mkv", "ass"), (mp4, "mp4", "mov_text")):
+                media = root / f"softsub.{extension}"
+                media.write_bytes(response.content)
+                probe = subprocess.run(
+                    [ffmpeg, "-hide_banner", "-i", str(media)],
+                    capture_output=True, text=True, errors="replace", timeout=10,
+                )
+                self.assertIn(f"Subtitle: {codec}", probe.stderr)
 
             # Save series template on ep1 with dynamic_wave + progress_bar
             ep1_cfg = client.get("/api/projects/ep1/share-video").json()
@@ -160,25 +170,84 @@ class VideoEncodingV14Tests(unittest.TestCase):
             self.assertTrue(ep2_cfg["settings"]["progress_bar"])
             self.assertEqual(ep2_cfg["settings"]["title"], "第二集")
 
-            # Real FFmpeg render with dynamic_wave + progress_bar
-            settings_obj = share_video.Settings(**s1_settings)
-            rows = [{"id": "u0001", "start_ms": 200, "end_ms": 1600, "ja": "ラジオテスト", "zh": "广播剧测试", "speaker": ""}]
-            source_obj = subtitles.read(aproj1 / "source.ja.json")
-            layout = caption_layout.default_audio_layout()
-            timeline, active_layers = share_video.build_timeline(rows, source_obj, settings_obj, layout)
-            base = share_video.base_image(
-                settings_obj, aproj1 / "share-video", "第一集", "测试广播剧", [200] * 32,
-                has_layers=bool(active_layers), for_render=True,
-            )
+            share_url = "/api/projects/ep1/share-video"
+            burn_url = "/api/projects/vdemo/burn-video"
+
+            def wait_for_render(url):
+                deadline = monotonic() + 25
+                while monotonic() < deadline:
+                    status = client.get(f"{url}/status")
+                    self.assertEqual(status.status_code, 200)
+                    job = status.json()
+                    if job["state"] != "running":
+                        self.assertEqual(job["state"], "done", job)
+                        return job
+                    sleep(0.05)
+                self.fail(f"Render timed out: {url}")
+
+            # An on-disk running record with no worker is reported as interrupted.
+            subtitles.save(aproj1 / "share-video/latest.json", {"id": "000000000000", "state": "running"})
+            subtitles.save(vproj / "burn-video/latest.json", {"id": "000000000000", "state": "running"})
+            self.assertEqual(client.get(f"{share_url}/status").json()["error"], "导出已中断，可以重新导出。")
+            self.assertEqual(client.get(f"{burn_url}/status").json()["error"], "压制已中断，可以重新压制。")
+
+            # Keep one export in progress long enough to check status and cross-route exclusion.
+            entered = Event()
+            release = Event()
             seen_progress = []
-            out_dir = root / "render-out"
-            out_dir.mkdir()
-            out_mp4 = share_video.render(
-                ffmpeg, sample_wav, 0, source_obj, settings_obj, timeline, active_layers, base, out_dir,
-                on_progress=lambda pct, eta: seen_progress.append(pct),
-            )
-            self.assertTrue(out_mp4.is_file() and out_mp4.stat().st_size > 2000)
-            self.assertTrue(any(p == 100 for p in seen_progress))
+            real_render = share_video.render
+
+            def gated_render(*args, on_progress, **kwargs):
+                on_progress(25, 2)
+                entered.set()
+                if not release.wait(timeout=10):
+                    raise TimeoutError("Waiting for progress assertions")
+
+                def observe(percent, eta):
+                    seen_progress.append(percent)
+                    on_progress(percent, eta)
+
+                return real_render(*args, on_progress=observe, **kwargs)
+
+            for aspect, dimensions in (("9:16", (1080, 1920)), ("16:9", (1280, 720))):
+                settings = dict(s1_settings, aspect=aspect)
+                preview = client.post(f"{share_url}/preview", json={"settings": settings, "at_ms": 700})
+                self.assertEqual(preview.status_code, 200)
+                with Image.open(io.BytesIO(preview.content)) as still:
+                    self.assertEqual(still.size, dimensions)
+                if aspect == "9:16":
+                    with patch.object(share_video, "render", side_effect=gated_render):
+                        try:
+                            started = client.post(f"{share_url}/render", json=settings)
+                            self.assertEqual(started.status_code, 202)
+                            self.assertTrue(entered.wait(timeout=10))
+                            status = client.get(f"{share_url}/status").json()
+                            self.assertEqual((status["progress_pct"], status["eta_seconds"]), (25, 2))
+                            self.assertEqual(client.post(f"{burn_url}/render", json=burn_cfg).status_code, 409)
+                            self.assertEqual(client.delete("/api/projects/vdemo").status_code, 409)
+                        finally:
+                            release.set()
+                        job = wait_for_render(share_url)
+                    self.assertIn(100, seen_progress)
+                else:
+                    self.assertEqual(client.post(f"{share_url}/render", json=settings).status_code, 202)
+                    job = wait_for_render(share_url)
+                self.assertEqual(job["aspect"], aspect)
+                result_url = f"{share_url}/results/{job['id']}"
+                self.assertEqual(client.get(f"{result_url}/video.mp4").status_code, 200)
+                self.assertIn("广播剧测试", client.get(f"{result_url}/captions.srt").text)
+                path = aproj1 / "share-video/renders" / job["id"] / "video.mp4"
+                self.assertEqual(burn_video.video_dimensions(ffmpeg, path), dimensions)
+
+            self.assertEqual(client.post(f"{burn_url}/render", json=burn_cfg).status_code, 202)
+            burned = wait_for_render(burn_url)
+            result_url = f"{burn_url}/results/{burned['id']}"
+            download = client.get(f"{result_url}/video.mp4?download=true")
+            self.assertEqual(download.status_code, 200)
+            self.assertIn('filename="video.mp4"', download.headers["content-disposition"])
+            self.assertIn("测试字幕", client.get(f"{result_url}/ja-zh.ass").text)
+            path = vproj / "burn-video/renders" / burned["id"] / "video.mp4"
+            self.assertEqual(burn_video.video_dimensions(ffmpeg, path), (320, 180))
 
 
 if __name__ == "__main__":

@@ -92,23 +92,12 @@
 
 ---
 
-## 三、常见输出文件说明
+## 三、找到本地工程
 
-### 字幕工程目录（`data/output/subtitles/<工程名>/`）
+- 字幕工程保存在 `data/output/subtitles/`。网页保存的修订稿在工程的 `web-edits/` 中，日文、简中和双语字幕可从工作台导出。
+- 漫画工程保存在 `data/output/manga/`。需要继续校对时，使用「导出整册」下载带文字层的工程 ZIP。
 
-- `source.ja.json` / `source.ja.srt`：原始日语转写结果（含句子 ID、毫秒时间码、词级时间、模型与来源素材名）。
-- `translation.json`：可编辑译稿（`ja_edit` 存修订日文、`zh` 存简中、`note` 记疑点）。
-- `web-edits/`：网页工作台保存的修订与导出缓存。
-- `caption-layout.json`：字幕样式、图层位置与观前说明配置。
-- `burn-video/`：视频工程硬压成品配置及最新压制 MP4 / ASS 归档。
-- `speaker-clusters.json`：音频工程离线说话人聚类候选分组缓存。
-- `ja.srt` / `zh-Hans.srt` / `ja-zh.srt` / `ja-zh.ass`：导出的日文、纯简中及双语字幕。
-
-### 漫画工程目录（`data/output/manga/<工程名>/`）
-
-- `pages.json`：全册页面、气泡框坐标、阅读顺序、日文/译文与样式配置。
-- `original.png` / `clean.png` / `translated.png`：每页的原图、清字图与嵌字成品图。
-- `render-status.json`：渲染与安全区检查状态记录。
+工程内每个文件的用途见[工程目录与文件格式](DESIGN.md#2-核心数据流与文件契约)。
 
 ---
 

@@ -16,7 +16,7 @@ flowchart LR
     end
 
     subgraph API["本地 FastAPI 服务 (127.0.0.1:8765)"]
-        SubAPI["studio_web.py\n字幕 / 媒体 / 词表 / 分享视频 API"]
+        SubAPI["studio_web.py / video_export_web.py\n字幕 / 媒体 / 词表 / 视频导出 API"]
         MangaAPI["manga_web.py\n漫画库 / 页面 / 框编辑 / 样式 API"]
         JobMgr["web_jobs.py\n任务注册与断电恢复"]
     end
@@ -26,7 +26,7 @@ flowchart LR
         Recheck["dialogue_review.py / overlap_review.py\nKotoba 复识 & pyannote 叠话"]
         Trans["batch_translation.py / local_translation.py\nHy-MT 分批落盘 & 断点续跑"]
         Review["semantic_review.py / subtitle_repair.py\nmanual_review.py / cue_split.py"]
-        Export["caption_layout.py / share_video.py\nASS 样式 & 720p MP4 渲染"]
+        Export["caption_layout.py / share_video.py / burn_video.py\nASS 样式、MP4 渲染与软字幕封装"]
         MangaCore["manga.py\n气泡检测 / OCR / 翻译 / 保守嵌字"]
     end
 
@@ -57,7 +57,8 @@ flowchart LR
 
 | 模块 | 职责说明 |
 | --- | --- |
-| `studio_web.py` | 主 FastAPI 应用入口，托管前端静态资源，提供字幕工程库、流式媒体播放、波形提取、编辑保存、导出、分集/词表、分享视频及异步任务调度 API |
+| `studio_web.py` | 主 FastAPI 应用入口，托管前端静态资源并注册字幕工程、媒体、波形、词表和后台任务路由 |
+| `video_export_web.py` | 注册音频分享、视频硬压与软字幕封装路由，共用压制队列、进度和结果发布 |
 | `manga_web.py` | 挂载到主应用的漫画子路由，管理漫画 PDF 上传、后台构建任务、页面图/掩码图读取、框坐标与阅读顺序更新、样式预览、整册重嵌与 PDF/ZIP 导出 |
 | `web_jobs.py` | 轻量级 `JobStore`：持久化异步任务状态并在服务重启时将残留 `running` 回收为 `interrupted`，支持网页端一键续跑 |
 | `env_doctor.py` | 纯 Python 标准库环境体检与路径安全解析模块（供 `doctor.ps1`、`studio_web.py`、`manga_web.py` 复用）：检测 Python / FFmpeg `libx264` / Node / 依赖 / 前端构建 / GGUF 与 Whisper 模型 / GPU 与字体，并对缺失或跨机失效的 `runtime.json` 路径执行安全回退 |
@@ -96,6 +97,7 @@ flowchart LR
 | `EpisodeEditor.tsx` / `SeriesGlossary.tsx` | 音频系列/分集设置与系列词表行内编辑面板 |
 | `ShareVideo.tsx` | 音频分享视频 16:9/9:16 双画幅与片段/整集切换、封面上传、实时预览 Scrub 条与异步压制下载 |
 | `BurnVideo.tsx` | 视频工程硬压成品面板：片段试压/全片压制切换、播放头取时、字幕轨道/层开关、CRF 画质档位、成片回看与 MP4/ASS 下载 |
+| `http.ts` | 分享与硬压面板共用的 HTTP 检查与 JSON 请求构造，支持请求取消和二进制响应 |
 | `SubtitleSearchReplace.tsx` | 字幕跨句批量查找替换面板：日/中范围搜索、差异高亮预览、逐条勾选批量保存及替换日文后一键局部重译 |
 | `SpeakerClusterPanel.tsx` | 音频离线说话人聚类辅助面板：候选分组、代表句回听与定位、批量角色映射 |
 | `GeminiReview.tsx` | 免 API Key Gemini 校对材料包导出、JSON 粘贴预览与选择性采纳 |
@@ -133,6 +135,8 @@ flowchart LR
 └── share-video/            # 分享视频配置、上传封面与最新导出 MP4 / 零起点 SRT
 ```
 
+字幕导出文件为 `ja.srt`（日文）、`zh-Hans.srt`（简中）、`ja-zh.srt`（双语）和 `ja-zh.ass`（带样式的双语）。
+
 关键工程约束：
 - **字幕 ID 贯通全链路**：`u0001` 等 ID 绑定源稿、修订稿、审校建议、拆分来源与语义告警，避免时间微调导致关联错位。
 - **长素材接缝处理**：>30 分钟素材按 5 分钟分块转写后，由 `dedupe_chunk_cues()` 按 `(start_ms, end_ms)` 排序、移除被包含/重叠的重复段、利用词级时间戳裁掉跨缝重复前缀，并重排单调 ID。
@@ -143,13 +147,16 @@ flowchart LR
 ```text
 <project>/
 ├── pages.json              # 全册结构（页面尺寸、style 整册字体配置、各页 regions 坐标/阅读顺序/OCR 溯源/审校状态）
-├── render-status.json      # 渲染状态汇总（嵌字数、超安全区数、拦截数、漏框数）
-├── pages/<page>/
-│   ├── original.png        # 原始日文页
-│   ├── clean.png           # 清字修复后的底图
-│   └── translated.png      # 最终嵌字成品页
-└── exports/                # 整册 PDF 与可重新解压续校的 ZIP
+├── render-status.json      # 渲染拦截记录
+├── review-queue.json       # 待复核条目与计数
+└── 001/                    # 逐页目录，后续为 002/、003/ 等
+    ├── original.png        # 原始日文页
+    ├── clean.png           # 清字修复后的底图
+    ├── mask-<id>.png       # 对应气泡的清字掩码
+    └── translated.png      # 最终嵌字成品页
 ```
+
+PDF 和工程 ZIP 在导出时生成，由浏览器下载。
 
 关键安全兜底逻辑：
 - 保留 OCR 溯源字段（`ja_raw_ocr`、`ja_primary_ocr`、`ja_recheck`）与初始译文（`zh_initial`），便于审校时追溯误译源头。
@@ -168,6 +175,7 @@ flowchart LR
 | **音频辅助能力** | `GET /api/projects/{p}/waveform`、`POST/GET /api/projects/{p}/dialogue-review`、`GET /api/projects/{p}/split-hints/{id}`、`POST /api/projects/{p}/split` | 波形峰值、对白疑点异步扫描、词级拆分候选与执行拆分 |
 | **系列与词表** | `PUT /api/projects/{p}/radio-episode`、`GET/PUT /api/radio-series/{s}/glossary`、`GET /api/projects/{p}/term-hints` | 分集归属、系列词表读写、按句术语命中建议 |
 | **分享视频** | `GET/PUT /api/projects/{p}/share-video`、`POST .../cover`、`POST .../preview`、`POST .../render`、`GET .../status` | 配置读写、封面上传、单帧预览图生成、异步 MP4 压制与下载 |
+| **视频硬压与软封** | `GET/PUT /api/projects/{p}/burn-video`、`POST .../render`、`GET .../status`、`POST .../softsub` | 硬字幕 MP4、进度查询与 MKV/MP4 软字幕下载 |
 | **Gemini 校对包** | `POST /api/projects/{p}/gemini-review/packet`、`POST .../import` | 打包单句/候选音频帧材料，校验并预览导入结果 |
 | **漫画工作台** | `GET /api/manga/library`、`POST /api/manga/upload`、`POST /api/manga/projects`、`GET /api/manga/jobs/{id}` | 漫画库枚举、PDF 上传与异步构建任务 |
 | **漫画逐页编辑与样式** | `GET /api/manga/projects/{p}`、`PUT .../pages/{i}/layout`、`PUT .../regions/{r}`、`POST .../batch-replace`、`POST .../render`、`POST .../style-preview`、`PUT .../style`、`GET .../export/{kind}` | 页面/原图/成品/掩码读取、画框与顺序更新、单框保存与跨页批量替换（仅原子重嵌受影响页）、气泡样式实时预览、整册重嵌与 PDF/ZIP 下载 |

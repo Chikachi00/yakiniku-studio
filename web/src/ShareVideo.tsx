@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { Download, Play, Type } from 'lucide-react'
 import type { CaptionLayout } from './CaptionSettings'
+import { checkedRequest, jsonRequest as json } from './http'
 
 type Settings = {
   aspect: '16:9' | '9:16'
@@ -31,18 +32,7 @@ type Props = {
   listen: (start: number, end: number) => void
 }
 
-async function checked(url: string, init?: RequestInit) {
-  const response = await fetch(url, init)
-  if (!response.ok) {
-    const content = await response.json().catch(() => ({}))
-    throw new Error(typeof content.detail === 'string' ? content.detail : '操作失败，请检查选段后重试。')
-  }
-  return response
-}
-
-const json = (method: string, body: unknown, signal?: AbortSignal): RequestInit => ({
-  method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
-})
+const checked = (url: string, init?: RequestInit) => checkedRequest(url, init, '操作失败，请检查选段后重试。')
 
 const MAX_CLIP_MS = 180_000
 const MAX_FULL_MS = 7_200_000
