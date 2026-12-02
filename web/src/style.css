@@ -967,3 +967,42 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
 }
 .share-series-template > span { color: var(--muted); font-weight: 600 }
 .share-series-actions { display: flex; gap: 6px }
+
+.scene-badge { border-radius: 99px; font-weight: 650 }
+.scene-badge.live, .live-btn, .lyric-on {
+  background: var(--lavender-soft); color: var(--lavender-ink); border-color: var(--lavender-edge);
+}
+.cue-lyric-badge {
+  display: inline-flex; align-items: center; justify-content: center; padding: 0 4px; border-radius: 99px;
+  font-size: 10px; font-weight: 700; background: var(--lavender-soft); color: var(--lavender-ink);
+}
+.multi-glossary-picker {
+  margin: 0; padding: 8px 10px; border: 1px solid var(--field-line); border-radius: 7px; background: var(--neutral-soft);
+}
+.multi-glossary-picker legend { font-size: 12px; font-weight: 650; color: var(--muted); padding: 0 4px }
+.multi-glossary-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px }
+.glossary-chip {
+  display: inline-flex !important; align-items: center; gap: 5px; padding: 4px 8px;
+  border: 1px solid var(--line); border-radius: 99px; background: var(--paper); font-size: 12px; font-weight: 550; cursor: pointer;
+}
+.glossary-chip.on { border-color: var(--lavender-edge); background: var(--lavender-soft); color: var(--lavender-ink) }
+.lyrics-align-panel { margin-bottom: 12px }
+.lyrics-quick-bar, .lyrics-controls, .lyrics-apply-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 8px;
+}
+.lyrics-controls label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted) }
+.lyrics-controls select { height: 30px; padding: 2px 8px; border: 1px solid var(--field-line); border-radius: 6px; background: var(--paper); color: var(--ink) }
+.lyrics-matches { margin-top: 10px }
+.lyrics-matches-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 6px }
+.lyrics-diff-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12.5px }
+.lyrics-old { color: var(--muted); text-decoration: line-through }
+.lyrics-arrow { color: var(--accent); font-weight: 700 }
+.lyrics-new { color: var(--ink) }
+.caption-lyric-style {
+  margin-top: 10px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--ground);
+  display: grid; gap: 8px;
+}
+.caption-lyric-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px }
+.caption-lyric-fields label { display: grid; gap: 3px; font-size: 11px; color: var(--muted) }
+.caption-lyric-fields input[type="text"] { height: 30px; padding: 3px 6px; border: 1px solid var(--field-line); border-radius: 5px; background: var(--paper); color: var(--ink) }
+.caption-lyric-fields input[type="color"] { width: 100%; height: 30px; padding: 2px; border: 1px solid var(--field-line); border-radius: 5px; background: var(--paper) }

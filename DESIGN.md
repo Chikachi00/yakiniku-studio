@@ -77,6 +77,7 @@ flowchart LR
 | `glossary.py` | 解析 `.glossary.tsv` 与系列词表 JSON，执行按优先级合并、命中检索与完整话题标签优先匹配 |
 | `glossary_store.py` | 跨工程通用术语库存储（`data/output/.glossary-library.json`）与漫画逐框术语提示计算（`manga_term_hints()`），统一服务字幕与漫画工作台 |
 | `term_discovery.py` | 纯标准库日语专名与高频词发现引擎：提取未入库的高频片假名、人名称谓、地名/机构、话题标签与低置信重复词并返回代表例句，同时服务字幕与漫画「提取专名」向导 |
+| `live_scene.py` | 纯标准库视频场景模式引擎（生放送 vs Live 演出）：内置场景基础词库、Live 间奏幻觉过滤、歌词句末标点清洗，以及单曲/多曲目（`=== 曲名 ===`）官方歌词假名模糊对齐 |
 | `caption_layout.py` | 最多 8 层的字幕与自定义文字样式模型（`caption-layout.json`）、视频/音频默认样式模板及 ASS 样式脚本序列化 |
 | `burn_video.py` | 视频工程硬压与软字幕封装引擎：基于纯 `ffmpeg -i` 分辨率探测、Pillow 透明 RGBA PNG 字幕叠加层与 FFmpeg `concat` + `overlay` 实现零 `libass` 依赖的片段/全片硬压（带实时进度/ETA），并提供 `-c copy` 秒封 MKV（ASS）/ MP4（`mov_text`）软字幕 |
 | `share_video.py` | 将音频字幕与 `caption-layout.json` 渲染为 `1280×720`（16:9）或 `1080×1920`（9:16）、`25fps` H.264/AAC MP4（带 `-progress` 实时进度/ETA、可选 `showwaves` 动态波形与底部进度条，及对 >`2000ms` 静态尾段自动切片） |
@@ -111,6 +112,7 @@ flowchart LR
 | `EnvDoctorPanel.tsx` | 顶栏只读环境自检抽屉：展示 Python / FFmpeg / 模型 / GPU / 字体就绪状态与修复指引 |
 | `LlmSettingsDrawer.tsx` | 顶栏可选在线模型 API 配置抽屉：OpenAI 兼容 / Gemini 预设、脱敏密钥保存、连通性测试与清除 |
 | `TermDiscoveryPanel.tsx` | 字幕与漫画双工作台共用的「专名与高频词自动提取向导」面板：候选分类展示、回听/跳句核对、规范日文/译名/别名编辑、一键入库及可选同步日文纠偏与重译 |
+| `LyricsAlignPanel.tsx` | Live 演出官方歌词对齐与唱段管理面板：支持单曲或多曲目歌单粘贴、相似度预览纠偏、MC/歌词批量切换与歌词句末标点一键清洗 |
 
 ---
 

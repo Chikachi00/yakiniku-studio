@@ -8,7 +8,7 @@ from typing import Literal
 from PIL import Image, ImageDraw
 from pydantic import BaseModel, Field
 
-from caption_layout import default_video_layout, dialogue_intervals, validate as validate_layout
+from caption_layout import default_video_layout, dialogue_intervals, dialogue_intervals_typed, validate as validate_layout
 import share_video
 import subtitles
 
@@ -97,7 +97,11 @@ def _snap(ms, duration):
 def build_overlay_timeline(rows, source, settings, layout=None):
     range_start, range_end = effective_range(settings, source)
     duration = range_end - range_start
-    active_layers = resolve_layers(layout, source, settings)
+    validated = validate_layout(layout, source["duration_ms"]) if layout is not None else default_video_layout()
+    lyric_style = validated.get("lyric_style") or {}
+    lyric_enabled = bool(lyric_style.get("enabled"))
+    lyric_prefix = str(lyric_style.get("prefix") or "") if lyric_enabled else ""
+    active_layers = resolve_layers(validated, source, settings)
     layer_spans = []
     origin = source["start_ms"]
     for layer in active_layers:
@@ -111,11 +115,16 @@ def build_overlay_timeline(rows, source, settings, layout=None):
                 text = row[kind].strip()
                 if first >= last or not text:
                     continue
-                clipped.append(dict(start_ms=first - range_start, end_ms=last - range_start, text=text))
-            for start, end, text in dialogue_intervals(clipped, "text"):
+                clipped.append(dict(
+                    start_ms=first - range_start, end_ms=last - range_start, text=text,
+                    segment_type=row.get("segment_type", "dialogue"),
+                ))
+            for start, end, text, seg_type in dialogue_intervals_typed(clipped, "text"):
                 s, e = _snap(start, duration), _snap(end, duration)
                 if s < e:
-                    spans.append((s, e, text))
+                    is_lyric = lyric_enabled and seg_type == "lyric"
+                    out_text = (lyric_prefix + text) if (is_lyric and lyric_prefix and not text.startswith(lyric_prefix.strip())) else text
+                    spans.append((s, e, out_text, is_lyric))
         else:
             text = layer["text"].strip()
             if text:
@@ -124,12 +133,12 @@ def build_overlay_timeline(rows, source, settings, layout=None):
                 if first < last:
                     s, e = _snap(first - range_start, duration), _snap(last - range_start, duration)
                     if s < e:
-                        spans.append((s, e, text))
+                        spans.append((s, e, text, False))
         layer_spans.append(spans)
 
     boundaries = {0, duration}
     for spans in layer_spans:
-        for s, e, _ in spans:
+        for s, e, _, _ in spans:
             boundaries.add(s)
             boundaries.add(e)
     times = sorted(boundaries)
@@ -147,11 +156,11 @@ def build_overlay_timeline(rows, source, settings, layout=None):
                 ptr += 1
             pointers[idx] = ptr
             if ptr < len(spans) and spans[ptr][0] <= start < spans[ptr][1]:
-                visible.append((idx, spans[ptr][2]))
+                visible.append((idx, spans[ptr][2], spans[ptr][3]))
                 if active_layers[idx]["kind"] == "card":
                     has_card = True
         if has_card:
-            visible = [(idx, text) for idx, text in visible if active_layers[idx]["kind"] == "card"]
+            visible = [(idx, text, is_l) for idx, text, is_l in visible if active_layers[idx]["kind"] == "card"]
         state = (has_card, tuple(visible))
         if timeline and timeline[-1][2] == state and timeline[-1][1] == start:
             timeline[-1] = (timeline[-1][0], end, state)
@@ -160,7 +169,7 @@ def build_overlay_timeline(rows, source, settings, layout=None):
     return timeline, active_layers
 
 
-def _draw_layer_rgba(canvas, layer, text):
+def _draw_layer_rgba(canvas, layer, text, *, fill_override=None, stroke_override=None):
     width, height = canvas.size
     scale = height / 720.0
     size = max(12, min(96, round(layer["size"] * scale)))
@@ -205,22 +214,33 @@ def _draw_layer_rgba(canvas, layer, text):
         canvas = Image.alpha_composite(canvas, shadow_layer)
 
     draw = ImageDraw.Draw(canvas)
+    fill_color = fill_override or layer["fill"]
+    stroke_color = stroke_override or layer["stroke"]
     for i, (line, line_w) in enumerate(zip(lines, widths)):
         if not line:
             continue
         draw.text(
             (x_for(line_w), top + i * line_advance), line,
-            fill=layer["fill"], font=face, anchor="lt",
-            stroke_width=outline, stroke_fill=layer["stroke"],
+            fill=fill_color, font=face, anchor="lt",
+            stroke_width=outline, stroke_fill=stroke_color,
         )
     return canvas
 
 
-def compose_overlay(size, state, active_layers):
+def compose_overlay(size, state, active_layers, *, lyric_style=None):
     has_card, items = state
     canvas = Image.new("RGBA", size, (0, 0, 0, 255) if has_card else (0, 0, 0, 0))
-    for idx, text in items:
-        canvas = _draw_layer_rgba(canvas, active_layers[idx], text)
+    ls = lyric_style if isinstance(lyric_style, dict) and lyric_style.get("enabled") else None
+    for item in items:
+        idx, text = item[0], item[1]
+        is_lyric = bool(item[2]) if len(item) > 2 else False
+        canvas = _draw_layer_rgba(
+            canvas,
+            active_layers[idx],
+            text,
+            fill_override=ls["fill"] if (is_lyric and ls) else None,
+            stroke_override=ls["stroke"] if (is_lyric and ls) else None,
+        )
     return canvas
 
 
@@ -236,10 +256,11 @@ def render(ffmpeg, media, track, source, settings, layout, rows, directory, *, o
     paths = {}
     entries = ["ffconcat version 1.0"]
     max_slice_ms = 2000
+    lyric_style = (layout or {}).get("lyric_style") if isinstance(layout, dict) else None
     for start, end, state in timeline:
         if state not in paths:
             name = f"ov-{len(paths):05}.png"
-            overlay_img = compose_overlay((width, height), state, active_layers)
+            overlay_img = compose_overlay((width, height), state, active_layers, lyric_style=lyric_style)
             overlay_img.save(directory / name, "PNG", optimize=False, compress_level=1)
             paths[state] = name
         remaining = end - start

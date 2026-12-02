@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, KeyRound, Keyboard, Maximize2, Pause, Pencil, Play, Plus, Redo2, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Sparkles, Trash2, Type, Undo2, Upload, Volume2, VolumeX, X } from 'lucide-react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, KeyRound, Keyboard, Maximize2, Music, Pause, Pencil, Play, Plus, Redo2, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Sparkles, Trash2, Type, Undo2, Upload, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -27,14 +27,15 @@ import { JobsPanel } from './JobsPanel'
 import { EnvDoctorPanel } from './EnvDoctorPanel'
 import { LlmSettingsDrawer } from './LlmSettingsDrawer'
 import { TermDiscoveryPanel } from './TermDiscoveryPanel'
+import { LyricsAlignPanel } from './LyricsAlignPanel'
 import { autoWrapSubtitle, measureCue, unwrapSubtitle } from './subtitleMetrics'
 
 type Media = { id: string; name: string; audio_only: boolean }
-type Summary = { id: string; media: string | null; name: string; title?: string; start: number; end: number; model: string; audio_only: boolean; audio_track: number }
+type Summary = { id: string; media: string | null; name: string; title?: string; scene?: 'livestream' | 'live'; has_reference_lyrics?: boolean; start: number; end: number; model: string; audio_only: boolean; audio_track: number }
 type HistoryEntry = { cues: Cue[]; dirty: string[] }
 const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5] as const
 type Correction = { ja: string; zh: string }
-type Cue = Correction & { id: string; start: number; end: number; note: string; speaker: string; flag: string; resolved: boolean; suggestion?: Correction | null }
+type Cue = Correction & { id: string; start: number; end: number; note: string; speaker: string; segment_type?: 'dialogue' | 'lyric'; flag: string; resolved: boolean; suggestion?: Correction | null }
 type Gap = Pick<Cue, 'id' | 'start' | 'end' | 'ja'> & { kind?: 'gap' | 'short-gap' | 'in-cue' | 'overlap' | 'turn' | 'disagreement'; cue_id?: string | null; reference?: string }
 type DialogueScan = { state: 'idle' | 'running' | 'done' | 'error'; error?: string }
 type TermHints = Record<string, { source: string; suggested: string; terms: { ja: string; zh: string }[] }>
@@ -145,6 +146,7 @@ function App() {
   const [speakerClusterOpen, setSpeakerClusterOpen] = useState(false)
   const [searchReplaceOpen, setSearchReplaceOpen] = useState(false)
   const [termDiscoveryOpen, setTermDiscoveryOpen] = useState(false)
+  const [lyricsAlignOpen, setLyricsAlignOpen] = useState(false)
   const [showWaveform, setShowWaveform] = useState(true)
   const [drawCueMode, setDrawCueMode] = useState(false)
   const [captionOpen, setCaptionOpen] = useState(false)
@@ -158,7 +160,10 @@ function App() {
   const [newMedia, setNewMedia] = useState('')
   const [entireAudio, setEntireAudio] = useState(false)
   const [newSeries, setNewSeries] = useState('')
-  const [newGlossaryId, setNewGlossaryId] = useState('')
+  const [newScene, setNewScene] = useState<'livestream' | 'live'>('livestream')
+  const [newGlossaryIds, setNewGlossaryIds] = useState<string[]>([])
+  const [newRefLyrics, setNewRefLyrics] = useState('')
+  const [newDefaultLyric, setNewDefaultLyric] = useState(false)
   const [sharedGlossaries, setSharedGlossaries] = useState<SharedGlossary[]>([])
   const [utilityDrawer, setUtilityDrawer] = useState<'none' | 'glossary' | 'jobs' | 'doctor' | 'llm'>('none')
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
@@ -180,6 +185,7 @@ function App() {
     setSpeakerClusterOpen(false)
     setSearchReplaceOpen(false)
     setTermDiscoveryOpen(false)
+    setLyricsAlignOpen(false)
     setDrawCueMode(false)
     setCaptionDraft((current) => current?.project === data.id ? current : {
       project: data.id, layout: readLayout(data.id, data.caption_layout, data.audio_only),
@@ -809,16 +815,21 @@ function App() {
         media: newMedia, start: entireAudio ? 0 : Number(values.get('start')),
         duration: entireAudio ? 60 : Number(values.get('duration')), entire_audio: entireAudio,
         asr_model: String(values.get('asr_model') || 'small'),
+        scene: newAudio ? 'livestream' : newScene,
         neon: values.get('translation') === 'neon',
         local_translation: values.get('translation') === 'local',
         cloud_translation: values.get('translation') === 'cloud',
         radio_episode: newSeries ? { series_id: newSeries, number: Number(values.get('episode-number')),
           title: String(values.get('episode-title') || '') } : null,
-        glossary_id: newGlossaryId || null,
+        glossary_ids: newGlossaryIds,
+        reference_lyrics: !newAudio && newScene === 'live' ? newRefLyrics : '',
+        default_lyric: !newAudio && newScene === 'live' ? newDefaultLyric : false,
       })
       setJob(next)
       setNewSeries('')
-      setNewGlossaryId('')
+      setNewGlossaryIds([])
+      setNewRefLyrics('')
+      setNewDefaultLyric(false)
       dialog.current?.close()
     } catch (e) { setError((e as Error).message) }
     finally { setBusy(false) }
@@ -1170,6 +1181,28 @@ function App() {
               <div className="heading">
                 <div className="heading-row">
                   <h1>{project.title || episode?.title || titleOf(project.name)}</h1>
+                  {!project.audio_only && <button
+                    type="button"
+                    className={`mini scene-badge ${project.scene === 'live' ? 'live' : ''}`}
+                    title="点击切换视频场景模式（生放送/综艺 ↔ Live 演出）"
+                    disabled={busy || projectLocked}
+                    onClick={async () => {
+                      const nextScene = project.scene === 'live' ? 'livestream' : 'live'
+                      setBusy(true)
+                      setError('')
+                      try {
+                        const updated = await api<Summary>(`/api/projects/${project.id}`, 'PATCH', { scene: nextScene })
+                        setProject((curr) => curr?.id === project.id ? { ...curr, scene: updated.scene } : curr)
+                        setLibrary((curr) => ({
+                          ...curr,
+                          projects: curr.projects.map((item) => item.id === project.id ? { ...item, scene: updated.scene } : item),
+                        }))
+                        void refreshTermHints(project.id)
+                        setStatus(nextScene === 'live' ? '已切换为 Live 演出模式（自动启用 Live 词库与双轨翻译风格）' : '已切换为生放送 / 综艺模式')
+                      } catch (e) { setError((e as Error).message) }
+                      finally { setBusy(false) }
+                    }}
+                  >{project.scene === 'live' ? '♪ Live 演出' : '生放送 / 综艺'}</button>}
                   <button type="button" className="icon" title="重命名工程" aria-label="重命名工程" disabled={busy || projectLocked}
                     onClick={() => void renameCurrentProject()}><Pencil size={14}/></button>
                   <button type="button" className="icon cue-delete-btn" title="删除工程" aria-label="删除工程" disabled={busy || projectLocked}
@@ -1185,6 +1218,8 @@ function App() {
                   onClick={() => { setEpisodeOpen(false); setGlossaryOpen((current) => !current) }}>系列词表</button>}
                 {project.audio_only && project.media && <button className="secondary" type="button" aria-expanded={speakerClusterOpen}
                   disabled={busy || projectLocked} onClick={() => setSpeakerClusterOpen((current) => !current)}>角色分组</button>}
+                {!project.audio_only && <button className={project.scene === 'live' ? 'secondary live-btn' : 'secondary'} type="button" aria-expanded={lyricsAlignOpen}
+                  disabled={busy || projectLocked} onClick={() => setLyricsAlignOpen((current) => !current)}>歌词对齐</button>}
                 <button className="secondary" type="button" aria-expanded={termDiscoveryOpen}
                   disabled={busy || projectLocked} onClick={() => setTermDiscoveryOpen((current) => !current)}>提取专名</button>
                 <button className="secondary" type="button" aria-expanded={searchReplaceOpen}
@@ -1281,6 +1316,67 @@ function App() {
                 finally { setBusy(false) }
               }}
               saveLayout={saveCaption}/>}
+            {lyricsAlignOpen && !project.audio_only && <LyricsAlignPanel
+              key={`lyrics-${project.id}`}
+              projectId={project.id}
+              revision={project.revision}
+              busy={busy || projectLocked}
+              canRetranslate={Boolean(library.local_translation || library.cloud_translation)}
+              format={time}
+              onListen={(first, last) => void previewWindow(first, last)}
+              onJump={(cueId) => {
+                const target = project.cues.find((c) => c.id === cueId)
+                if (target) openCueForReview(target)
+              }}
+              onApplyMatches={async ({ lyrics, minSimilarity, selectedIds, markLyric, retranslateAfter }) => {
+                setBusy(true)
+                setError('')
+                try {
+                  const revision = await saveRevision()
+                  if (!revision) return
+                  const res = await api<{ applied_ids: string[]; project: Project }>(`/api/projects/${project.id}/lyrics/align`, 'POST', {
+                    revision, lyrics, min_similarity: minSimilarity, apply: true, selected_ids: selectedIds, mark_lyric: markLyric,
+                  })
+                  setProject(res.project)
+                  const canRet = Boolean(library.local_translation || library.cloud_translation)
+                  if (retranslateAfter && res.applied_ids.length && canRet) {
+                    const provider = library.cloud_translation && !library.local_translation ? 'cloud' : 'local'
+                    const count = await retranslateCueIds(res.applied_ids, res.project.revision, provider)
+                    setStatus(`已按官方歌词纠偏 ${res.applied_ids.length} 条唱词并重译 ${count} 条`)
+                  } else {
+                    setStatus(`已按官方歌词纠偏 ${res.applied_ids.length} 条唱词`)
+                  }
+                } catch (e) { setError((e as Error).message) }
+                finally { setBusy(false) }
+              }}
+              onBatchSegmentType={async (segmentType) => {
+                setBusy(true)
+                setError('')
+                try {
+                  const revision = await saveRevision()
+                  if (!revision) return
+                  const res = await api<{ updated: number; project: Project }>(`/api/projects/${project.id}/segment-types`, 'POST', {
+                    revision, ids: project.cues.map((c) => c.id), segment_type: segmentType,
+                  })
+                  setProject(res.project)
+                  setStatus(segmentType === 'lyric' ? `已将全部 ${res.updated} 条字幕标为「♪ 歌词」` : `已将全部 ${res.updated} 条字幕标为「MC / 对白」`)
+                } catch (e) { setError((e as Error).message) }
+                finally { setBusy(false) }
+              }}
+              onCleanPunctuation={async () => {
+                setBusy(true)
+                setError('')
+                try {
+                  const revision = await saveRevision()
+                  if (!revision) return
+                  const res = await api<{ cleaned: number; project: Project }>(`/api/projects/${project.id}/clean-lyric-punctuation`, 'POST', { revision })
+                  setProject(res.project)
+                  setStatus(res.cleaned > 0 ? `已清洗 ${res.cleaned} 条歌词的句末标点` : '当前歌词句末已无多余句号')
+                } catch (e) { setError((e as Error).message) }
+                finally { setBusy(false) }
+              }}
+              onClose={() => setLyricsAlignOpen(false)}
+            />}
             {termDiscoveryOpen && <TermDiscoveryPanel
               mode="subtitle"
               key={`discover-${project.id}`}
@@ -1477,6 +1573,7 @@ function App() {
                         title="跳到原片并编辑字幕" onClick={() => focusCue(cue, true)}>
                         <span className="cue-time">
                           {time(cue.start)}
+                          {cue.segment_type === 'lyric' && <span className="cue-lyric-badge" title="歌词唱段">♪</span>}
                           {flagged(cue, project.semantic) && <Flag size={12} aria-label="待复核"/>}
                           {metric?.isLongLine && <span className="cue-metric-badge" title={`单行最宽 ${metric.maxLineChars} 字`}>{Math.round(metric.maxLineChars)}字</span>}
                           {metric?.isFastCps && <span className={`cue-metric-badge ${metric.isSevereCps ? 'severe' : ''}`} title={`语速 ${metric.cps} 字/秒`}>{metric.cps}/s</span>}
@@ -1493,6 +1590,13 @@ function App() {
                     onApply={(payload) => void commitSplit(current, payload)}
                     onClose={() => setSplitInfo(undefined)}/> : <div className="editor" aria-label="编辑字幕">
                     <div className="edit-head"><strong>编辑字幕</strong><span>{time(current.start, true)}</span>
+                      {!project.audio_only && <button
+                        type="button"
+                        className={`mini ${current.segment_type === 'lyric' ? 'lyric-on' : ''}`}
+                        disabled={busy || projectLocked}
+                        title="切换当前字幕类型：歌词唱段（诗意译风 + ♪ 样式）或 MC/对白"
+                        onClick={() => change(current.id, { segment_type: current.segment_type === 'lyric' ? 'dialogue' : 'lyric' })}
+                      ><Music size={12}/> {current.segment_type === 'lyric' ? '歌词' : 'MC/对白'}</button>}
                       {project.audio_only && project.media && !current.flag && !current.note && !semanticHints.length &&
                         <button className="mini" onClick={() => void previewWindow(current.start, current.end)}><Play size={12}/> 回听原句</button>}
                       <button className="mini" disabled={busy || projectLocked || current.end - current.start < 200}
@@ -1688,12 +1792,37 @@ function App() {
             <label>分集标题（选填）<input name="episode-title" type="text" maxLength={120}/></label>
           </div>}
         </>}
-        {sharedGlossaries.length > 0 && <label>通用术语库（选填）
-          <select aria-label="通用术语库（选填）" value={newGlossaryId} onChange={(e) => setNewGlossaryId(e.target.value)}>
-            <option value="">不使用通用术语库</option>
-            {sharedGlossaries.map((item) => <option key={item.id} value={item.id}>{item.name}（{item.count} 条）</option>)}
+        {!newAudio && <label>视频场景模式
+          <select aria-label="视频场景模式" value={newScene} onChange={(e) => setNewScene(e.target.value as 'livestream' | 'live')}>
+            <option value="livestream">生放送 / 综艺（口语对话 · 内置生放送词库）</option>
+            <option value="live">Live 演出（歌曲 + 舞台 MC · 内置 Live 词库与幻觉过滤）</option>
           </select>
         </label>}
+        {!newAudio && newScene === 'live' && <>
+          <label className="neon-check">
+            <input type="checkbox" checked={newDefaultLyric} onChange={(e) => setNewDefaultLyric(e.target.checked)}/>
+            <span>默认按单曲歌词模式处理（整段标为「♪ 歌词」，适合 3–6 分钟单曲切片）</span>
+          </label>
+          <label>参考官方日文歌词（选填，支持单曲或 === 曲名 === 多曲目）
+            <textarea rows={3} lang="ja" value={newRefLyrics}
+              placeholder="粘贴官方日文歌词后，转写阶段将注入提示词并在翻译前自动纠偏高匹配唱词"
+              onChange={(e) => setNewRefLyrics(e.target.value)}/>
+          </label>
+        </>}
+        {sharedGlossaries.length > 0 && <fieldset className="multi-glossary-picker">
+          <legend>通用术语库（可多选叠加，已自动内置场景基础词库）</legend>
+          <div className="multi-glossary-chips">
+            {sharedGlossaries.map((item) => {
+              const checked = newGlossaryIds.includes(item.id)
+              return <label key={item.id} className={`glossary-chip ${checked ? 'on' : ''}`}>
+                <input type="checkbox" checked={checked} onChange={(e) => setNewGlossaryIds((prev) =>
+                  e.target.checked ? [...prev, item.id] : prev.filter((id) => id !== item.id))}
+                />
+                <span>{item.name}（{item.count}）</span>
+              </label>
+            })}
+          </div>
+        </fieldset>}
         <label>转写精度<select key={`asr-${library.whisper_turbo}`} name="asr_model" defaultValue="small">
           <option value="small">标准速度（Whisper small · 推荐日常使用）</option>
           <option value="large-v3-turbo" disabled={!library.whisper_turbo}>

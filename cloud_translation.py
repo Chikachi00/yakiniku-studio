@@ -9,6 +9,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from glossary import matching_terms
+import live_scene
 import subtitles
 
 
@@ -249,17 +250,29 @@ def test_connection(config: dict) -> dict:
     return {"ok": True, "model": validated["model"], "latency_ms": latency_ms, "reply": reply.strip()[:80]}
 
 
-def translate_batch(config: dict, request: dict, *, kind="subtitle") -> dict:
+def translate_batch(config: dict, request: dict, *, kind="subtitle", scene="livestream") -> dict:
     validated = validate_config(config)
     cues = request["cues"]
     if not cues:
         return {"request_id": request["request_id"], "cues": []}
+    norm_scene = live_scene.normalize_scene(scene)
+    has_lyric = any(c.get("segment_type") == "lyric" for c in cues)
     if kind == "manga":
         system_prompt = (
             "你是专业日语漫画简体中文译者。把 cues 中的每条日文台词翻译成自然、口语化的简体中文。"
             "context 仅用于理解前后语境，严禁翻译 context；glossary 是本作品固定译名表，命中时必须遵守。"
             "只返回 JSON 对象：{\"cues\": [{\"id\": \"...\", \"zh\": \"...\", \"note\": \"...\"}]}。"
             "严格保留每条 id 且数量一致，zh 必须为单行非空简中，无疑点时 note 填空字符串。"
+        )
+    elif norm_scene == "live" or has_lyric:
+        system_prompt = (
+            "你是专业日语 Live 演唱会与声优舞台简体中文译者。"
+            "cues 中可能同时包含歌词唱段（segment_type 为 lyric）和现场 MC 互动（dialogue）："
+            "标为 lyric 的句子必须凝练、有诗意与韵律感、不强行补全省略主语、句末不加中文句号；"
+            "标为 dialogue 的舞台 MC 句子要保持热情、简短、有现场感染力。"
+            "context 仅供理解上下文衔接，严禁翻译 context；glossary 是本场固定词表，命中时严格使用约定译名。"
+            "只返回 JSON 对象：{\"cues\": [{\"id\": \"...\", \"zh\": \"...\", \"note\": \"...\"}]}。"
+            "严格保留每条 id 且不得合并或拆分，zh 必须为单行非空简中，听写或术语有疑点时在 note 简短说明，无疑点时 note 留空。"
         )
     else:
         system_prompt = (
@@ -268,8 +281,12 @@ def translate_batch(config: dict, request: dict, *, kind="subtitle") -> dict:
             "只返回 JSON 对象：{\"cues\": [{\"id\": \"...\", \"zh\": \"...\", \"note\": \"...\"}]}。"
             "严格保留每条 id 且不得合并或拆分，zh 必须为单行非空简中，听写或术语有疑点时在 note 简短说明，无疑点时 note 留空。"
         )
+    lyric_ids = {c["id"] for c in cues if c.get("segment_type") == "lyric"}
     payload = {
-        "cues": [{"id": c["id"], "ja": c["ja"]} for c in cues],
+        "cues": [
+            {"id": c["id"], "ja": c["ja"], **({"segment_type": c["segment_type"]} if c.get("segment_type") == "lyric" else {})}
+            for c in cues
+        ],
         "context": [{"id": c["id"], "ja": c["ja"], **({"zh": c["zh"]} if c.get("zh") else {})}
                     for c in request.get("context", [])],
         "glossary": [{"ja": t["ja"], "zh": t["zh"], **({"aliases": t["aliases"]} if t.get("aliases") else {})}
@@ -294,13 +311,15 @@ def translate_batch(config: dict, request: dict, *, kind="subtitle") -> dict:
         if not isinstance(zh, str) or not zh.strip():
             raise ValueError(f"在线模型未给出 {cid} 的中文译文。")
         clean_zh = " ".join(zh.splitlines()).strip()
+        if cid in lyric_ids:
+            clean_zh = live_scene.clean_lyric_punctuation(clean_zh) or clean_zh
         clean_note = " ".join(note.splitlines()).strip() if isinstance(note, str) else ""
         by_id[cid] = {"id": cid, "zh": clean_zh[:4000], "note": clean_note[:4000]}
     return {"request_id": request["request_id"], "cues": [by_id[cid] for cid in expected_ids]}
 
 
 def translate_subtitle_subset(config: dict, merged_cues: list[dict], target_ids: list[str], glossary: list[dict], *,
-                              batch_size: int = 12, context_radius: int = 5) -> dict:
+                              batch_size: int = 12, context_radius: int = 5, scene: str = "livestream") -> dict:
     validated = validate_config(config)
     index_by_id = {cue["id"]: idx for idx, cue in enumerate(merged_cues)}
     ordered_targets = sorted(dict.fromkeys(target_ids), key=lambda cid: index_by_id[cid])
@@ -315,7 +334,14 @@ def translate_subtitle_subset(config: dict, merged_cues: list[dict], target_ids:
             for near in range(max(0, idx - context_radius), min(len(merged_cues), idx + context_radius + 1))
         }
         ctx_indices = sorted(nearby - chunk_set)
-        chunk_cues = [dict(id=merged_cues[i]["id"], ja=merged_cues[i]["ja"]) for i in chunk_indices]
+        chunk_cues = [
+            dict(
+                id=merged_cues[i]["id"],
+                ja=merged_cues[i]["ja"],
+                **({"segment_type": "lyric"} if merged_cues[i].get("segment_type") == "lyric" else {}),
+            )
+            for i in chunk_indices
+        ]
         ctx_cues = [dict(id=merged_cues[i]["id"], ja=merged_cues[i]["ja"], zh=merged_cues[i].get("zh", ""))
                     for i in ctx_indices]
         terms = matching_terms(glossary, [merged_cues[i] for i in sorted(nearby)]) if glossary else []
@@ -325,7 +351,7 @@ def translate_subtitle_subset(config: dict, merged_cues: list[dict], target_ids:
             "context": ctx_cues,
             "glossary": terms,
         }
-        reply = translate_batch(validated, req, kind="subtitle")
+        reply = translate_batch(validated, req, kind="subtitle", scene=scene)
         for item in reply["cues"]:
             results_by_id[item["id"]] = item
     return {"cues": [results_by_id[cid] for cid in dict.fromkeys(target_ids)]}

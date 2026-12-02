@@ -56,10 +56,52 @@ def default_video_layout():
     }
 
 
+def default_live_video_layout():
+    """Default 16:9 Live performance preset with distinct lyric styling (♪ prefix + accent stroke)."""
+    return {
+        "version": 1,
+        "aspect": 16 / 9,
+        "layers": [
+            {
+                "id": "zh", "kind": "zh", "name": "简中字幕", "font": "Microsoft YaHei",
+                "size": 36, "fill": "#ffffff", "stroke": "#222222", "outline": 2, "shadow": 1,
+                "align": "center", "x": 0.5, "y": 0.84, "bold": True, "enabled": True,
+                "text": "", "startMs": 0, "endMs": 0,
+            },
+            {
+                "id": "ja", "kind": "ja", "name": "日语字幕", "font": "Microsoft YaHei",
+                "size": 28, "fill": "#f4e6ef", "stroke": "#222222", "outline": 2, "shadow": 1,
+                "align": "center", "x": 0.5, "y": 0.91, "bold": False, "enabled": True,
+                "text": "", "startMs": 0, "endMs": 0,
+            },
+        ],
+        "lyric_style": {
+            "enabled": True,
+            "prefix": "♪ ",
+            "fill": "#fff8fc",
+            "stroke": "#7a2e58",
+        },
+    }
+
+
 def validate(data, duration):
-    if (not isinstance(data, dict) or set(data) != {"version", "aspect", "layers"}
+    allowed_keys = {"version", "aspect", "layers", "lyric_style"}
+    required_keys = {"version", "aspect", "layers"}
+    if (not isinstance(data, dict) or not required_keys.issubset(data) or not set(data).issubset(allowed_keys)
             or type(data["version"]) is not int or data["version"] != 1):
         raise ValueError("字幕样式文件版本无效。")
+    if "lyric_style" in data and data["lyric_style"] is not None:
+        ls = data["lyric_style"]
+        if not isinstance(ls, dict) or set(ls) != {"enabled", "prefix", "fill", "stroke"}:
+            raise ValueError("歌词样式配置格式无效。")
+        if type(ls.get("enabled")) is not bool:
+            raise ValueError("歌词样式开关无效。")
+        prefix = ls.get("prefix")
+        if not isinstance(prefix, str) or len(prefix) > 8 or re.search(r"[\r\n{}\\]", prefix):
+            raise ValueError("歌词前缀最多 8 个字符且不能换行。")
+        for field in ("fill", "stroke"):
+            if not isinstance(ls.get(field), str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", ls[field]):
+                raise ValueError("歌词样式颜色无效。")
     aspect = data.get("aspect")
     if type(aspect) not in (float, int) or not 0.25 <= aspect <= 5:
         raise ValueError("画面比例无效。")
@@ -145,10 +187,45 @@ def color(hex_color, alpha="00"):
     return f"&H{alpha}{hex_color[5:7]}{hex_color[3:5]}{hex_color[1:3]}"
 
 
+def dialogue_intervals_typed(cues, field):
+    """Yield (start_ms, end_ms, text, segment_type) using the latest active line on overlaps."""
+    events = defaultdict(list)
+    for index, cue in enumerate(cues):
+        if cue[field].strip():
+            events[cue["start_ms"]].append(index)
+            events[cue["end_ms"]]
+    pending = []
+    times = sorted(events)
+    previous = None
+    for time, next_time in zip(times, times[1:]):
+        for index in events[time]:
+            heappush(pending, -index)
+        while pending and cues[-pending[0]]["end_ms"] <= time:
+            heappop(pending)
+        if pending:
+            top = cues[-pending[0]]
+            text = top[field]
+            seg_type = "lyric" if top.get("segment_type") == "lyric" else "dialogue"
+        else:
+            text, seg_type = "", "dialogue"
+        if previous and previous[2] == text and previous[3] == seg_type and previous[1] == time:
+            previous = (previous[0], next_time, text, seg_type)
+        else:
+            if previous and previous[2]:
+                yield previous
+            previous = (time, next_time, text, seg_type)
+    if previous and previous[2]:
+        yield previous
+
+
 def render_ass(cues, source, layout):
     duration = source["duration_ms"]
     origin = source["start_ms"]
-    layers = validate(layout, duration)["layers"]
+    validated = validate(layout, duration)
+    layers = validated["layers"]
+    lyric_style = validated.get("lyric_style") or {}
+    lyric_enabled = bool(lyric_style.get("enabled"))
+    lyric_prefix = str(lyric_style.get("prefix") or "") if lyric_enabled else ""
     width, height = round(720 * layout["aspect"]), 720
     header = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\n"
               f"ScaledBorderAndShadow: yes\nWrapStyle: 0\n\n[V4+ Styles]\nFormat: {STYLES}\n")
@@ -167,17 +244,29 @@ def render_ass(cues, source, layout):
                      f"&H90000000,{-int(layer['bold'])},0,0,0,100,100,0,0,1,"
                      f"{layer['outline']},{layer['shadow']},{alignment},16,16,0,1")
         styles.append(style_row)
-        if kind in ("ja", "zh"):
-            intervals = dialogue_intervals(cues, kind)
-        else:
-            intervals = [(origin + layer["startMs"], origin + layer["endMs"], layer["text"].strip())]
+        lyric_style_name = style
+        if kind in ("ja", "zh") and lyric_enabled:
+            lfill, lstroke = color(lyric_style["fill"]), color(lyric_style["stroke"])
+            lyric_style_name = f"Track{index + 1}Lyric"
+            styles.append(
+                f"Style: {lyric_style_name},{layer['font'].strip()},{layer['size']},{lfill},{lfill},{lstroke},"
+                f"&H90000000,{-int(layer['bold'])},0,0,0,100,100,0,0,1,"
+                f"{layer['outline']},{layer['shadow']},{alignment},16,16,0,1"
+            )
         tag = rf"{{\an{alignment}\pos({round(layer['x']*width)},{round(layer['y']*height)})}}"
-        for start, end, text in intervals:
-            if not text or end // 10 <= start // 10:
-                continue
-            events.append((start, end, (30 if kind == "card" else 0) + index, style, tag + literal(text)))
-            if kind == "card":
-                cards.add((start, end))
+        if kind in ("ja", "zh"):
+            for start, end, text, seg_type in dialogue_intervals_typed(cues, kind):
+                if not text or end // 10 <= start // 10:
+                    continue
+                is_lyric = lyric_enabled and seg_type == "lyric"
+                out_text = (lyric_prefix + text) if (is_lyric and lyric_prefix and not text.startswith(lyric_prefix.strip())) else text
+                events.append((start, end, index, lyric_style_name if is_lyric else style, tag + literal(out_text)))
+        else:
+            start, end, text = origin + layer["startMs"], origin + layer["endMs"], layer["text"].strip()
+            if text and end // 10 > start // 10:
+                events.append((start, end, (30 if kind == "card" else 0) + index, style, tag + literal(text)))
+                if kind == "card":
+                    cards.add((start, end))
     for start, end in cards:
         matte = rf"{{\an7\pos(0,0)\p1}}m 0 0 l {width} 0 {width} {height} 0 {height}"
         events.append((start, end, 20, "CardMatte", matte))

@@ -3,7 +3,7 @@ import type { KeyboardEvent, PointerEvent } from 'react'
 import { clampPosition, resetPositions } from './CaptionSettings'
 import type { Anchor, CaptionLayer, CaptionLayout } from './CaptionSettings'
 
-type Dialogue = { start: number; end: number; ja: string; zh: string }
+type Dialogue = { start: number; end: number; ja: string; zh: string; segment_type?: 'dialogue' | 'lyric' }
 type Size = { width: number; height: number }
 type Drag = { id: number; x: number; y: number; position: Anchor; text: string }
 
@@ -11,8 +11,10 @@ const empty: Size = { width: 0, height: 0 }
 const alignOffset = { left: 0, center: 0.5, right: 1 }
 const within = (value: number, max: number) => Math.min(Math.max(0, value), Math.max(0, max))
 
-function LayerView({ layer, text, size, order, onMove }: {
-  layer: CaptionLayer; text: string; size: Size; order: number; onMove: (id: string, position: Anchor) => void
+function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onMove }: {
+  layer: CaptionLayer; text: string; size: Size; order: number
+  fillOverride?: string; strokeOverride?: string
+  onMove: (id: string, position: Anchor) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   const drag = useRef<Drag | null>(null)
@@ -98,8 +100,8 @@ function LayerView({ layer, text, size, order, onMove }: {
       zIndex: (layer.kind === 'card' ? 30 : 0) + order + 1,
       fontFamily: JSON.stringify(layer.font) + ', "Microsoft YaHei", sans-serif',
       fontSize: Math.min(96, Math.max(12, layer.size)) * scale,
-      fontWeight: layer.bold ? 700 : 400, color: layer.fill, textAlign: layer.align,
-      WebkitTextStroke: (layer.outline * scale * 2) + 'px ' + layer.stroke,
+      fontWeight: layer.bold ? 700 : 400, color: fillOverride || layer.fill, textAlign: layer.align,
+      WebkitTextStroke: (layer.outline * scale * 2) + 'px ' + (strokeOverride || layer.stroke),
       textShadow: layer.shadow ? (layer.shadow * scale) + 'px ' + (layer.shadow * scale) + 'px #0009' : undefined,
     }}
     onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish}
@@ -125,19 +127,29 @@ export function CaptionOverlay({ layout, dialogue, offset, aspect, onMove }: {
   const width = Math.min(stage.width, stage.height * aspect)
   const height = Math.min(stage.height, stage.width / aspect)
   const latest = dialogue.slice().reverse()
+  const lyricStyle = layout.lyric_style?.enabled ? layout.lyric_style : undefined
   const active = layout.layers.map((layer) => {
-    if (!layer.enabled) return ''
+    if (!layer.enabled) return { text: '', isLyric: false }
     if (layer.kind === 'ja' || layer.kind === 'zh') {
       const language = layer.kind
-      return latest.find((cue) => cue[language].trim())?.[language] ?? ''
+      const cue = latest.find((item) => item[language].trim())
+      if (!cue) return { text: '', isLyric: false }
+      const isLyric = Boolean(lyricStyle && cue.segment_type === 'lyric')
+      const raw = cue[language]
+      const prefix = lyricStyle?.prefix || ''
+      const text = isLyric && prefix && !raw.startsWith(prefix.trim()) ? prefix + raw : raw
+      return { text, isLyric }
     }
-    return layer.startMs <= offset && offset < layer.endMs ? layer.text.trim() : ''
+    return { text: layer.startMs <= offset && offset < layer.endMs ? layer.text.trim() : '', isLyric: false }
   })
-  const hasCard = layout.layers.some((layer, index) => layer.kind === 'card' && active[index])
+  const hasCard = layout.layers.some((layer, index) => layer.kind === 'card' && active[index].text)
   return <div className="caption-space" ref={frame}
     style={{ width, height, left: (stage.width - width) / 2, top: (stage.height - height) / 2 }}>
     {hasCard && <div className="caption-matte" aria-hidden="true"/>}
     {layout.layers.map((layer, order) => <LayerView key={layer.id} layer={layer}
-      text={hasCard && layer.kind !== 'card' ? '' : active[order]} size={{ width, height }} order={order} onMove={onMove}/>)}
+      text={hasCard && layer.kind !== 'card' ? '' : active[order].text}
+      fillOverride={active[order].isLyric ? lyricStyle?.fill : undefined}
+      strokeOverride={active[order].isLyric ? lyricStyle?.stroke : undefined}
+      size={{ width, height }} order={order} onMove={onMove}/>)}
   </div>
 }

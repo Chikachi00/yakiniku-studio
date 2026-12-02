@@ -9,7 +9,13 @@ export type CaptionLayer = Anchor & {
   fill: string; stroke: string; outline: number; shadow: number; bold: boolean; enabled: boolean
   text: string; startMs: number; endMs: number
 }
-export type CaptionLayout = { version: 1; aspect: number; layers: CaptionLayer[] }
+export type LyricStyle = {
+  enabled: boolean
+  prefix: string
+  fill: string
+  stroke: string
+}
+export type CaptionLayout = { version: 1; aspect: number; layers: CaptionLayer[]; lyric_style?: LyricStyle }
 
 const limit = 8
 const base = {
@@ -21,6 +27,18 @@ const audioPosition = { ja: 0.84, zh: 0.73, note: 0.12, card: 0.45 }
 const labels: Record<Kind, string> = { ja: '日语字幕', zh: '简中字幕', note: '自定义文字', card: '观前说明' }
 const storage = (project: string) => 'yakiniku.caption-layout.' + project
 export const clampPosition = (value: number) => Math.min(1, Math.max(0, value))
+
+export function defaultLiveLayout(): CaptionLayout {
+  return {
+    version: 1,
+    aspect: 16 / 9,
+    layers: [
+      { ...base, id: 'zh', name: labels.zh, kind: 'zh', y: 0.84, size: 36, bold: true },
+      { ...base, id: 'ja', name: labels.ja, kind: 'ja', y: 0.91, size: 28, bold: false, fill: '#f4e6ef' },
+    ],
+    lyric_style: { enabled: true, prefix: '♪ ', fill: '#fff8fc', stroke: '#7a2e58' },
+  }
+}
 
 export function defaultLayout(audioOnly = false): CaptionLayout {
   if (audioOnly) {
@@ -106,6 +124,7 @@ export function CaptionSettings({ id, layout, duration, pending, audioOnly = fal
       <div className="caption-settings-actions">
         <button className="mini" disabled={disabled || pending} onClick={() => append([newLayer('note', duration, audioOnly)])}><Plus size={14}/>添加字幕层</button>
         <button className="mini" disabled={layout.layers.length > limit - 2 || pending} onClick={addCard}>添加观前说明</button>
+        {!audioOnly && <button className="mini" disabled={pending} onClick={() => onChange(defaultLiveLayout())}>载入 Live 演出预设</button>}
       </div>
     </div>
     {active ? <>
@@ -150,6 +169,33 @@ export function CaptionSettings({ id, layout, duration, pending, audioOnly = fal
         </>}
       </fieldset>
     </> : <p className="caption-empty">添加字幕层即可在原片上预览。</p>}
+    <div className="caption-lyric-style">
+      <label className="caption-check">
+        <input
+          type="checkbox"
+          disabled={pending}
+          checked={Boolean(layout.lyric_style?.enabled)}
+          onChange={(e) => onChange({
+            ...layout,
+            lyric_style: {
+              enabled: e.target.checked,
+              prefix: layout.lyric_style?.prefix ?? '♪ ',
+              fill: layout.lyric_style?.fill ?? '#fff8fc',
+              stroke: layout.lyric_style?.stroke ?? '#7a2e58',
+            },
+          })}
+        />
+        Live 歌词专属样式（与 MC 区分）
+      </label>
+      {layout.lyric_style?.enabled && <div className="caption-lyric-fields">
+        <label>前缀<input type="text" maxLength={8} disabled={pending} value={layout.lyric_style.prefix}
+          onChange={(e) => onChange({ ...layout, lyric_style: { ...layout.lyric_style!, prefix: e.target.value } })}/></label>
+        <label>歌词字色<input type="color" disabled={pending} value={layout.lyric_style.fill}
+          onChange={(e) => onChange({ ...layout, lyric_style: { ...layout.lyric_style!, fill: e.target.value } })}/></label>
+        <label>歌词描边<input type="color" disabled={pending} value={layout.lyric_style.stroke}
+          onChange={(e) => onChange({ ...layout, lyric_style: { ...layout.lyric_style!, stroke: e.target.value } })}/></label>
+      </div>}
+    </div>
     <div className="caption-settings-footer">
       {active && <button className="mini caption-remove" disabled={pending}
         onClick={() => onChange({ ...layout, layers: layout.layers.filter((layer) => layer.id !== active.id) })}><Trash2 size={14}/>移除此层</button>}

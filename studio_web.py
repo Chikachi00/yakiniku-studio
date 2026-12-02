@@ -31,6 +31,7 @@ import caption_layout
 import cloud_translation
 import dialogue_review
 import env_doctor
+import live_scene
 import local_translation
 import manga_web
 import manual_review
@@ -76,8 +77,12 @@ class NewProject(BaseModel):
     local_translation: bool = False
     cloud_translation: bool = False
     asr_model: Literal["small", "large-v3-turbo"] = "small"
+    scene: Literal["livestream", "live"] = "livestream"
     radio_episode: EpisodeSelection | None = None
     glossary_id: str | None = Field(default=None, max_length=32)
+    glossary_ids: list[str] = Field(default_factory=list, max_length=12)
+    reference_lyrics: str = Field(default="", max_length=80000)
+    default_lyric: bool = False
 
 
 class Edit(BaseModel):
@@ -87,6 +92,7 @@ class Edit(BaseModel):
     note: str = Field(max_length=4000)
     resolved: bool = False
     speaker: str | None = Field(default=None, max_length=60)
+    segment_type: Literal["dialogue", "lyric"] | None = None
     start: int | None = Field(default=None, ge=0, strict=True)
     end: int | None = Field(default=None, ge=1, strict=True)
 
@@ -188,7 +194,28 @@ class LlmConfigPayload(BaseModel):
 
 
 class ProjectRename(BaseModel):
-    title: str = Field(default="", max_length=120)
+    title: str | None = Field(default=None, max_length=120)
+    scene: Literal["livestream", "live"] | None = None
+
+
+class LyricsAlignRequest(BaseModel):
+    revision: str
+    lyrics: str = Field(default="", max_length=80000)
+    min_similarity: float = Field(default=0.42, ge=0.2, le=0.95)
+    apply: bool = False
+    selected_ids: list[str] | None = Field(default=None, max_length=5000)
+    mark_lyric: bool = True
+
+
+class SegmentTypeBatchRequest(BaseModel):
+    revision: str
+    ids: list[str] = Field(min_length=1, max_length=5000)
+    segment_type: Literal["dialogue", "lyric"]
+
+
+class CleanLyricPunctRequest(BaseModel):
+    revision: str
+    ids: list[str] | None = Field(default=None, max_length=5000)
 
 
 class ApplyDiscoveredTermsRequest(BaseModel):
@@ -337,14 +364,19 @@ def create_app(root, output=None):
         )
         meta_path = path / "meta.json"
         custom_title = ""
+        meta_scene = None
         if meta_path.is_file():
             try:
                 meta = subtitles.read(meta_path)
                 if isinstance(meta, dict):
                     custom_title = str(meta.get("title") or "").strip()
+                    if meta.get("scene") in live_scene.SCENES:
+                        meta_scene = meta["scene"]
             except (OSError, ValueError):
                 custom_title = ""
+        scene = live_scene.normalize_scene(meta_scene or source.get("scene"))
         return dict(id=path.name, media=media, name=source["media"], title=custom_title,
+                    scene=scene, has_reference_lyrics=(path / "reference-lyrics.txt").is_file(),
                     audio_only=audio_only, audio_track=source.get("audio_track", 0), start=source["start_ms"],
                     end=source["start_ms"] + source["duration_ms"], model=source["model"])
 
@@ -363,40 +395,58 @@ def create_app(root, output=None):
         file = glossary_path(series_id)
         return parse_glossary(read_glossary(file)) if file.is_file() else []
 
-    def effective_terms(file, series_id=None, glossary_id=None):
+    def effective_terms(file, series_id=None, glossary_ids=None, scene="livestream"):
         local = file.with_suffix(".glossary.tsv") if file is not None else None
         terms = parse_glossary(read_glossary(local)) if local is not None and local.is_file() else []
         if series_id:
             terms = merge_terms(terms, read_series_terms(series_id))
-        if glossary_id:
+        if isinstance(glossary_ids, str):
+            id_list = [glossary_ids] if glossary_ids else []
+        else:
+            id_list = [gid for gid in (glossary_ids or ()) if isinstance(gid, str) and gid]
+        for gid in dict.fromkeys(id_list):
             try:
-                shared = glossary_store.get_terms(glossary_id)
+                shared = glossary_store.get_terms(gid)
             except KeyError:
                 shared = []
             if shared:
                 terms = merge_terms(terms, shared)
+        scene_terms = live_scene.builtin_terms(scene)
+        if scene_terms:
+            terms = merge_terms(terms, scene_terms)
         return terms
 
-    def project_glossary_id(path):
+    def project_glossary_ids(path):
         marker = path / ".project-glossary.json"
         if marker.is_file():
             try:
                 data = subtitles.read(marker)
-                if isinstance(data, dict) and isinstance(data.get("glossary_id"), str):
-                    return data["glossary_id"]
+                if isinstance(data, dict):
+                    ids = []
+                    if isinstance(data.get("glossary_ids"), list):
+                        ids.extend(g for g in data["glossary_ids"] if isinstance(g, str) and g)
+                    if isinstance(data.get("glossary_id"), str) and data["glossary_id"]:
+                        ids.append(data["glossary_id"])
+                    return list(dict.fromkeys(ids))
             except (OSError, ValueError):
-                return None
-        return None
+                return []
+        return []
+
+    def project_glossary_id(path):
+        ids = project_glossary_ids(path)
+        return ids[0] if ids else None
 
     def term_hints(path, merged, info=None):
         episode = radio_catalog()["episodes"].get(path.name)
-        shared_id = project_glossary_id(path)
-        if not episode and not shared_id:
+        shared_ids = project_glossary_ids(path)
+        proj_info = info or summary(path)
+        scene = proj_info.get("scene", "livestream")
+        if not episode and not shared_ids and scene != "live":
             return {}
         files = media_files()
-        media = (info or summary(path, files))["media"]
+        media = proj_info["media"]
         try:
-            terms = effective_terms(files.get(media), episode["series_id"] if episode else None, shared_id)
+            terms = effective_terms(files.get(media), episode["series_id"] if episode else None, shared_ids, scene=scene)
         except (OSError, ValueError):
             # Optional hints must not block opening or saving the subtitle project.
             return {}
@@ -404,11 +454,13 @@ def create_app(root, output=None):
 
     def project_terms(path, info=None):
         files = media_files()
-        media = (info or summary(path, files))["media"]
+        proj_info = info or summary(path, files)
+        media = proj_info["media"]
         episode = radio_catalog()["episodes"].get(path.name)
-        shared_id = project_glossary_id(path)
+        shared_ids = project_glossary_ids(path)
+        scene = proj_info.get("scene", "livestream")
         try:
-            return effective_terms(files.get(media), episode["series_id"] if episode else None, shared_id)
+            return effective_terms(files.get(media), episode["series_id"] if episode else None, shared_ids, scene=scene)
         except (OSError, ValueError):
             return []
 
@@ -894,11 +946,14 @@ def create_app(root, output=None):
             meta = subtitles.read(meta_path) if meta_path.is_file() else {}
             if not isinstance(meta, dict):
                 meta = {}
-            cleaned = " ".join(body.title.split())
-            if cleaned:
-                meta["title"] = cleaned
-            else:
-                meta.pop("title", None)
+            if body.title is not None:
+                cleaned = " ".join(body.title.split())
+                if cleaned:
+                    meta["title"] = cleaned
+                else:
+                    meta.pop("title", None)
+            if body.scene is not None:
+                meta["scene"] = live_scene.normalize_scene(body.scene)
             subtitles.save(meta_path, meta)
             return summary(path)
 
@@ -982,6 +1037,7 @@ def create_app(root, output=None):
                         caption_layout=subtitles.read(style_file) if style_file.is_file() else None, cues=[
                 dict(id=row["id"], start=row["start_ms"], end=row["end_ms"],
                      ja=row["ja"], zh=row["zh"], note=note_by_id[row["id"]], speaker=row.get("speaker", ""),
+                     segment_type="lyric" if row.get("segment_type") == "lyric" else "dialogue",
                      flag=flags.get(row["id"], ""), resolved=row["id"] in resolved,
                      suggestion=correction_for(row, reviews.get(row["id"])))
                 for row in merged
@@ -1037,6 +1093,11 @@ def create_app(root, output=None):
                         row["speaker"] = speaker
                     else:
                         row.pop("speaker", None)
+                if change.segment_type is not None:
+                    if change.segment_type == "lyric":
+                        row["segment_type"] = "lyric"
+                    else:
+                        row.pop("segment_type", None)
                 if change.resolved:
                     resolved.add(change.id)
                 else:
@@ -1134,6 +1195,98 @@ def create_app(root, output=None):
             save_editing(path, edits)
             return {"id": new_id, "project": details(project)}
 
+    @app.get("/api/projects/{project}/lyrics")
+    def get_project_lyrics(project: str):
+        with lock:
+            path = get_project(project)
+            lyrics_file = path / "reference-lyrics.txt"
+            text = lyrics_file.read_text(encoding="utf-8") if lyrics_file.is_file() else ""
+            return {"lyrics": text, "songs": live_scene.parse_reference_lyrics(text)}
+
+    @app.post("/api/projects/{project}/lyrics/align")
+    def align_project_lyrics(project: str, body: LyricsAlignRequest):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            ensure_revision(edits, body.revision)
+            lyrics_text = (body.lyrics or "").strip()
+            lyrics_file = path / "reference-lyrics.txt"
+            if lyrics_text:
+                subtitles.write(lyrics_file, lyrics_text + "\n")
+            merged = subtitles.merged_cues(rows, edits, require_chinese=False)
+            matches = live_scene.align_cues_with_lyrics(merged, lyrics_text, min_similarity=body.min_similarity)
+            if not body.apply:
+                return {"matches": matches, "songs": live_scene.parse_reference_lyrics(lyrics_text)}
+
+            selected_set = set(body.selected_ids) if body.selected_ids is not None else {m["id"] for m in matches}
+            edit_by_id = {item["id"]: item for item in edits["cues"] + edits.get("insertions", [])}
+            resolved = set(edits.get("web_resolved", []))
+            applied_ids: list[str] = []
+            for m in matches:
+                cid = m["id"]
+                if cid not in selected_set:
+                    continue
+                row = edit_by_id.get(cid)
+                if row is None:
+                    continue
+                row["ja_edit" if "ja_edit" in row else "ja"] = m["matched_ja"]
+                if body.mark_lyric:
+                    row["segment_type"] = "lyric"
+                resolved.discard(cid)
+                applied_ids.append(cid)
+            if applied_ids:
+                edits["web_resolved"] = sorted(resolved)
+                subtitles.merged_cues(rows, edits, require_chinese=False)
+                save_editing(path, edits)
+            return {"applied_ids": applied_ids, "matches": matches, "project": details(project)}
+
+    @app.post("/api/projects/{project}/segment-types")
+    def update_segment_types(project: str, body: SegmentTypeBatchRequest):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            ensure_revision(edits, body.revision)
+            edit_by_id = {item["id"]: item for item in edits["cues"] + edits.get("insertions", [])}
+            updated = 0
+            for cid in dict.fromkeys(body.ids):
+                row = edit_by_id.get(cid)
+                if row is None:
+                    continue
+                if body.segment_type == "lyric":
+                    row["segment_type"] = "lyric"
+                else:
+                    row.pop("segment_type", None)
+                updated += 1
+            subtitles.merged_cues(rows, edits, require_chinese=False)
+            save_editing(path, edits)
+            return {"updated": updated, "project": details(project)}
+
+    @app.post("/api/projects/{project}/clean-lyric-punctuation")
+    def clean_project_lyric_punctuation(project: str, body: CleanLyricPunctRequest):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            ensure_revision(edits, body.revision)
+            target_set = set(body.ids) if body.ids is not None else None
+            cleaned_count = 0
+            for row in edits["cues"] + edits.get("insertions", []):
+                if target_set is not None:
+                    if row["id"] not in target_set:
+                        continue
+                elif row.get("segment_type") != "lyric":
+                    continue
+                zh = row.get("zh", "")
+                if not zh.strip():
+                    continue
+                new_zh = live_scene.clean_lyric_punctuation(zh)
+                if new_zh != zh:
+                    row["zh"] = new_zh
+                    cleaned_count += 1
+            if cleaned_count:
+                subtitles.merged_cues(rows, edits, require_chinese=False)
+                save_editing(path, edits)
+            return {"cleaned": cleaned_count, "project": details(project)}
+
     @app.post("/api/projects/{project}/retranslate")
     def retranslate_cues(project: str, body: RetranslateRequest):
         use_cloud = body.provider == "cloud"
@@ -1157,15 +1310,20 @@ def create_app(root, output=None):
                 if any(cue_id not in by_id for cue_id in target_ids):
                     raise HTTPException(422, "包含无效或已删除的字幕 ID。")
                 target_cues = [
-                    dict(id=cid, ja=by_id[cid]["ja"], start_ms=by_id[cid]["start_ms"], end_ms=by_id[cid]["end_ms"])
+                    dict(
+                        id=cid, ja=by_id[cid]["ja"], start_ms=by_id[cid]["start_ms"], end_ms=by_id[cid]["end_ms"],
+                        **({"segment_type": "lyric"} if by_id[cid].get("segment_type") == "lyric" else {}),
+                    )
                     for cid in target_ids
                 ]
-                terms = project_terms(path)
+                proj_info = summary(path)
+                proj_scene = proj_info.get("scene", "livestream")
+                terms = project_terms(path, proj_info)
 
             try:
                 if use_cloud:
                     translated = cloud_translation.translate_subtitle_subset(
-                        cloud_cfg, merged, target_ids, terms, batch_size=12, context_radius=5,
+                        cloud_cfg, merged, target_ids, terms, batch_size=12, context_radius=5, scene=proj_scene,
                     )
                 else:
                     with local_translation.server(llama_server, translation_model, translation_gpu_layers) as complete:
@@ -1174,6 +1332,7 @@ def create_app(root, output=None):
                             dict(request_id=f"retranslate-{uuid4().hex[:8]}", cues=target_cues, context=[], glossary=terms),
                             enforce_terms=bool(terms),
                             kind="subtitle",
+                            scene=proj_scene,
                         )
             except (RuntimeError, ValueError) as error:
                 raise HTTPException(502, str(error)) from error
@@ -1445,6 +1604,10 @@ def create_app(root, output=None):
             recheck_args.extend(["--overlap-model", str(overlap_model)])
         chunk_dir = store.directory / f"{job_id}-transcribe-chunks"
         use_turbo = getattr(body, "asr_model", "small") == "large-v3-turbo"
+        proj_scene = live_scene.normalize_scene(getattr(body, "scene", "livestream"))
+        scene_args = ["--scene", proj_scene] if proj_scene != "livestream" else []
+        lyric_prompt = live_scene.extract_lyric_prompt_terms(getattr(body, "reference_lyrics", "")) if proj_scene == "live" else ""
+        prompt_args = ["--prompt", lyric_prompt] if lyric_prompt else []
         asr_model_arg = (
             local_model("faster-whisper-large-v3-turbo", "deepdml/faster-whisper-large-v3-turbo-ct2")
             if use_turbo else local_model("faster-whisper-small", "small")
@@ -1454,7 +1617,7 @@ def create_app(root, output=None):
              ["transcribe", str(file), "--start", str(body.start), "--duration", str(body.duration),
               *(["--media-id", body.media] if file.parent == audio_dir else []),
               "--checkpoint-dir", str(chunk_dir),
-              "--model", asr_model_arg, *glossary_args]),
+              "--model", asr_model_arg, *scene_args, *prompt_args, *glossary_args]),
             ("正在用 GPU 复识漏句" if cuda_recheck else "正在复识漏句", recheck_args),
         ]
         if body.neon:
@@ -1467,7 +1630,7 @@ def create_app(root, output=None):
                 ("正在本地分批翻译", ["batch-translate", "--run", str(translation_run),
                                   "--local-model", str(translation_model), "--llama-server", str(llama_server),
                                   "--gpu-layers", translation_gpu_layers, "--batch-size", "12", *repair_args,
-                                  *glossary_args]),
+                                  *scene_args, *glossary_args]),
                 ("正在校验并导出双语字幕", ["publish-local"]),
             ])
         elif body.cloud_translation:
@@ -1476,7 +1639,7 @@ def create_app(root, output=None):
             steps.extend([
                 ("正在用在线 API 上下文翻译", ["batch-translate", "--run", str(cloud_run),
                                           "--cloud-config", str(cloud_translation.config_path(cache)),
-                                          "--batch-size", "12", *repair_args, *glossary_args]),
+                                          "--batch-size", "12", *repair_args, *scene_args, *glossary_args]),
                 ("正在校验并导出双语字幕", ["publish-local"]),
             ])
 
@@ -1555,8 +1718,47 @@ def create_app(root, output=None):
                             episode["title"] = " ".join(episode["title"].split())
                             catalog["episodes"][job["project"]] = episode
                             subtitles.save(radio_file, catalog)
-                    if args[0] == "transcribe" and body.glossary_id and folder.is_dir():
-                        subtitles.save(folder / ".project-glossary.json", {"glossary_id": body.glossary_id})
+                    if args[0] == "transcribe" and folder.is_dir():
+                        selected_gids = list(dict.fromkeys([
+                            *(body.glossary_ids or []),
+                            *([body.glossary_id] if body.glossary_id else []),
+                        ]))
+                        if selected_gids:
+                            subtitles.save(folder / ".project-glossary.json", {
+                                "glossary_id": selected_gids[0],
+                                "glossary_ids": selected_gids,
+                            })
+                        if proj_scene == "live":
+                            meta_path = folder / "meta.json"
+                            meta = subtitles.read(meta_path) if meta_path.is_file() else {}
+                            if not isinstance(meta, dict):
+                                meta = {}
+                            meta["scene"] = "live"
+                            subtitles.save(meta_path, meta)
+                            if not (folder / "caption-layout.json").is_file() and not is_audio(file):
+                                subtitles.save(folder / "caption-layout.json", caption_layout.default_live_video_layout())
+                            ref_lyrics = (getattr(body, "reference_lyrics", "") or "").strip()
+                            if ref_lyrics:
+                                subtitles.write(folder / "reference-lyrics.txt", ref_lyrics + "\n")
+                            if getattr(body, "default_lyric", False) or ref_lyrics:
+                                rows_init, edits_init = subtitles.load_project(folder)
+                                changed_init = False
+                                if getattr(body, "default_lyric", False):
+                                    for item in edits_init["cues"]:
+                                        item["segment_type"] = "lyric"
+                                    changed_init = True
+                                if ref_lyrics:
+                                    merged_init = subtitles.merged_cues(rows_init, edits_init, require_chinese=False)
+                                    auto_matches = live_scene.align_cues_with_lyrics(merged_init, ref_lyrics, min_similarity=0.62)
+                                    by_id_init = {item["id"]: item for item in edits_init["cues"]}
+                                    for m in auto_matches:
+                                        row_i = by_id_init.get(m["id"])
+                                        if row_i is not None:
+                                            row_i["ja_edit"] = m["matched_ja"]
+                                            row_i["segment_type"] = "lyric"
+                                            changed_init = True
+                                if changed_init:
+                                    subtitles.save(folder / "translation.json", edits_init)
                     fields = {"local_translation_version": run_version} if args[0] == "batch-translate" else {}
                     job = store.save(
                         job,
@@ -1623,8 +1825,13 @@ def create_app(root, output=None):
             episode = body.radio_episode
             if episode and (not is_audio(file) or episode.series_id not in radio_catalog()["series"]):
                 raise HTTPException(422, "请选择可用于这个音频工程的系列。")
-            if body.glossary_id and glossary_store.get(body.glossary_id) is None:
-                raise HTTPException(404, "找不到所选的通用术语库。")
+            selected_gids = list(dict.fromkeys([
+                *(body.glossary_ids or []),
+                *([body.glossary_id] if body.glossary_id else []),
+            ]))
+            for gid in selected_gids:
+                if glossary_store.get(gid) is None:
+                    raise HTTPException(404, "找不到所选的通用术语库。")
             key = uuid4().hex[:12]
             job = dict(id=key, project=f"web-{key}", media_name=file.name, request=body.model_dump(),
                        input=media_snapshot(file), state="running", label="正在准备音轨", error="",
@@ -1633,7 +1840,9 @@ def create_app(root, output=None):
                        local_repair=body.local_translation or body.cloud_translation)
             job["logs"] = append_log(job, f"创建字幕任务：{file.name}", step=0)
             try:
-                glossary = glossary_tsv(effective_terms(file, episode.series_id if episode else None, body.glossary_id))
+                glossary = glossary_tsv(effective_terms(
+                    file, episode.series_id if episode else None, selected_gids, scene=body.scene,
+                ))
                 if glossary:
                     job["glossary"] = glossary
             except (OSError, ValueError) as error:

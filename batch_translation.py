@@ -71,7 +71,13 @@ def select_cues(source, cues, start, duration):
 
 def request_batches(cues, glossary, batch_size):
     pending = [index for index, cue in enumerate(cues) if not cue["zh"].strip()]
-    scope = [{key: row[key] for key in CUE_FIELDS} for row in cues]
+    scope = [
+        {
+            **{key: row[key] for key in CUE_FIELDS},
+            **({"segment_type": "lyric"} if row.get("segment_type") == "lyric" else {}),
+        }
+        for row in cues
+    ]
     for start in range(0, len(pending), batch_size):
         indexes = pending[start:start+batch_size]
         targets = set(indexes)
@@ -147,7 +153,10 @@ def export_translation(directory, source, selected, existing, translated, start,
         cue_id = cue["id"]
         reply = translated.get(cue_id, {})
         note = "\n".join(dict.fromkeys(filter(None, (notes[cue_id], reply.get("note")))))
-        edits.append(dict(id=cue_id, ja_edit="", zh=cue["zh"] or reply.get("zh", ""), note=note))
+        edits.append(dict(
+            id=cue_id, ja_edit="", zh=cue["zh"] or reply.get("zh", ""), note=note,
+            **({"segment_type": "lyric"} if cue.get("segment_type") == "lyric" else {}),
+        ))
     resolved = {cue["id"] for cue in selected}.intersection(existing.get("web_resolved", []))
     with TemporaryDirectory(prefix="export-", dir=directory) as scratch:
         draft = Path(scratch) / "translated"
@@ -179,6 +188,7 @@ def run(args):
                                               report, glossary)
     selected, start, end = select_cues(source, subtitles.merged_cues(rows, edits, require_chinese=False),
                                        args.start, args.duration)
+    scene = getattr(args, "scene", None) or source.get("scene", "livestream")
     requests = list(request_batches(selected, glossary, args.batch_size))
     manifest = dict(schema=1, source_hash=edits["source_hash"], edit_hash=subtitles.fingerprint(edits),
                     start_ms=start, end_ms=end, batch_size=args.batch_size, cue_count=len(selected),
@@ -243,9 +253,9 @@ def run(args):
                         if local_complete is None:
                             local_complete = processes.enter_context(local_translation.server(
                                 args.llama_server, local_model, args.gpu_layers))
-                        reply = local_translation.translate(local_complete, request, enforce_terms=repair)
+                        reply = local_translation.translate(local_complete, request, enforce_terms=repair, scene=scene)
                     elif cloud_cfg is not None:
-                        reply = cloud_translation.translate_batch(cloud_cfg, request, kind="subtitle")
+                        reply = cloud_translation.translate_batch(cloud_cfg, request, kind="subtitle", scene=scene)
                     elif response is not None and response.is_file():
                         reply = subtitles.read(response)
                     else:

@@ -862,6 +862,23 @@
 - 同步 [PRODUCT.md](PRODUCT.md) 演进路线至 `v1.4.0` 基线，打标 **`v1.4.0`** 并推送至 GitHub，同步发布 `Yakiniku Studio v1.4.0`（Latest）Release。
 
 
+## 83. 2026-12-02 v1.5 Phase 1 + Phase 2：「生放送 / Live 演出」视频场景模式、多词库叠加、MC/歌词双轨与多曲目官方歌词对齐
+
+- **核心场景引擎**（[live_scene.py](live_scene.py)）：
+  - 新增纯标准库 `live_scene.py`，内置「生放送 / 综艺（`livestream`）」与「Live 演出（`live`）」两套领域基础词表（如安可、Call、应援棒、歌单、降调副歌、彩带、内场/看台、千秋乐等），支持与素材旁 `.glossary.tsv`、系列词表及多选通用术语库按优先级叠加合并。
+  - 实现 Live 间奏/掌声期 Whisper 幻觉过滤器 `is_live_hallucination()`、歌词句末去句号/逗号工具 `clean_lyric_punctuation()`，以及单曲与多曲目（`=== 曲名 ===`）官方歌词解析与假名读音模糊对齐器 `align_cues_with_lyrics()`（保留毫秒时间码、仅纠偏高匹配唱段并避开前后 MC 对白）。
+- **ASR、双轨翻译与双样式渲染打通**（[subtitles.py](subtitles.py)、[local_translation.py](local_translation.py)、[cloud_translation.py](cloud_translation.py)、[batch_translation.py](batch_translation.py)、[caption_layout.py](caption_layout.py)、[burn_video.py](burn_video.py)）：
+  - `subtitles.py` 新增 `--scene live`（实测标定：Live 连续伴奏下 Silero VAD 会将整首歌合并为单条超长语音导致漏句，关闭 `vad_filter=False` 交由 Whisper 原生分句并配合 `is_live_hallucination()` 后检出率提升 17 倍），并在 `merged_cues()` 透传每条字幕的 `segment_type: "dialogue" | "lyric"`。
+  - `local_translation.py`（新增 `LIVE_COMMON_WORDS`）与 `cloud_translation.py` 均按单句 `segment_type` 自动切换「歌词意境风格（凝练、无句末句号）」与「舞台 MC 现场风格」。
+  - `caption_layout.py` 与 `burn_video.py` 新增可选 `lyric_style`（`prefix: "♪ "`、独立字色与描边色）及 `default_live_video_layout()` 预设，ASS 导出与硬压 MP4 均原生区分歌词与 MC 样式。
+- **后端 API 与前端工作台**（[studio_web.py](studio_web.py)、[LyricsAlignPanel.tsx](web/src/LyricsAlignPanel.tsx)、[CaptionSettings.tsx](web/src/CaptionSettings.tsx)、[CaptionOverlay.tsx](web/src/CaptionOverlay.tsx)、[main.tsx](web/src/main.tsx)、[style.css](web/src/style.css)）：
+  - 「新建字幕工程」弹窗新增「视频场景模式」选择器、通用术语库**多选芯片组**，选 Live 模式时支持填写参考歌词与「默认按单曲歌词模式处理」。
+  - 工程顶栏新增可一键切换的场景徽标，工具栏新增「歌词对齐」面板（支持单曲/多曲目差异预览、勾选应用纠偏并标为歌词、可选立即重译、整片标为歌词/MC 与一键清洗句末句号）；单句编辑器支持随时切换「♪ 歌词 / MC」，字幕样式面板支持「载入 Live 演出预设」与实时预览。
+- **验收与真实《莲之空 Live》端到端实测**：
+  - 新增 [tests/test_live_scene.py](tests/test_live_scene.py)，全量后端单测 **143/143 通过**（`9.30s`），`.\doctor.ps1 --strict` **17 OK / 0 WARN / 0 FAIL / 1 INFO**，前端 `tsc --noEmit && vite build` 通过（`2.25s`）。
+  - 在真实视频 `data/input/videos/【双语Live】赠你迷人的花束！- 莲之空.mp4`（前 90 秒）上完成对照与全链路实测：默认 `vad_filter=True` 仅检出 **1 句**，标定 `--scene live`（`vad_filter=False` + 幻觉过滤）后精准检出 **17 句**（提升 17 倍）；本地 `HY-MT1.5-1.8B` 11.4 秒完成 17 句 Live 歌词翻译，句末句号残留 `0` 条，`ja-zh.ass` 产出 17/17 条 `Track1Lyric`（含 `♪ ` 前缀）双语字幕。
+
+
 ## 83. 2026-11-29 v1.5 前的文档与视频导出整理
 
 - README 保留操作和常用入口，DESIGN 集中说明工程目录、文件格式与模块职责，PRODUCT 简化已发布版本的里程碑。历史开发记录保留，49 处仅存在于本机的产物路径改为本地附件引用。

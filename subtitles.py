@@ -14,6 +14,7 @@ import urllib.request
 import wave
 
 import gemini_audio
+import live_scene
 from gemini_api import configured_key
 from glossary import local_correction, matching_terms, normalized, parse_glossary, read_glossary, recognition_prompt
 
@@ -264,17 +265,32 @@ def transcribe(a):
                                  compute_type="int8" if a.device == "cpu" else "int8_float16",
                                  cpu_threads=a.threads)
         block_offset = offset + round(left * 1000)
-        segments, info = model.transcribe(samples, language="ja", task="transcribe", beam_size=5,
-                                          vad_filter=True, word_timestamps=a.word_timestamps,
-                                          condition_on_previous_text=False, initial_prompt=prompt)
+        scene = live_scene.normalize_scene(getattr(a, "scene", "livestream"))
+        transcribe_kwargs = dict(
+            language="ja", task="transcribe", beam_size=5,
+            vad_filter=True, word_timestamps=a.word_timestamps,
+            condition_on_previous_text=False, initial_prompt=prompt,
+        )
+        if scene == "live":
+            # Silero VAD collapses continuous Live backing tracks into giant segments; disable VAD and
+            # rely on Whisper's native segmentation + live_scene.is_live_hallucination() filtering.
+            transcribe_kwargs["vad_filter"] = False
+        segments, info = model.transcribe(samples, **transcribe_kwargs)
         chunk_duration_ms = round((left + info.duration) * 1000)
         duration_ms = max(duration_ms, chunk_duration_ms)
         chunk_rows = []
         for seg in segments:
-            if not seg.text.strip() or (long_audio and not first <= left + (seg.start + seg.end) / 2 < last):
+            text_clean = seg.text.strip()
+            if not text_clean or (long_audio and not first <= left + (seg.start + seg.end) / 2 < last):
+                continue
+            if scene == "live" and live_scene.is_live_hallucination(
+                text_clean,
+                avg_logprob=getattr(seg, "avg_logprob", 0.0),
+                no_speech_prob=getattr(seg, "no_speech_prob", 0.0),
+            ):
                 continue
             chunk_rows.append(dict(id=f"u{len(rows)+len(chunk_rows)+1:04}", start_ms=block_offset+round(seg.start*1000),
-                                   end_ms=block_offset+round(seg.end*1000), ja=seg.text.strip(),
+                                   end_ms=block_offset+round(seg.end*1000), ja=text_clean,
                                    avg_logprob=seg.avg_logprob, no_speech_prob=seg.no_speech_prob,
                                    words=[dict(text=w.word, start_ms=block_offset+round(w.start*1000),
                                                end_ms=block_offset+round(w.end*1000)) for w in seg.words or []]))
@@ -287,6 +303,8 @@ def transcribe(a):
     source = dict(schema=1, media=a.video.name, media_size=a.video.stat().st_size,
                   audio_track=a.track, start_ms=offset, duration_ms=duration_ms,
                   model=Path(a.model).name, language="ja", prompt=prompt, cues=rows)
+    if live_scene.normalize_scene(getattr(a, "scene", "livestream")) == "live":
+        source["scene"] = "live"
     if getattr(a, "media_id", None):
         source["media_id"] = a.media_id
     save(a.out / "source.ja.json", source)
@@ -350,6 +368,8 @@ def merged_cues(rows, edits, *, require_chinese=True):
                    start_ms=edit.get("start_ms", r["start_ms"]), end_ms=edit.get("end_ms", r["end_ms"]))
         if edit.get("speaker"):
             cue["speaker"] = edit["speaker"]
+        if edit.get("segment_type") == "lyric":
+            cue["segment_type"] = "lyric"
         merged.append(cue)
     for item in edits.get("insertions", []):
         if item["id"] not in deleted:
@@ -786,6 +806,8 @@ def main():
     st.add_argument("--duration", type=float)
     st.add_argument("--prompt", default="")
     st.add_argument("--glossary", type=Path, help="Per-video Japanese/Chinese terminology TSV")
+    st.add_argument("--scene", choices=list(live_scene.SCENES), default="livestream",
+                    help="Video scene profile (livestream or live)")
     st.add_argument("--checkpoint-dir", type=Path, help="Directory for per-chunk transcription checkpoints (resumable)")
     st.add_argument("--no-word-timestamps", dest="word_timestamps", action="store_false",
                     help="Keep cue timestamps without running word alignment")
@@ -832,6 +854,8 @@ def main():
     batch.add_argument("--gpu-layers", default="auto", help="Model layers to offload or 0 for CPU only")
     batch.add_argument("--repair", action="store_true", help="Apply confirmed gaps and glossary aliases to the draft")
     batch.add_argument("--glossary", type=Path, help="Per-video Japanese/Chinese terminology TSV")
+    batch.add_argument("--scene", choices=list(live_scene.SCENES), default=None,
+                       help="Video scene profile override (livestream or live)")
     reviewed = sub.add_parser("neon-export", help="Export a separate version using reviewed decisions")
     reviewed.add_argument("--decisions", required=True, type=Path)
     ex = sub.add_parser("export")

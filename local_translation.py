@@ -12,6 +12,7 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from glossary import matching_terms, normalized
+import live_scene
 from semantic_review import reversed_possibility
 
 
@@ -27,6 +28,14 @@ COMMON_WORDS = (
      re.compile(r"集合信号(?:已发出)?|结束"), re.compile(r"終わ|終了|集合")),
     (re.compile(r"結構(?![式図的])"), "結構", "相当", re.compile(r"相当|挺|蛮|还算|不少|足够|颇"),
      re.compile(r"结构|构造"), re.compile(r"構造")),
+)
+LIVE_COMMON_WORDS = (
+    (re.compile(r"アンコール"), "アンコール", "安可", re.compile(r"安可|返场"),
+     re.compile(r"安科|安柯"), re.compile(r"アンコ[一ー]?")),
+    (re.compile(r"ペンライト|ペンラ"), "ペンライト", "应援棒", re.compile(r"应援棒|荧光棒|手灯"),
+     re.compile(r"钢笔灯|笔灯"), re.compile(r"万年筆")),
+    (re.compile(r"盛り上がっ"), "盛り上がって", "嗨起来", re.compile(r"嗨|热烈|燃|热闹|高涨|气氛"),
+     re.compile(r"隆起|鼓起|堆高"), re.compile(r"地面|土")),
 )
 MANGA_COMMON_WORDS = (
     (re.compile(
@@ -125,15 +134,26 @@ def server(executable, model, gpu_layers):
                     process.wait()
 
 
-def translate(complete, request, *, enforce_terms=False, kind="subtitle"):
+def translate(complete, request, *, enforce_terms=False, kind="subtitle", scene="livestream"):
     result = []
-    instruction = ("将以下漫画台词翻译为简体中文，只输出译文，不要额外解释或自行添词："
-                   if kind == "manga" else "将以下文本翻译为简体中文，只输出这条字幕的译文，不要额外解释：")
-    rules = COMMON_WORDS + MANGA_COMMON_WORDS if kind == "manga" else COMMON_WORDS
+    norm_scene = live_scene.normalize_scene(scene)
+    if kind == "manga":
+        default_instruction = "将以下漫画台词翻译为简体中文，只输出译文，不要额外解释或自行添词："
+        rules = COMMON_WORDS + MANGA_COMMON_WORDS
+    elif norm_scene == "live":
+        default_instruction = "将以下Live演出现场MC日语台词翻译为热情自然的简体中文，只输出这条字幕的译文，不要额外解释："
+        rules = COMMON_WORDS + LIVE_COMMON_WORDS
+    else:
+        default_instruction = "将以下文本翻译为简体中文，只输出这条字幕的译文，不要额外解释："
+        rules = COMMON_WORDS
+    lyric_instruction = "将以下日语歌词翻译为凝练、有韵律感的简体中文，只输出译文，不要加句末句号或额外解释："
     for cue in request["cues"]:
+        is_lyric = kind != "manga" and cue.get("segment_type") == "lyric"
+        instruction = lyric_instruction if is_lyric else default_instruction
         terms = matching_terms(request["glossary"], [cue])
         if enforce_terms and len(terms) == 1 and normalized(cue["ja"]).strip("。！？?!、，. ") == normalized(terms[0]["ja"]):
-            result.append(dict(id=cue["id"], zh=terms[0]["zh"], note=""))
+            zh_exact = live_scene.clean_lyric_punctuation(terms[0]["zh"]) if is_lyric else terms[0]["zh"]
+            result.append(dict(id=cue["id"], zh=zh_exact, note=""))
             continue
         source = normalized(cue["ja"])
         terms_source = "\n".join(normalized(text) for term in terms for text in (term["ja"], *term["aliases"]))
@@ -144,6 +164,8 @@ def translate(complete, request, *, enforce_terms=False, kind="subtitle"):
         prefix = f"参考下面的翻译：\n{references}" if references else ""
         prompt = "\n\n".join(filter(None, [prefix, instruction, cue["ja"]]))
         zh, truncated = complete(prompt)
+        if is_lyric and zh:
+            zh = live_scene.clean_lyric_punctuation(zh)
         missing = sum(normalized(term["zh"]) not in normalized(zh) for term in terms) if enforce_terms else 0
         missing += sum(
             (not rule[3].search(zh)) or (bool(rule[4].search(zh)) and not rule[5].search(source))
