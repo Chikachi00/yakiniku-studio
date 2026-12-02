@@ -432,6 +432,26 @@ def run_diagnostics(
         fix="" if turbo_ok else "如需高精度多人综艺/方言转写，运行 .\\download-models.ps1 --only whisper-turbo",
     ))
 
+    vocal_sep_path = cache / "models/vocal-sep/UVR-MDX-NET-Voc_FT.onnx"
+    vocal_sep_file_ok = vocal_sep_path.is_file() and vocal_sep_path.stat().st_size > 10 * 1024 * 1024
+    vocal_sep_ort_ok = mod_status["onnxruntime"]
+    if vocal_sep_file_ok and vocal_sep_ort_ok:
+        vsep_status = "ok"
+        vsep_detail = f"已就绪（{vocal_sep_path.name}，{vocal_sep_path.stat().st_size / (1024 * 1024):.1f} MB）"
+        vsep_fix = ""
+    elif vocal_sep_file_ok and not vocal_sep_ort_ok:
+        vsep_status = "warn"
+        vsep_detail = "已放置人声分离 ONNX 模型，但缺少 onnxruntime"
+        vsep_fix = "安装 onnxruntime 或完整依赖（asr-libs）后可启用 Live 离线人声分离。"
+    else:
+        vsep_status = "info"
+        vsep_detail = "未安装（Live 演出可选按需下载）"
+        vsep_fix = "如需在 Live 转写前离线分离伴奏与人声，运行 .\\download-models.ps1 --only vocal-sep"
+    checks.append(CheckItem(
+        id="model_vocal_sep", category="models", label="Live 人声分离模型（UVR-MDX-NET-Voc_FT，可选）",
+        level="optional", status=vsep_status, detail=vsep_detail, fix=vsep_fix,
+    ))
+
     kotoba_ok, kotoba_detail = _check_whisper_dir(cache / "models/kotoba-whisper-v2.0-faster")
     checks.append(CheckItem(
         id="model_kotoba", category="models", label="空档与对白复识模型（Kotoba v2.0）",

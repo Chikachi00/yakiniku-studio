@@ -32,8 +32,14 @@ WHISPER_TURBO_FILES = ("config.json", "model.bin", "preprocessor_config.json", "
 KOTOBA_FILES = ("config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json")
 HYMT_FILE = "HY-MT1.5-1.8B-Q4_K_M.gguf"
 TESSDATA_FILES = ("jpn.traineddata", "jpn_vert.traineddata")
+VOCAL_SEP_FILE = "UVR-MDX-NET-Voc_FT.onnx"
+VOCAL_SEP_HF_REPO = "aaatmy/uvr-mdx-net-onnx"
+VOCAL_SEP_FALLBACK_URL = (
+    "https://github.com/TRvlvr/model_repo/releases/download/"
+    "all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx"
+)
 
-ALL_COMPONENTS = ("whisper", "whisper-turbo", "kotoba", "hymt", "llama", "tessdata", "pyannote")
+ALL_COMPONENTS = ("whisper", "whisper-turbo", "kotoba", "hymt", "llama", "tessdata", "pyannote", "vocal-sep")
 PROFILES = {
     "subtitle": ("whisper", "kotoba", "hymt", "llama"),
     "manga": ("hymt", "llama", "tessdata"),
@@ -336,6 +342,21 @@ def build_plan(
             "items": [{"url": PYANNOTE_ARCHIVE_URL, "dest": str(target)}],
         })
 
+    if "vocal-sep" in components:
+        target = cache / "models/vocal-sep" / VOCAL_SEP_FILE
+        plan.append({
+            "component": "vocal-sep",
+            "label": "Live 人声分离模型（UVR-MDX-NET-Voc_FT ONNX）",
+            "kind": "files",
+            "target": str(target),
+            "present": target.is_file() and target.stat().st_size > 10 * 1024 * 1024,
+            "items": [{
+                "url": hf_file_url(hf_endpoint, VOCAL_SEP_HF_REPO, VOCAL_SEP_FILE),
+                "fallback_urls": [VOCAL_SEP_FALLBACK_URL],
+                "dest": str(target),
+            }],
+        })
+
     return plan
 
 
@@ -367,7 +388,19 @@ def execute_plan(
             for item in entry["items"]:
                 dest = Path(item["dest"])
                 printer(f"       下载 {dest.name} ...")
-                downloader(item["url"], dest, force=force)
+                urls = [item["url"], *item.get("fallback_urls", [])]
+                last_exc: Exception | None = None
+                for idx, candidate_url in enumerate(urls):
+                    try:
+                        if idx > 0:
+                            printer(f"       主源失败，尝试备用源：{candidate_url}")
+                        downloader(candidate_url, dest, force=force)
+                        last_exc = None
+                        break
+                    except (HTTPError, URLError, OSError, RuntimeError) as exc:
+                        last_exc = exc
+                if last_exc is not None:
+                    raise last_exc
             if kind == "gguf":
                 target_path = Path(entry["target"])
                 if not _is_valid_gguf(target_path):

@@ -42,7 +42,7 @@ type TermHints = Record<string, { source: string; suggested: string; terms: { ja
 type SemanticHints = Record<string, { kind: string; detail: string; related?: string }[]>
 type DeletedCue = { id: string; start: number; end: number; ja: string; zh: string }
 type Project = Summary & { revision: string; cues: Cue[]; deleted_cues?: DeletedCue[]; candidates: Gap[]; dialogue?: Gap[]; dialogue_scan?: DialogueScan; caption_layout?: CaptionLayout | null; term_hints?: TermHints; semantic?: SemanticHints }
-type Library = { projects: Summary[]; videos: Media[]; jobs: Job[]; local_translation?: boolean; cloud_translation?: boolean; cloud_model?: string; whisper_turbo?: boolean; unreadable_audio?: string[]; radio?: RadioCatalog }
+type Library = { projects: Summary[]; videos: Media[]; jobs: Job[]; local_translation?: boolean; cloud_translation?: boolean; cloud_model?: string; whisper_turbo?: boolean; vocal_sep?: boolean; unreadable_audio?: string[]; radio?: RadioCatalog }
 type Job = { id: string; project: string; media_name: string; state: 'running' | 'done' | 'error' | 'interrupted';
   label: string; step: number; completed: number; total: number; available: boolean; error?: string }
 type View = 'all' | 'flagged' | 'pacing' | 'gaps'
@@ -164,6 +164,7 @@ function App() {
   const [newGlossaryIds, setNewGlossaryIds] = useState<string[]>([])
   const [newRefLyrics, setNewRefLyrics] = useState('')
   const [newDefaultLyric, setNewDefaultLyric] = useState(false)
+  const [newVocalSep, setNewVocalSep] = useState(false)
   const [sharedGlossaries, setSharedGlossaries] = useState<SharedGlossary[]>([])
   const [utilityDrawer, setUtilityDrawer] = useState<'none' | 'glossary' | 'jobs' | 'doctor' | 'llm'>('none')
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
@@ -824,12 +825,14 @@ function App() {
         glossary_ids: newGlossaryIds,
         reference_lyrics: !newAudio && newScene === 'live' ? newRefLyrics : '',
         default_lyric: !newAudio && newScene === 'live' ? newDefaultLyric : false,
+        vocal_sep: !newAudio && newScene === 'live' && Boolean(library.vocal_sep) ? newVocalSep : false,
       })
       setJob(next)
       setNewSeries('')
       setNewGlossaryIds([])
       setNewRefLyrics('')
       setNewDefaultLyric(false)
+      setNewVocalSep(false)
       dialog.current?.close()
     } catch (e) { setError((e as Error).message) }
     finally { setBusy(false) }
@@ -1802,6 +1805,19 @@ function App() {
           <label className="neon-check">
             <input type="checkbox" checked={newDefaultLyric} onChange={(e) => setNewDefaultLyric(e.target.checked)}/>
             <span>默认按单曲歌词模式处理（整段标为「♪ 歌词」，适合 3–6 分钟单曲切片）</span>
+          </label>
+          <label className="neon-check">
+            <input
+              type="checkbox"
+              checked={Boolean(library.vocal_sep) && newVocalSep}
+              disabled={!library.vocal_sep}
+              onChange={(e) => setNewVocalSep(e.target.checked)}
+            />
+            <span>
+              {library.vocal_sep
+                ? '转写前先离线分离伴奏与人声（UVR-MDX-NET，仅用于 Live 听写，不改动原片音轨）'
+                : '转写前先离线分离伴奏与人声（未安装模型，需运行 .\\download-models.ps1 --only vocal-sep）'}
+            </span>
           </label>
           <label>参考官方日文歌词（选填，支持单曲或 === 曲名 === 多曲目）
             <textarea rows={3} lang="ja" value={newRefLyrics}

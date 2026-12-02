@@ -15,6 +15,7 @@ import wave
 
 import gemini_audio
 import live_scene
+import vocal_separation
 from gemini_api import configured_key
 from glossary import local_correction, matching_terms, normalized, parse_glossary, read_glossary, recognition_prompt
 
@@ -200,7 +201,7 @@ def dedupe_chunk_cues(rows):
 
 
 def _chunk_checkpoint_manifest(a, offset, prompt):
-    return dict(
+    manifest = dict(
         schema=1,
         media=a.video.name,
         media_size=a.video.stat().st_size,
@@ -212,6 +213,10 @@ def _chunk_checkpoint_manifest(a, offset, prompt):
         word_timestamps=bool(a.word_timestamps),
         block_seconds=TRANSCRIPTION_BLOCK_SECONDS,
     )
+    vsep_model = getattr(a, "vocal_sep_model", None)
+    if vsep_model is not None:
+        manifest["vocal_sep"] = Path(vsep_model).name
+    return manifest
 
 
 def transcribe(a):
@@ -241,7 +246,14 @@ def transcribe(a):
         else:
             save(manifest_path, manifest)
 
+    vsep_model = getattr(a, "vocal_sep_model", None)
+    if vsep_model is not None:
+        vsep_model = Path(vsep_model)
+        if not vsep_model.is_file():
+            raise ValueError(f"Vocal separation model not found: {vsep_model}")
+
     model = None
+    vsep_session = None
     rows = []
     duration_ms = 0
     for chunk_index, first in enumerate(starts):
@@ -255,7 +267,15 @@ def transcribe(a):
         last = min(first + TRANSCRIPTION_BLOCK_SECONDS, a.duration) if long_audio else a.duration
         left = max(0, first - 3) if long_audio else 0
         right = min(a.duration, last + 3) if long_audio else last
-        samples = read_audio(a.video, a.ffmpeg, a.track, a.start + left, None if right is None else right - left)
+        if vsep_model is not None:
+            if vsep_session is None:
+                vsep_session = vocal_separation.create_session(vsep_model, threads=a.threads)
+            samples = vocal_separation.separate_samples_16k(
+                a.ffmpeg, a.video, a.track, a.start + left, None if right is None else right - left,
+                vsep_model, session=vsep_session, threads=a.threads,
+            )
+        else:
+            samples = read_audio(a.video, a.ffmpeg, a.track, a.start + left, None if right is None else right - left)
         if not samples.size:
             if chunk_file is not None:
                 save(chunk_file, dict(first=first, last=last, duration_ms=0, cues=[]))
@@ -305,6 +325,8 @@ def transcribe(a):
                   model=Path(a.model).name, language="ja", prompt=prompt, cues=rows)
     if live_scene.normalize_scene(getattr(a, "scene", "livestream")) == "live":
         source["scene"] = "live"
+    if vsep_model is not None:
+        source["vocal_separated"] = True
     if getattr(a, "media_id", None):
         source["media_id"] = a.media_id
     save(a.out / "source.ja.json", source)
@@ -808,6 +830,8 @@ def main():
     st.add_argument("--glossary", type=Path, help="Per-video Japanese/Chinese terminology TSV")
     st.add_argument("--scene", choices=list(live_scene.SCENES), default="livestream",
                     help="Video scene profile (livestream or live)")
+    st.add_argument("--vocal-sep-model", type=Path,
+                    help="Optional UVR MDX-Net ONNX model for Live vocal separation before ASR")
     st.add_argument("--checkpoint-dir", type=Path, help="Directory for per-chunk transcription checkpoints (resumable)")
     st.add_argument("--no-word-timestamps", dest="word_timestamps", action="store_false",
                     help="Keep cue timestamps without running word alignment")

@@ -42,6 +42,7 @@ import subtitle_repair
 import subtitles
 import term_discovery
 import video_export_web
+import vocal_separation
 from cue_split import MIN_PART_MS, apply_delete, apply_insert, apply_merge, apply_restore, apply_split, split_hints
 from glossary import cue_term_hints, glossary_tsv, local_correction, merge_terms, parse_glossary, read_glossary, series_terms
 from glossary_store import GlossaryStore
@@ -83,6 +84,7 @@ class NewProject(BaseModel):
     glossary_ids: list[str] = Field(default_factory=list, max_length=12)
     reference_lyrics: str = Field(default="", max_length=80000)
     default_lyric: bool = False
+    vocal_sep: bool = False
 
 
 class Edit(BaseModel):
@@ -629,6 +631,7 @@ def create_app(root, output=None):
         return dict(projects=projects, jobs=unfinished, radio=radio,
                     local_translation=llama_server.is_file() and translation_model.is_file(),
                     whisper_turbo=(cache / "models/faster-whisper-large-v3-turbo/model.bin").is_file(),
+                    vocal_sep=vocal_separation.is_installed(cache),
                     cloud_translation=cloud_cfg is not None,
                     cloud_model=cloud_cfg["model"] if cloud_cfg else "",
                     videos=[dict(id=key, name=f.name, audio_only=is_audio(f)) for key, f in files.items()],
@@ -1606,18 +1609,32 @@ def create_app(root, output=None):
         use_turbo = getattr(body, "asr_model", "small") == "large-v3-turbo"
         proj_scene = live_scene.normalize_scene(getattr(body, "scene", "livestream"))
         scene_args = ["--scene", proj_scene] if proj_scene != "livestream" else []
+        use_vocal_sep = (
+            bool(getattr(body, "vocal_sep", False))
+            and proj_scene == "live"
+            and vocal_separation.is_installed(cache)
+        )
+        vocal_sep_args = ["--vocal-sep-model", str(vocal_separation.default_model_path(cache))] if use_vocal_sep else []
         lyric_prompt = live_scene.extract_lyric_prompt_terms(getattr(body, "reference_lyrics", "")) if proj_scene == "live" else ""
         prompt_args = ["--prompt", lyric_prompt] if lyric_prompt else []
         asr_model_arg = (
             local_model("faster-whisper-large-v3-turbo", "deepdml/faster-whisper-large-v3-turbo-ct2")
             if use_turbo else local_model("faster-whisper-small", "small")
         )
+        if use_vocal_sep and use_turbo:
+            transcribe_label = "正在分离人声并高精度转写日语（large-v3-turbo）"
+        elif use_vocal_sep:
+            transcribe_label = "正在分离人声并转写日语"
+        elif use_turbo:
+            transcribe_label = "正在高精度转写日语（large-v3-turbo）"
+        else:
+            transcribe_label = "正在转写日语"
         steps = [
-            ("正在高精度转写日语（large-v3-turbo）" if use_turbo else "正在转写日语",
+            (transcribe_label,
              ["transcribe", str(file), "--start", str(body.start), "--duration", str(body.duration),
               *(["--media-id", body.media] if file.parent == audio_dir else []),
               "--checkpoint-dir", str(chunk_dir),
-              "--model", asr_model_arg, *scene_args, *prompt_args, *glossary_args]),
+              "--model", asr_model_arg, *scene_args, *vocal_sep_args, *prompt_args, *glossary_args]),
             ("正在用 GPU 复识漏句" if cuda_recheck else "正在复识漏句", recheck_args),
         ]
         if body.neon:
@@ -1819,6 +1836,8 @@ def create_app(root, output=None):
             raise HTTPException(422, "请先在顶栏「模型 API」中配置在线翻译接口与密钥。")
         if body.asr_model == "large-v3-turbo" and not (cache / "models/faster-whisper-large-v3-turbo/model.bin").is_file():
             raise HTTPException(422, "尚未安装高精度转写模型（large-v3-turbo），请先运行 .\\download-models.ps1 --only whisper-turbo。")
+        if body.vocal_sep and not vocal_separation.is_installed(cache):
+            raise HTTPException(422, "尚未安装人声分离模型（UVR-MDX-NET-Voc_FT），请先运行 .\\download-models.ps1 --only vocal-sep。")
         with lock:
             if dialogue_running or any(job["state"] == "running" for job in jobs.values()):
                 raise HTTPException(409, "已有一个素材正在处理。")

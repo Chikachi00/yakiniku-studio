@@ -884,3 +884,19 @@
 - README 保留操作和常用入口，DESIGN 集中说明工程目录、文件格式与模块职责，PRODUCT 简化已发布版本的里程碑。历史开发记录保留，49 处仅存在于本机的产物路径改为本地附件引用。
 - 分享、硬压和软字幕封装路由移至 [video_export_web.py](video_export_web.py)。分享和硬压共用任务队列、进度与结果发布，渲染配置和产物目录沿用原约定。两个前端面板共用 [http.ts](web/src/http.ts)，保留取消请求、二进制响应和原有错误提示。
 - 拆分前后的 OpenAPI 文档完全一致，共 68 个路径。138 项后端测试全部通过，前端构建通过。用 FFmpeg 经 HTTP 接口实测横竖屏预览与成片、硬压 MP4 与 ASS 下载、MKV ASS 与 MP4 mov_text 软封，以及压制期间的进度、互斥和中断状态。
+
+
+## 84. 2026-12-02 v1.5 Phase 3：Live 演出按需离线人声分离（`vocal-sep` · 零 PyTorch ONNX）
+
+- **按需模型下载与环境自检**（[download_models.py](download_models.py)、[env_doctor.py](env_doctor.py)）：
+  - 新增可选组件 `vocal-sep`（不包含在默认 `subtitle` / `all` 方案中），通过 `.\download-models.ps1 --only vocal-sep` 下载单文件 `UVR-MDX-NET-Voc_FT.onnx`（63.7 MB）至 `data/cache/models/vocal-sep/`；支持 HuggingFace 主源（兼容 `--hf-endpoint` 镜像）并在主源不可达时自动回退官方 GitHub Releases 备用源。
+  - `env_doctor.py` 新增可选检查项 `model_vocal_sep`（`level="optional"`，未安装时报 `info`、已安装且具备 `onnxruntime` 报 `ok`），保证 `.\doctor.ps1 --strict` 在下载前后均为 `0 WARN / 0 FAIL`。
+- **零 PyTorch / 零 SciPy 离线人声分离引擎**（[vocal_separation.py](vocal_separation.py)）：
+  - 直接复用工作台已有的 `onnxruntime` + `numpy` + `FFmpeg`：纯 NumPy 实现匹配 PyTorch `center=True, pad_mode="reflect"` 与周期 Hann 窗的 STFT/iSTFT、基于 `DIM_F=3072 / DIM_T=256 / N_FFT=7680 / HOP=1024` 的 `GEN_SIZE` 分块推理与精确长度还原，再经 FFmpeg `libswresample` 抗混叠重采样为 16 kHz 单声道 float32 喂给 Whisper。
+  - 仅在转写阶段对输入给 ASR 的音频执行分离，原片音轨、波形预览、分享视频与硬压成品均 100% 保持原声不动。
+- **全链路打通与前端交互**（[subtitles.py](subtitles.py)、[studio_web.py](studio_web.py)、[main.tsx](web/src/main.tsx)）：
+  - `subtitles.py transcribe` 新增 `--vocal-sep-model`，在长素材分块转写循环中懒加载并复用单个 `InferenceSession`，并在 `source.ja.json` 中记录 `vocal_separated: true`。
+  - `GET /api/library` 暴露 `vocal_sep` 就绪状态，`POST /api/jobs` 在模型未安装时返回 HTTP `422` 与下载命令指引；前端「新建字幕工程」在选为「Live 演出」时提供人声分离勾选项（未安装时自动禁用并提示 `.\download-models.ps1 --only vocal-sep`）。
+- **验收与真实《莲之空 Live》前 60 秒对照实测**：
+  - 新增 [tests/test_vocal_separation.py](tests/test_vocal_separation.py)（覆盖下载计划/回退、`env_doctor`、STFT/iSTFT 往返精度 `< 1e-4`、分块推理形状与 API 422 校验）；全量后端单元测试 **149/149 通过**（`8.89s`），前端 `tsc --noEmit && vite build` 通过（`2.10s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。
+  - 在真实视频 `data/input/videos/【双语Live】赠你迷人的花束！- 莲之空.mp4` 前 60 秒上完成真机 CPU 实测：`UVR-MDX-NET-Voc_FT.onnx`（66,762,490 bytes）加载 `0.47s`，60 秒立体声 44.1 kHz 分离耗时 **`23.62s`**（`0.39×` 实时速度，`raw_rms=0.1254 → voc_rms=0.0724`，`peak=0.5675`，无 NaN/Inf）；对比原声 ASR，人声分离后强伴奏下的唱词辨识显著改善（如 `夕焼けの赤い微妙に` → **`夕焼けの赤い頬より`**、`嘘?あなたの毛?` → **`嘘はあなたのせい`**、`思いやりぼく見て私` → **`思いやりを込めて渡し`**）。
