@@ -34,6 +34,7 @@ export function LyricsAlignPanel({
   revision,
   cues,
   selectedCueId,
+  speakers = [],
   busy,
   canRetranslate,
   format,
@@ -41,6 +42,7 @@ export function LyricsAlignPanel({
   onJump,
   onApplyMatches,
   onBatchSegmentType,
+  onBatchSpeaker,
   onCleanPunctuation,
   onInsertSongCards,
   onClose,
@@ -49,6 +51,7 @@ export function LyricsAlignPanel({
   revision: string
   cues: CueBrief[]
   selectedCueId: string
+  speakers?: string[]
   busy: boolean
   canRetranslate: boolean
   format: (ms: number, fractions?: boolean) => string
@@ -63,6 +66,7 @@ export function LyricsAlignPanel({
     retranslateAfter: boolean
   }) => Promise<void>
   onBatchSegmentType: (segmentType: 'dialogue' | 'lyric', ids?: string[]) => Promise<void>
+  onBatchSpeaker?: (speaker: string, ids: string[]) => Promise<void>
   onCleanPunctuation: () => Promise<void>
   onInsertSongCards: (cards: SongTitleCard[]) => Promise<void>
   onClose: () => void
@@ -80,6 +84,7 @@ export function LyricsAlignPanel({
   const [retranslateAfter, setRetranslateAfter] = useState(false)
   const [rangeStartId, setRangeStartId] = useState(() => cues[0]?.id || '')
   const [rangeEndId, setRangeEndId] = useState(() => cues[cues.length - 1]?.id || '')
+  const [rangeSpeaker, setRangeSpeaker] = useState('')
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -206,6 +211,23 @@ export function LyricsAlignPanel({
       <button type="button" className="mini" disabled={busy || !rangeIds.length} onClick={() => void onBatchSegmentType('dialogue', rangeIds)}>
         标为 MC（{rangeIds.length}）
       </button>
+      {onBatchSpeaker && <>
+        <input
+          type="text"
+          list="lyrics-range-speakers"
+          maxLength={60}
+          disabled={busy}
+          className="lyrics-range-speaker-input"
+          placeholder="区间演唱者（留空清除）"
+          value={rangeSpeaker}
+          onChange={(e) => setRangeSpeaker(e.target.value)}
+        />
+        <datalist id="lyrics-range-speakers">{speakers.map((s) => <option key={s} value={s}/>)}</datalist>
+        <button type="button" className="mini" disabled={busy || !rangeIds.length}
+          onClick={() => void onBatchSpeaker(rangeSpeaker.trim(), rangeIds)}>
+          设成员（{rangeIds.length}）
+        </button>
+      </>}
     </div>}
 
     <label className="manga-field" style={{ marginTop: 8 }}>

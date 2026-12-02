@@ -920,3 +920,16 @@
 
 - 完成 `v1.5.0` 发布前全检：后端单元测试 **151/151 通过**（`15.67s`），`.\doctor.ps1 --strict` 全部 **18 OK / 0 WARN / 0 FAIL / 1 INFO**，前端 `tsc --noEmit && vite build` 零报错通过（`3.94s`）。
 - 同步 [PRODUCT.md](PRODUCT.md) 演进路线至 `v1.5` 基线，打标 **`v1.5.0`** 并推送至 GitHub，同步发布 `Yakiniku Studio v1.5.0`（Latest）Release。
+
+
+## 88. 2026-12-02 Live 成员 / 角色「应援色」字幕样式（预览、ASS 导出、视频硬压与音频分享全链路）
+
+- **样式契约与 ASS 导出**（[caption_layout.py](caption_layout.py)）：
+  - `caption-layout.json` 新增可选 `speaker_colors` 映射（最多 32 个角色，每项含必填描边色 `stroke` 与可选字色 `fill`），新增 `resolve_cue_colors()`（优先级：`默认层 < 歌词样式 < 成员应援色`，同时保留歌词 `♪ ` 前缀）与 `dialogue_intervals_styled()`。
+  - `render_ass()` 按角色应援色动态生成 `Track{i}Spk{n}` ASS 样式，并在 `Dialogue` 的 `Name` 列写入成员名，未配置应援色时输出与历史版本 100% 一致。
+- **视频硬压与音频分享同步**（[burn_video.py](burn_video.py)、[share_video.py](share_video.py)）：
+  - `burn_video.build_overlay_timeline()` / `compose_overlay()` 与 `share_video.build_timeline()` / `compose_frame()` 均接入 `resolve_cue_colors()`，硬压 MP4 与音频分享视频按成员实时切换描边色/字色。
+- **前端应援色配置与视频成员标注**（[CaptionSettings.tsx](web/src/CaptionSettings.tsx)、[CaptionOverlay.tsx](web/src/CaptionOverlay.tsx)、[LyricsAlignPanel.tsx](web/src/LyricsAlignPanel.tsx)、[main.tsx](web/src/main.tsx)、[style.css](web/src/style.css)）：
+  - 「字幕样式」新增「成员 / 角色应援色」面板：内置 12 种常用应援色板一键点选 + 自定义描边/字色取色器，自动列出本工程已标成员一键添加，实时联动播放器叠加预览。
+  - 全面放开视频工程的单句「演唱者 / 说话人」编辑、字幕列表彩色左标提示，以及歌词对齐面板的「区间批量设成员」快捷操作。
+- **验收与回归**：新增 [tests/test_speaker_colors.py](tests/test_speaker_colors.py)（覆盖校验、ASS 导出、硬压像素级色值验证、分享视频兼容性与 Web API 全链路），全量后端单元测试 **155/155 通过**（`10.25s`），前端 `tsc --noEmit && vite build` 通过（`2.34s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。

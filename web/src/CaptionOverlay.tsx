@@ -3,7 +3,7 @@ import type { KeyboardEvent, PointerEvent } from 'react'
 import { clampPosition, resetPositions } from './CaptionSettings'
 import type { Anchor, CaptionLayer, CaptionLayout } from './CaptionSettings'
 
-type Dialogue = { start: number; end: number; ja: string; zh: string; segment_type?: 'dialogue' | 'lyric' }
+type Dialogue = { start: number; end: number; ja: string; zh: string; speaker?: string; segment_type?: 'dialogue' | 'lyric' }
 type Size = { width: number; height: number }
 type Drag = { id: number; x: number; y: number; position: Anchor; text: string }
 
@@ -128,19 +128,32 @@ export function CaptionOverlay({ layout, dialogue, offset, aspect, onMove }: {
   const height = Math.min(stage.height, stage.width / aspect)
   const latest = dialogue.slice().reverse()
   const lyricStyle = layout.lyric_style?.enabled ? layout.lyric_style : undefined
+  const speakerColors = layout.speaker_colors ?? {}
   const active = layout.layers.map((layer) => {
-    if (!layer.enabled) return { text: '', isLyric: false }
+    if (!layer.enabled) return { text: '', fillOverride: undefined as string | undefined, strokeOverride: undefined as string | undefined }
     if (layer.kind === 'ja' || layer.kind === 'zh') {
       const language = layer.kind
       const cue = latest.find((item) => item[language].trim())
-      if (!cue) return { text: '', isLyric: false }
+      if (!cue) return { text: '', fillOverride: undefined as string | undefined, strokeOverride: undefined as string | undefined }
       const isLyric = Boolean(lyricStyle && cue.segment_type === 'lyric')
       const raw = cue[language]
       const prefix = lyricStyle?.prefix || ''
       const text = isLyric && prefix && !raw.startsWith(prefix.trim()) ? prefix + raw : raw
-      return { text, isLyric }
+      let fillOverride: string | undefined = isLyric ? lyricStyle?.fill : undefined
+      let strokeOverride: string | undefined = isLyric ? lyricStyle?.stroke : undefined
+      const spKey = (cue.speaker || '').trim()
+      const spCfg = spKey ? speakerColors[spKey] : undefined
+      if (spCfg?.stroke) {
+        strokeOverride = spCfg.stroke
+        if (spCfg.fill) fillOverride = spCfg.fill
+      }
+      return { text, fillOverride, strokeOverride }
     }
-    return { text: layer.startMs <= offset && offset < layer.endMs ? layer.text.trim() : '', isLyric: false }
+    return {
+      text: layer.startMs <= offset && offset < layer.endMs ? layer.text.trim() : '',
+      fillOverride: undefined as string | undefined,
+      strokeOverride: undefined as string | undefined,
+    }
   })
   const hasCard = layout.layers.some((layer, index) => layer.kind === 'card' && active[index].text)
   return <div className="caption-space" ref={frame}
@@ -148,8 +161,8 @@ export function CaptionOverlay({ layout, dialogue, offset, aspect, onMove }: {
     {hasCard && <div className="caption-matte" aria-hidden="true"/>}
     {layout.layers.map((layer, order) => <LayerView key={layer.id} layer={layer}
       text={hasCard && layer.kind !== 'card' ? '' : active[order].text}
-      fillOverride={active[order].isLyric ? lyricStyle?.fill : undefined}
-      strokeOverride={active[order].isLyric ? lyricStyle?.stroke : undefined}
+      fillOverride={active[order].fillOverride}
+      strokeOverride={active[order].strokeOverride}
       size={{ width, height }} order={order} onMove={onMove}/>)}
   </div>
 }

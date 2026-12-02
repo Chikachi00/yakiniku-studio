@@ -94,7 +94,7 @@ flowchart LR
 | `WaveformTrack.tsx` | 视频与音频共用的波形画布渲染、播放头拖动、当前字幕左右边缘拖拽调轴（防重叠吸附）与 `Shift`/模式框选加句 |
 | `subtitleMetrics.ts` | 字幕单行视觉宽度与阅读语速（CPS）计算引擎，及按中/日文标点与语义居中换行的自然断行/合并单行工具 |
 | `CaptionOverlay.tsx` | 播放器画面有效区域（排除黑边）内的多图层实时预览、拖拽与方向键微调 |
-| `CaptionSettings.tsx` | 8 层字幕样式编辑器与「观前说明」快捷模板，状态持久化至后端 `caption-layout.json` |
+| `CaptionSettings.tsx` | 8 层字幕样式编辑器、「观前说明」快捷模板、Live 歌词样式与成员/角色应援色配置（内置 12 色板 + 自定义取色），状态持久化至后端 `caption-layout.json` |
 | `SplitEditor.tsx` | 词级时间码拆分弹窗与拆分点前后局部试听 |
 | `EpisodeEditor.tsx` / `SeriesGlossary.tsx` | 音频系列/分集设置与系列词表行内编辑面板 |
 | `ShareVideo.tsx` | 音频分享视频 16:9/9:16 双画幅与片段/整集切换、封面上传、实时预览 Scrub 条与异步压制下载 |

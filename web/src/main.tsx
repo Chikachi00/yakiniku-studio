@@ -930,7 +930,18 @@ function App() {
     if (view === 'dialogue' && cue.segment_type === 'lyric') return false
     return !text || `${cue.speaker || ''} ${cue.ja} ${cue.zh} ${time(cue.start)}`.toLowerCase().includes(text)
   }) || []
-  const speakers = useMemo(() => [...new Set(project?.cues.map((cue) => cue.speaker?.trim()).filter(Boolean))], [project?.cues])
+  const speakers = useMemo(() => {
+    const names = new Set<string>()
+    for (const cue of project?.cues ?? []) {
+      const s = cue.speaker?.trim()
+      if (s) names.add(s)
+    }
+    for (const key of Object.keys(caption.speaker_colors ?? {})) {
+      const s = key.trim()
+      if (s) names.add(s)
+    }
+    return [...names]
+  }, [project?.cues, caption.speaker_colors])
   const moveCue = (offset: number) => {
     if (!project) return
     const listSource = visible.length ? visible : project.cues
@@ -1382,6 +1393,7 @@ function App() {
               revision={project.revision}
               cues={project.cues}
               selectedCueId={selected}
+              speakers={speakers}
               busy={busy || projectLocked}
               canRetranslate={Boolean(library.local_translation || library.cloud_translation)}
               format={time}
@@ -1389,6 +1401,28 @@ function App() {
               onJump={(cueId) => {
                 const target = project.cues.find((c) => c.id === cueId)
                 if (target) openCueForReview(target)
+              }}
+              onBatchSpeaker={async (speakerName, ids) => {
+                if (!ids.length) return
+                setBusy(true)
+                setError('')
+                try {
+                  const revision = await saveRevision()
+                  if (!revision) return
+                  const idSet = new Set(ids)
+                  const updatedCues = project.cues
+                    .filter((cue) => idSet.has(cue.id))
+                    .map((cue) => ({ ...cue, speaker: speakerName }))
+                  const next = await api<Pick<Project, 'revision' | 'dialogue' | 'term_hints' | 'semantic'>>(
+                    `/api/projects/${project.id}`, 'PUT', { revision, cues: updatedCues },
+                  )
+                  setProject((curr) => curr?.id === project.id
+                    ? { ...curr, ...next, cues: curr.cues.map((c) => idSet.has(c.id) ? { ...c, speaker: speakerName } : c) }
+                    : curr)
+                  setDirty([])
+                  setStatus(speakerName ? `已将区间 ${updatedCues.length} 条字幕的演唱者设为「${speakerName}」` : `已清除区间 ${updatedCues.length} 条字幕的演唱者标记`)
+                } catch (e) { setError((e as Error).message) }
+                finally { setBusy(false) }
               }}
               onApplyMatches={async ({ lyrics, minSimilarity, selectedIds, markLyric, applyZh, retranslateAfter }) => {
                 setBusy(true)
@@ -1628,6 +1662,7 @@ function App() {
                 </div>
                 {captionOpen && <CaptionSettings id="caption-settings" key={project.id} layout={caption}
                   duration={project.end - project.start} pending={busy || projectLocked} audioOnly={project.audio_only}
+                  speakers={speakers}
                   onChange={changeCaption}
                   onSave={() => void saveCaption()} onPreview={(offset) => {
                     video.current?.pause()
@@ -1701,7 +1736,10 @@ function App() {
                           {metric?.isLongLine && <span className="cue-metric-badge" title={`单行最宽 ${metric.maxLineChars} 字`}>{Math.round(metric.maxLineChars)}字</span>}
                           {metric?.isFastCps && <span className={`cue-metric-badge ${metric.isSevereCps ? 'severe' : ''}`} title={`语速 ${metric.cps} 字/秒`}>{metric.cps}/s</span>}
                         </span>
-                        <span className="cue-text">{project.audio_only && cue.speaker && <span className="cue-speaker">{cue.speaker}</span>}
+                        <span className="cue-text">{cue.speaker && (() => {
+                          const oshi = caption.speaker_colors?.[cue.speaker.trim()]?.stroke
+                          return <span className="cue-speaker" style={oshi ? { borderLeft: `3px solid ${oshi}`, paddingLeft: 6 } : undefined}>{cue.speaker}</span>
+                        })()}
                           <span lang="ja">{cue.ja}</span><strong>{cue.zh || '待填中文'}</strong></span>
                         {cue.id === selected && <Play size={12} className="cue-play" fill="currentColor"/>}
                       </button>
@@ -1801,11 +1839,13 @@ function App() {
                       {visibleTermHint.suggested && <button type="button" className="mini" disabled={busy || projectLocked}
                         onClick={() => change(current.id, { ja: visibleTermHint.suggested })}>采用词表日文</button>}
                     </div>}
-                    {project.audio_only && <label className="speaker-field">角色
-                      <input type="text" list="project-speakers" maxLength={60} placeholder="输入角色名" disabled={busy || projectLocked}
+                    <label className="speaker-field">{project.audio_only ? '角色' : '演唱者 / 说话人'}
+                      <input type="text" list="project-speakers" maxLength={60}
+                        placeholder={project.audio_only ? '输入角色名' : '输入成员名或说话人（在字幕样式中配置应援色后自动变色）'}
+                        disabled={busy || projectLocked}
                         value={current.speaker || ''} onChange={(e) => change(current.id, { speaker: e.target.value })}/>
                       <datalist id="project-speakers">{speakers.map((speaker) => <option key={speaker} value={speaker}/>)}</datalist>
-                    </label>}
+                    </label>
                     {(current.flag || current.note || semanticHints.length > 0) && <div className="cue-review">
                       <div className="cue-review-summary">
                         <div>

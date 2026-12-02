@@ -85,7 +85,7 @@ def default_live_video_layout():
 
 
 def validate(data, duration):
-    allowed_keys = {"version", "aspect", "layers", "lyric_style"}
+    allowed_keys = {"version", "aspect", "layers", "lyric_style", "speaker_colors"}
     required_keys = {"version", "aspect", "layers"}
     if (not isinstance(data, dict) or not required_keys.issubset(data) or not set(data).issubset(allowed_keys)
             or type(data["version"]) is not int or data["version"] != 1):
@@ -102,6 +102,22 @@ def validate(data, duration):
         for field in ("fill", "stroke"):
             if not isinstance(ls.get(field), str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", ls[field]):
                 raise ValueError("歌词样式颜色无效。")
+    if "speaker_colors" in data and data["speaker_colors"] is not None:
+        sc = data["speaker_colors"]
+        if not isinstance(sc, dict) or len(sc) > 32:
+            raise ValueError("成员应援色配置无效，最多支持 32 个角色。")
+        for sp_name, sp_cfg in sc.items():
+            if (not isinstance(sp_name, str) or not 1 <= len(sp_name.strip()) <= 60
+                    or re.search(r"[\r\n{}\\\x00-\x1f]", sp_name)):
+                raise ValueError("成员名称无效，需为 1–60 个普通字符。")
+            if not isinstance(sp_cfg, dict) or "stroke" not in sp_cfg or not set(sp_cfg).issubset({"stroke", "fill"}):
+                raise ValueError("成员应援色条目格式无效。")
+            if not isinstance(sp_cfg.get("stroke"), str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", sp_cfg["stroke"]):
+                raise ValueError(f"成员「{sp_name.strip()}」的描边颜色无效。")
+            fill_val = sp_cfg.get("fill")
+            if fill_val not in (None, ""):
+                if not isinstance(fill_val, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", fill_val):
+                    raise ValueError(f"成员「{sp_name.strip()}」的字体颜色无效。")
     aspect = data.get("aspect")
     if type(aspect) not in (float, int) or not 0.25 <= aspect <= 5:
         raise ValueError("画面比例无效。")
@@ -218,6 +234,61 @@ def dialogue_intervals_typed(cues, field):
         yield previous
 
 
+def resolve_cue_colors(layer, *, seg_type="dialogue", speaker="", lyric_style=None, speaker_colors=None):
+    """Resolve effective (fill, stroke) hex colors for a cue: base -> lyric_style -> speaker_colors."""
+    fill = layer["fill"]
+    stroke = layer["stroke"]
+    if isinstance(lyric_style, dict) and lyric_style.get("enabled") and seg_type == "lyric":
+        fill = lyric_style["fill"]
+        stroke = lyric_style["stroke"]
+    sp_key = (speaker or "").strip()
+    if sp_key and isinstance(speaker_colors, dict):
+        sp_cfg = speaker_colors.get(sp_key)
+        if sp_cfg is None:
+            for k, v in speaker_colors.items():
+                if isinstance(k, str) and k.strip() == sp_key:
+                    sp_cfg = v
+                    break
+        if isinstance(sp_cfg, dict) and sp_cfg.get("stroke"):
+            stroke = sp_cfg["stroke"]
+            if sp_cfg.get("fill"):
+                fill = sp_cfg["fill"]
+    return fill, stroke
+
+
+def dialogue_intervals_styled(cues, field):
+    """Yield (start_ms, end_ms, text, segment_type, speaker) using the latest active line on overlaps."""
+    events = defaultdict(list)
+    for index, cue in enumerate(cues):
+        if cue[field].strip():
+            events[cue["start_ms"]].append(index)
+            events[cue["end_ms"]]
+    pending = []
+    times = sorted(events)
+    previous = None
+    for time, next_time in zip(times, times[1:]):
+        for index in events[time]:
+            heappush(pending, -index)
+        while pending and cues[-pending[0]]["end_ms"] <= time:
+            heappop(pending)
+        if pending:
+            top = cues[-pending[0]]
+            text = top[field]
+            seg_type = "lyric" if top.get("segment_type") == "lyric" else "dialogue"
+            speaker = (top.get("speaker") or "").strip()
+        else:
+            text, seg_type, speaker = "", "dialogue", ""
+        if (previous and previous[2] == text and previous[3] == seg_type
+                and previous[4] == speaker and previous[1] == time):
+            previous = (previous[0], next_time, text, seg_type, speaker)
+        else:
+            if previous and previous[2]:
+                yield previous
+            previous = (time, next_time, text, seg_type, speaker)
+    if previous and previous[2]:
+        yield previous
+
+
 def render_ass(cues, source, layout):
     duration = source["duration_ms"]
     origin = source["start_ms"]
@@ -226,6 +297,8 @@ def render_ass(cues, source, layout):
     lyric_style = validated.get("lyric_style") or {}
     lyric_enabled = bool(lyric_style.get("enabled"))
     lyric_prefix = str(lyric_style.get("prefix") or "") if lyric_enabled else ""
+    raw_speaker_colors = validated.get("speaker_colors") or {}
+    speaker_colors = {k.strip(): v for k, v in raw_speaker_colors.items() if isinstance(k, str) and k.strip()}
     width, height = round(720 * layout["aspect"]), 720
     header = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\n"
               f"ScaledBorderAndShadow: yes\nWrapStyle: 0\n\n[V4+ Styles]\nFormat: {STYLES}\n")
@@ -238,12 +311,14 @@ def render_ass(cues, source, layout):
             continue
         kind = layer["kind"]
         alignment = ALIGN[layer["align"]]
+        base_pair = (layer["fill"].lower(), layer["stroke"].lower())
         fill, stroke = color(layer["fill"]), color(layer["stroke"])
         style = f"Track{index + 1}"
         style_row = (f"Style: {style},{layer['font'].strip()},{layer['size']},{fill},{fill},{stroke},"
                      f"&H90000000,{-int(layer['bold'])},0,0,0,100,100,0,0,1,"
                      f"{layer['outline']},{layer['shadow']},{alignment},16,16,0,1")
         styles.append(style_row)
+        style_by_pair = {base_pair: style}
         lyric_style_name = style
         if kind in ("ja", "zh") and lyric_enabled:
             lfill, lstroke = color(lyric_style["fill"]), color(lyric_style["stroke"])
@@ -253,24 +328,46 @@ def render_ass(cues, source, layout):
                 f"&H90000000,{-int(layer['bold'])},0,0,0,100,100,0,0,1,"
                 f"{layer['outline']},{layer['shadow']},{alignment},16,16,0,1"
             )
+            style_by_pair[(lyric_style["fill"].lower(), lyric_style["stroke"].lower())] = lyric_style_name
+        spk_style_count = 0
         tag = rf"{{\an{alignment}\pos({round(layer['x']*width)},{round(layer['y']*height)})}}"
         if kind in ("ja", "zh"):
-            for start, end, text, seg_type in dialogue_intervals_typed(cues, kind):
+            for start, end, text, seg_type, speaker in dialogue_intervals_styled(cues, kind):
                 if not text or end // 10 <= start // 10:
                     continue
                 is_lyric = lyric_enabled and seg_type == "lyric"
                 out_text = (lyric_prefix + text) if (is_lyric and lyric_prefix and not text.startswith(lyric_prefix.strip())) else text
-                events.append((start, end, index, lyric_style_name if is_lyric else style, tag + literal(out_text)))
+                cfill, cstroke = resolve_cue_colors(
+                    layer, seg_type=seg_type, speaker=speaker,
+                    lyric_style=lyric_style, speaker_colors=speaker_colors,
+                )
+                pair = (cfill.lower(), cstroke.lower())
+                if is_lyric and pair == (lyric_style["fill"].lower(), lyric_style["stroke"].lower()):
+                    chosen_style = lyric_style_name
+                elif pair in style_by_pair:
+                    chosen_style = style_by_pair[pair]
+                else:
+                    spk_style_count += 1
+                    chosen_style = f"Track{index + 1}Spk{spk_style_count}"
+                    sfill, sstroke = color(cfill), color(cstroke)
+                    styles.append(
+                        f"Style: {chosen_style},{layer['font'].strip()},{layer['size']},{sfill},{sfill},{sstroke},"
+                        f"&H90000000,{-int(layer['bold'])},0,0,0,100,100,0,0,1,"
+                        f"{layer['outline']},{layer['shadow']},{alignment},16,16,0,1"
+                    )
+                    style_by_pair[pair] = chosen_style
+                ass_actor = speaker.replace(",", " ").replace("\n", " ").replace("\r", " ") if speaker else ""
+                events.append((start, end, index, chosen_style, ass_actor, tag + literal(out_text)))
         else:
             start, end, text = origin + layer["startMs"], origin + layer["endMs"], layer["text"].strip()
             if text and end // 10 > start // 10:
-                events.append((start, end, (30 if kind == "card" else 0) + index, style, tag + literal(text)))
+                events.append((start, end, (30 if kind == "card" else 0) + index, style, "", tag + literal(text)))
                 if kind == "card":
                     cards.add((start, end))
     for start, end in cards:
         matte = rf"{{\an7\pos(0,0)\p1}}m 0 0 l {width} 0 {width} {height} 0 {height}"
-        events.append((start, end, 20, "CardMatte", matte))
+        events.append((start, end, 20, "CardMatte", "", matte))
     event_header = "\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-    lines = [f"Dialogue: {layer},{ass_time(start)},{ass_time(end)},{style},,0,0,0,,{text}"
-             for start, end, layer, style, text in sorted(events)]
+    lines = [f"Dialogue: {layer},{ass_time(start)},{ass_time(end)},{style},{actor},0,0,0,,{text}"
+             for start, end, layer, style, actor, text in sorted(events)]
     return header + "\n".join(styles) + event_header + "\n".join(lines) + "\n"

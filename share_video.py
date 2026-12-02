@@ -14,7 +14,13 @@ from typing import Literal
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pydantic import BaseModel, Field
 
-from caption_layout import default_audio_layout, dialogue_intervals, validate as validate_layout
+from caption_layout import (
+    default_audio_layout,
+    dialogue_intervals,
+    dialogue_intervals_styled,
+    resolve_cue_colors,
+    validate as validate_layout,
+)
 import subtitles
 
 
@@ -482,7 +488,10 @@ def build_timeline(rows, source, settings, layout=None):
     """Build an exact multi-layer frame state timeline shared by preview and MP4."""
     range_start, range_end = effective_range(settings, source)
     duration = range_end - range_start
-    active_layers = resolve_layers(layout, source, settings)
+    validated = validate_layout(layout, source["duration_ms"]) if layout is not None else default_audio_layout()
+    lyric_style = validated.get("lyric_style") or {}
+    speaker_colors = validated.get("speaker_colors") or {}
+    active_layers = resolve_layers(validated, source, settings)
     speaker_layer_id = next((layer["id"] for layer in active_layers if layer["kind"] == "zh"), None)
     if speaker_layer_id is None:
         speaker_layer_id = next((layer["id"] for layer in active_layers if layer["kind"] == "ja"), None)
@@ -502,11 +511,21 @@ def build_timeline(rows, source, settings, layout=None):
                     continue
                 if settings.speakers and layer["id"] == speaker_layer_id and row.get("speaker"):
                     text = f"{row['speaker']}　{text}"
-                clipped.append(dict(start_ms=first - range_start, end_ms=last - range_start, text=text))
-            for start, end, text in dialogue_intervals(clipped, "text"):
+                clipped.append(dict(
+                    start_ms=first - range_start, end_ms=last - range_start, text=text,
+                    segment_type=row.get("segment_type", "dialogue"),
+                    speaker=(row.get("speaker") or "").strip(),
+                ))
+            for start, end, text, seg_type, speaker in dialogue_intervals_styled(clipped, "text"):
                 s, e = _snap(start, duration), _snap(end, duration)
                 if s < e:
-                    spans.append((s, e, text))
+                    cfill, cstroke = resolve_cue_colors(
+                        layer, seg_type=seg_type, speaker=speaker,
+                        lyric_style=lyric_style, speaker_colors=speaker_colors,
+                    )
+                    fill_ov = cfill if cfill != layer["fill"] else None
+                    stroke_ov = cstroke if cstroke != layer["stroke"] else None
+                    spans.append((s, e, text, fill_ov, stroke_ov))
         else:
             text = layer["text"].strip()
             if text:
@@ -515,7 +534,7 @@ def build_timeline(rows, source, settings, layout=None):
                 if first < last:
                     s, e = _snap(first - range_start, duration), _snap(last - range_start, duration)
                     if s < e:
-                        spans.append((s, e, text))
+                        spans.append((s, e, text, None, None))
         layer_spans.append(spans)
 
     credit_text = settings.credit.strip()
@@ -523,7 +542,7 @@ def build_timeline(rows, source, settings, layout=None):
 
     boundaries = {0, duration}
     for spans in layer_spans:
-        for s, e, _ in spans:
+        for s, e, _, _, _ in spans:
             boundaries.add(s)
             boundaries.add(e)
     if credit_end > 0:
@@ -544,12 +563,15 @@ def build_timeline(rows, source, settings, layout=None):
                 ptr += 1
             pointers[idx] = ptr
             if ptr < len(spans) and spans[ptr][0] <= start < spans[ptr][1]:
-                text = spans[ptr][2]
-                visible.append((idx, text))
+                _, _, text, fill_ov, stroke_ov = spans[ptr]
+                if fill_ov is None and stroke_ov is None:
+                    visible.append((idx, text))
+                else:
+                    visible.append((idx, text, fill_ov, stroke_ov))
                 if active_layers[idx]["kind"] == "card":
                     has_card = True
         if has_card:
-            visible = [(idx, text) for idx, text in visible if active_layers[idx]["kind"] == "card"]
+            visible = [item for item in visible if active_layers[item[0]]["kind"] == "card"]
         credit_now = credit_text if start < credit_end else ""
         state = (credit_now, has_card, tuple(visible))
         if timeline and timeline[-1][2] == state and timeline[-1][1] == start:
@@ -566,7 +588,7 @@ def state_at(timeline, at_ms):
     return ("", False, ())
 
 
-def _draw_styled_layer(canvas, layer, text):
+def _draw_styled_layer(canvas, layer, text, *, fill_override=None, stroke_override=None):
     width, height = canvas.size
     vertical = height > width
     scale = 1.25 if vertical else 1.0
@@ -610,11 +632,13 @@ def _draw_styled_layer(canvas, layer, text):
         canvas = Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB")
 
     draw = ImageDraw.Draw(canvas)
+    fill_color = fill_override or layer["fill"]
+    stroke_color = stroke_override or layer["stroke"]
     for i, (line, line_w) in enumerate(zip(lines, widths)):
         if not line:
             continue
-        draw.text((x_for(line_w), top + i * line_advance), line, fill=layer["fill"], font=face,
-                  anchor="lt", stroke_width=outline, stroke_fill=layer["stroke"])
+        draw.text((x_for(line_w), top + i * line_advance), line, fill=fill_color, font=face,
+                  anchor="lt", stroke_width=outline, stroke_fill=stroke_color)
     return canvas
 
 
@@ -643,8 +667,11 @@ def compose_frame(base, state, active_layers, *, progress_ratio=None):
     if not credit_text and not has_card and not items and progress_ratio is None:
         return base
     canvas = Image.new("RGB", base.size, "#000000") if has_card else base.copy()
-    for idx, text in items:
-        canvas = _draw_styled_layer(canvas, active_layers[idx], text)
+    for item in items:
+        idx, text = item[0], item[1]
+        fill_ov = item[2] if len(item) > 2 else None
+        stroke_ov = item[3] if len(item) > 3 else None
+        canvas = _draw_styled_layer(canvas, active_layers[idx], text, fill_override=fill_ov, stroke_override=stroke_ov)
     if credit_text:
         canvas = _draw_credit(canvas, credit_text, active_layers)
     if progress_ratio is not None:

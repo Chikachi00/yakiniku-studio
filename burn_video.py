@@ -8,7 +8,14 @@ from typing import Literal
 from PIL import Image, ImageDraw
 from pydantic import BaseModel, Field
 
-from caption_layout import default_video_layout, dialogue_intervals, dialogue_intervals_typed, validate as validate_layout
+from caption_layout import (
+    default_video_layout,
+    dialogue_intervals,
+    dialogue_intervals_styled,
+    dialogue_intervals_typed,
+    resolve_cue_colors,
+    validate as validate_layout,
+)
 import share_video
 import subtitles
 
@@ -101,6 +108,7 @@ def build_overlay_timeline(rows, source, settings, layout=None):
     lyric_style = validated.get("lyric_style") or {}
     lyric_enabled = bool(lyric_style.get("enabled"))
     lyric_prefix = str(lyric_style.get("prefix") or "") if lyric_enabled else ""
+    speaker_colors = validated.get("speaker_colors") or {}
     active_layers = resolve_layers(validated, source, settings)
     layer_spans = []
     origin = source["start_ms"]
@@ -118,13 +126,20 @@ def build_overlay_timeline(rows, source, settings, layout=None):
                 clipped.append(dict(
                     start_ms=first - range_start, end_ms=last - range_start, text=text,
                     segment_type=row.get("segment_type", "dialogue"),
+                    speaker=(row.get("speaker") or "").strip(),
                 ))
-            for start, end, text, seg_type in dialogue_intervals_typed(clipped, "text"):
+            for start, end, text, seg_type, speaker in dialogue_intervals_styled(clipped, "text"):
                 s, e = _snap(start, duration), _snap(end, duration)
                 if s < e:
                     is_lyric = lyric_enabled and seg_type == "lyric"
                     out_text = (lyric_prefix + text) if (is_lyric and lyric_prefix and not text.startswith(lyric_prefix.strip())) else text
-                    spans.append((s, e, out_text, is_lyric))
+                    cfill, cstroke = resolve_cue_colors(
+                        layer, seg_type=seg_type, speaker=speaker,
+                        lyric_style=lyric_style, speaker_colors=speaker_colors,
+                    )
+                    fill_ov = cfill if cfill != layer["fill"] else None
+                    stroke_ov = cstroke if cstroke != layer["stroke"] else None
+                    spans.append((s, e, out_text, fill_ov, stroke_ov))
         else:
             text = layer["text"].strip()
             if text:
@@ -133,12 +148,12 @@ def build_overlay_timeline(rows, source, settings, layout=None):
                 if first < last:
                     s, e = _snap(first - range_start, duration), _snap(last - range_start, duration)
                     if s < e:
-                        spans.append((s, e, text, False))
+                        spans.append((s, e, text, None, None))
         layer_spans.append(spans)
 
     boundaries = {0, duration}
     for spans in layer_spans:
-        for s, e, _, _ in spans:
+        for s, e, _, _, _ in spans:
             boundaries.add(s)
             boundaries.add(e)
     times = sorted(boundaries)
@@ -156,11 +171,11 @@ def build_overlay_timeline(rows, source, settings, layout=None):
                 ptr += 1
             pointers[idx] = ptr
             if ptr < len(spans) and spans[ptr][0] <= start < spans[ptr][1]:
-                visible.append((idx, spans[ptr][2], spans[ptr][3]))
+                visible.append((idx, spans[ptr][2], spans[ptr][3], spans[ptr][4]))
                 if active_layers[idx]["kind"] == "card":
                     has_card = True
         if has_card:
-            visible = [(idx, text, is_l) for idx, text, is_l in visible if active_layers[idx]["kind"] == "card"]
+            visible = [item for item in visible if active_layers[item[0]]["kind"] == "card"]
         state = (has_card, tuple(visible))
         if timeline and timeline[-1][2] == state and timeline[-1][1] == start:
             timeline[-1] = (timeline[-1][0], end, state)
@@ -233,13 +248,18 @@ def compose_overlay(size, state, active_layers, *, lyric_style=None):
     ls = lyric_style if isinstance(lyric_style, dict) and lyric_style.get("enabled") else None
     for item in items:
         idx, text = item[0], item[1]
-        is_lyric = bool(item[2]) if len(item) > 2 else False
+        if len(item) >= 4:
+            fill_ov, stroke_ov = item[2], item[3]
+        else:
+            is_lyric = bool(item[2]) if len(item) > 2 else False
+            fill_ov = ls["fill"] if (is_lyric and ls) else None
+            stroke_ov = ls["stroke"] if (is_lyric and ls) else None
         canvas = _draw_layer_rgba(
             canvas,
             active_layers[idx],
             text,
-            fill_override=ls["fill"] if (is_lyric and ls) else None,
-            stroke_override=ls["stroke"] if (is_lyric and ls) else None,
+            fill_override=fill_ov,
+            stroke_override=stroke_ov,
         )
     return canvas
 

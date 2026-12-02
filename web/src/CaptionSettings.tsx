@@ -15,7 +15,32 @@ export type LyricStyle = {
   fill: string
   stroke: string
 }
-export type CaptionLayout = { version: 1; aspect: number; layers: CaptionLayer[]; lyric_style?: LyricStyle }
+export type SpeakerColor = {
+  stroke: string
+  fill?: string
+}
+export type CaptionLayout = {
+  version: 1
+  aspect: number
+  layers: CaptionLayer[]
+  lyric_style?: LyricStyle
+  speaker_colors?: Record<string, SpeakerColor>
+}
+
+export const OSHI_PALETTE: { name: string; color: string }[] = [
+  { name: '樱粉', color: '#f27999' },
+  { name: '草莓红', color: '#e63946' },
+  { name: '蜜柑橙', color: '#f58220' },
+  { name: '向日葵黄', color: '#d99b00' },
+  { name: '薄荷绿', color: '#2e9e66' },
+  { name: '翡翠青', color: '#1c9a92' },
+  { name: '天蓝', color: '#2c8ae6' },
+  { name: '群青', color: '#3658c8' },
+  { name: '丁香紫', color: '#8250c4' },
+  { name: '酒红', color: '#972d45' },
+  { name: '银灰', color: '#6d7a8a' },
+  { name: '全员金', color: '#b58016' },
+]
 
 const limit = 8
 const base = {
@@ -90,15 +115,46 @@ function newLayer(kind: Kind, duration: number, audioOnly = false): CaptionLayer
     endMs: Math.min(6000, duration) }
 }
 
-export function CaptionSettings({ id, layout, duration, pending, audioOnly = false, onChange, onSave, onPreview }: {
+export function CaptionSettings({ id, layout, duration, pending, audioOnly = false, speakers = [], onChange, onSave, onPreview }: {
   id: string; layout: CaptionLayout; duration: number; pending: boolean; audioOnly?: boolean
+  speakers?: string[]
   onChange: (layout: CaptionLayout) => void; onSave: () => void; onPreview: (ms: number) => void
 }) {
   const fonts = useId()
   const [selected, setSelected] = useState(layout.layers[0]?.id)
+  const [newSpeaker, setNewSpeaker] = useState('')
   const active = layout.layers.find((layer) => layer.id === selected) ?? layout.layers[0]
   const timed = active?.kind === 'note' || active?.kind === 'card'
   const disabled = layout.layers.length >= limit
+  const speakerColors = layout.speaker_colors ?? {}
+  const configuredSpeakers = Object.keys(speakerColors)
+  const unconfiguredSpeakers = speakers.filter((name) => name.trim() && !speakerColors[name.trim()])
+
+  function setSpeakerColor(name: string, patch: SpeakerColor) {
+    const key = name.trim()
+    if (!key) return
+    onChange({
+      ...layout,
+      speaker_colors: { ...speakerColors, [key]: patch },
+    })
+  }
+
+  function removeSpeakerColor(name: string) {
+    const next = { ...speakerColors }
+    delete next[name]
+    onChange({
+      ...layout,
+      speaker_colors: Object.keys(next).length ? next : undefined,
+    })
+  }
+
+  function addSpeakerWithNextColor(name: string) {
+    const key = name.trim()
+    if (!key || configuredSpeakers.length >= 32) return
+    const nextColor = OSHI_PALETTE[configuredSpeakers.length % OSHI_PALETTE.length].color
+    setSpeakerColor(key, { stroke: nextColor })
+    setNewSpeaker('')
+  }
 
   function update(patch: Partial<CaptionLayer>) {
     onChange({ ...layout, layers: layout.layers.map((layer) => layer.id === active?.id ? { ...layer, ...patch } : layer) })
@@ -194,6 +250,76 @@ export function CaptionSettings({ id, layout, duration, pending, audioOnly = fal
           onChange={(e) => onChange({ ...layout, lyric_style: { ...layout.lyric_style!, fill: e.target.value } })}/></label>
         <label>歌词描边<input type="color" disabled={pending} value={layout.lyric_style.stroke}
           onChange={(e) => onChange({ ...layout, lyric_style: { ...layout.lyric_style!, stroke: e.target.value } })}/></label>
+      </div>}
+    </div>
+    <div className="caption-speaker-colors" aria-label="成员与角色应援色配置">
+      <div className="caption-speaker-head">
+        <strong>成员 / 角色应援色（按演唱者或说话人自动换描边色）</strong>
+        <small>{configuredSpeakers.length}/32</small>
+      </div>
+      {unconfiguredSpeakers.length > 0 && <div className="caption-speaker-quick">
+        <span>本工程已标成员：</span>
+        {unconfiguredSpeakers.map((name) => <button key={name} type="button" className="mini" disabled={pending || configuredSpeakers.length >= 32}
+          onClick={() => addSpeakerWithNextColor(name)}>+ {name}</button>)}
+      </div>}
+      <div className="caption-speaker-add">
+        <input
+          type="text"
+          maxLength={60}
+          disabled={pending || configuredSpeakers.length >= 32}
+          placeholder="输入成员名 / 角色名（如：花帆、梢、全员）"
+          value={newSpeaker}
+          onChange={(e) => setNewSpeaker(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              addSpeakerWithNextColor(newSpeaker)
+            }
+          }}
+        />
+        <button type="button" className="mini" disabled={pending || !newSpeaker.trim() || configuredSpeakers.length >= 32}
+          onClick={() => addSpeakerWithNextColor(newSpeaker)}><Plus size={13}/> 添加成员</button>
+      </div>
+      {configuredSpeakers.length > 0 && <div className="speaker-color-list">
+        {configuredSpeakers.map((name) => {
+          const cfg = speakerColors[name]
+          return <div key={name} className="speaker-color-row">
+            <span
+              className="speaker-preview-pill"
+              style={{
+                color: cfg.fill || '#ffffff',
+                WebkitTextStroke: `2px ${cfg.stroke}`,
+                borderColor: cfg.stroke,
+              }}
+              title={`预览：${name}`}
+            >{name}</span>
+            <div className="oshi-swatches" role="group" aria-label={`${name} 常用应援色`}>
+              {OSHI_PALETTE.map((item) => <button
+                key={item.color}
+                type="button"
+                className={`oshi-swatch ${cfg.stroke.toLowerCase() === item.color.toLowerCase() ? 'on' : ''}`}
+                style={{ backgroundColor: item.color }}
+                title={`${item.name}（${item.color}）`}
+                disabled={pending}
+                onClick={() => setSpeakerColor(name, { ...cfg, stroke: item.color })}
+              />)}
+            </div>
+            <label className="speaker-picker">
+              <span>描边</span>
+              <input type="color" disabled={pending} value={cfg.stroke}
+                onChange={(e) => setSpeakerColor(name, { ...cfg, stroke: e.target.value })}/>
+            </label>
+            <label className="speaker-picker">
+              <span>字色</span>
+              <input type="color" disabled={pending} value={cfg.fill || '#ffffff'}
+                onChange={(e) => setSpeakerColor(name, { ...cfg, fill: e.target.value })}/>
+            </label>
+            {cfg.fill && <button type="button" className="mini" disabled={pending} title="恢复继承默认字色"
+              onClick={() => setSpeakerColor(name, { stroke: cfg.stroke })}>默认字色</button>}
+            <button type="button" className="icon" aria-label={`移除 ${name} 应援色`} disabled={pending}
+              onClick={() => removeSpeakerColor(name)}><Trash2 size={14}/></button>
+          </div>
+        })}
       </div>}
     </div>
     <div className="caption-settings-footer">
