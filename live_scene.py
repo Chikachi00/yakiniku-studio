@@ -144,6 +144,35 @@ _LRC_TIME_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _KANA_RE = re.compile(r"[\u3040-\u30ff]")
 _HAN_RE = re.compile(r"[\u4e00-\u9fff]")
 _LRC_IGNORED_TAGS = {"ar", "al", "by", "offset", "length", "re", "ve", "au", "lr"}
+_SECTION_WORDS = {
+    "1番", "2番", "3番", "aメロ", "bメロ", "cメロ", "dメロ",
+    "サビ", "落ちサビ", "ラスサビ", "間奏", "前奏", "後奏",
+    "intro", "outro", "verse", "chorus", "bridge", "hook", "solo", "guitar solo",
+}
+_BRACKET_SPEAKER_RE = re.compile(
+    r"^(?:\[([^\[\]]{1,20})\]|【([^【】]{1,20})】|（([^（）]{1,20})）|\(([^()]{1,20})\))\s*(.+)$"
+)
+_COLON_SPEAKER_RE = re.compile(r"^([^\s。、！？!?：:]{1,16})[：:]\s*(.+)$")
+
+
+def extract_leading_speaker(line: str) -> tuple[str, str]:
+    """Extract leading singer/speaker tag like '[花帆] ...', '（梢）...', or '全员：...'."""
+    raw = (line or "").strip()
+    if not raw:
+        return "", ""
+    m = _BRACKET_SPEAKER_RE.match(raw)
+    if m:
+        tag = (m.group(1) or m.group(2) or m.group(3) or m.group(4) or "").strip()
+        rest = m.group(5).strip()
+        if tag and rest and tag.lower() not in _SECTION_WORDS and not re.fullmatch(r"[\d:.\-/\s]+", tag):
+            return tag, rest
+    m2 = _COLON_SPEAKER_RE.match(raw)
+    if m2:
+        tag = m2.group(1).strip()
+        rest = m2.group(2).strip()
+        if tag and rest and tag.lower() not in _SECTION_WORDS and tag.lower() not in ("http", "https"):
+            return tag, rest
+    return "", raw
 
 
 def _has_kana(text: str) -> bool:
@@ -223,6 +252,7 @@ def parse_reference_lyrics(raw_text: str) -> list[dict]:
             "entries": finalized,
             "has_bilingual": any(bool(e["zh"]) for e in finalized),
             "has_timestamps": any(e["time_ms"] is not None for e in finalized),
+            "has_speakers": any(bool(e.get("speaker")) for e in finalized),
         })
 
     for raw_line in raw_text.splitlines():
@@ -254,8 +284,12 @@ def parse_reference_lyrics(raw_text: str) -> list[dict]:
             if not content or _SECTION_TAG_RE.match(content):
                 continue
             ja_part, zh_part = _split_inline_bilingual(content)
+            spk, clean_ja = extract_leading_speaker(ja_part)
+            if zh_part:
+                _, zh_part = extract_leading_speaker(zh_part)
+                zh_part = clean_lyric_punctuation(zh_part)
             for ts in timestamps:
-                current_entries.append({"ja": ja_part, "zh": zh_part, "time_ms": ts})
+                current_entries.append({"ja": clean_ja, "zh": zh_part, "speaker": spk, "time_ms": ts})
             continue
 
         # Check LRC metadata tags like [ti:Song Title], [ar:...], [al:...]
@@ -279,10 +313,18 @@ def parse_reference_lyrics(raw_text: str) -> list[dict]:
         ja_part, zh_part = _split_inline_bilingual(line)
         if not zh_part and current_entries:
             prev = current_entries[-1]
-            if prev["time_ms"] is None and not prev["zh"] and _has_kana(prev["ja"]) and _looks_zh_translation(ja_part):
-                prev["zh"] = clean_lyric_punctuation(ja_part)
+            zh_spk, zh_clean = extract_leading_speaker(ja_part)
+            zh_candidate = zh_clean if zh_spk else ja_part
+            if prev["time_ms"] is None and not prev["zh"] and _has_kana(prev["ja"]) and _looks_zh_translation(zh_candidate):
+                prev["zh"] = clean_lyric_punctuation(zh_candidate)
+                if not prev.get("speaker") and zh_spk:
+                    prev["speaker"] = zh_spk
                 continue
-        current_entries.append({"ja": ja_part, "zh": zh_part, "time_ms": None})
+        spk, clean_ja = extract_leading_speaker(ja_part)
+        if zh_part:
+            _, zh_part = extract_leading_speaker(zh_part)
+            zh_part = clean_lyric_punctuation(zh_part)
+        current_entries.append({"ja": clean_ja, "zh": zh_part, "speaker": spk, "time_ms": None})
 
     if current_entries:
         if not seen_header and not songs:
@@ -383,10 +425,11 @@ def align_cues_with_lyrics(cues: list[dict], raw_text: str, *, min_similarity: f
             best_rank = 0.0
             best_ja = ""
             best_zh = ""
+            best_speaker = ""
             best_idx = cursor
 
             def _scan(indices):
-                nonlocal best_score, best_rank, best_ja, best_zh, best_idx
+                nonlocal best_score, best_rank, best_ja, best_zh, best_speaker, best_idx
                 for idx in indices:
                     entry = entries[idx]
                     line = entry["ja"]
@@ -398,6 +441,7 @@ def align_cues_with_lyrics(cues: list[dict], raw_text: str, *, min_similarity: f
                         best_score = min(1.0, rank)
                         best_ja = line
                         best_zh = entry["zh"]
+                        best_speaker = str(entry.get("speaker") or "")
                         best_idx = idx
                     if idx + 1 < line_count:
                         nxt = entries[idx + 1]
@@ -410,6 +454,12 @@ def align_cues_with_lyrics(cues: list[dict], raw_text: str, *, min_similarity: f
                             best_score = min(1.0, jrank)
                             best_ja = joined_ja
                             best_zh = " ".join(filter(None, [entry["zh"], nxt["zh"]]))
+                            sp1 = str(entry.get("speaker") or "").strip()
+                            sp2 = str(nxt.get("speaker") or "").strip()
+                            if sp1 and sp2 and sp1 != sp2:
+                                best_speaker = f"{sp1}・{sp2}"
+                            else:
+                                best_speaker = sp1 or sp2
                             best_idx = idx + 1
 
             win_end = min(line_count, cursor + 12)
@@ -432,6 +482,7 @@ def align_cues_with_lyrics(cues: list[dict], raw_text: str, *, min_similarity: f
                     "original_ja": asr_ja,
                     "matched_ja": best_ja,
                     "matched_zh": matched_zh,
+                    "matched_speaker": best_speaker,
                     "similarity": round(best_score, 2),
                     "changed": _norm_exact(asr_ja) != _norm_exact(best_ja) or asr_ja.strip() != best_ja.strip(),
                     "current_segment_type": str(cue.get("segment_type") or "dialogue"),

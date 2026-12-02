@@ -9,6 +9,7 @@ export type LyricMatch = {
   original_ja: string
   matched_ja: string
   matched_zh?: string
+  matched_speaker?: string
   similarity: number
   changed: boolean
   current_segment_type: 'dialogue' | 'lyric'
@@ -63,6 +64,7 @@ export function LyricsAlignPanel({
     selectedIds: string[]
     markLyric: boolean
     applyZh: boolean
+    applySpeaker: boolean
     retranslateAfter: boolean
   }) => Promise<void>
   onBatchSegmentType: (segmentType: 'dialogue' | 'lyric', ids?: string[]) => Promise<void>
@@ -81,6 +83,7 @@ export function LyricsAlignPanel({
   const [selected, setSelected] = useState<Record<string, boolean>>({})
   const [markLyric, setMarkLyric] = useState(true)
   const [applyZh, setApplyZh] = useState(true)
+  const [applySpeaker, setApplySpeaker] = useState(true)
   const [retranslateAfter, setRetranslateAfter] = useState(false)
   const [rangeStartId, setRangeStartId] = useState(() => cues[0]?.id || '')
   const [rangeEndId, setRangeEndId] = useState(() => cues[cues.length - 1]?.id || '')
@@ -151,6 +154,7 @@ export function LyricsAlignPanel({
 
   const selectedIds = (matches ?? []).filter((m) => selected[m.id]).map((m) => m.id)
   const bilingualCount = (matches ?? []).filter((m) => Boolean(m.matched_zh)).length
+  const speakerCount = (matches ?? []).filter((m) => Boolean(m.matched_speaker)).length
   const rangeIds = rangeCueIds()
 
   return <section className="series-glossary lyrics-align-panel" aria-label="Live 歌词对齐与 MC/歌词分轨">
@@ -281,6 +285,7 @@ export function LyricsAlignPanel({
               <strong>{format(m.start)}</strong>
             </label>
             <span className="manga-pill">{m.song}</span>
+            {m.matched_speaker && <span className="manga-pill">演唱：{m.matched_speaker}</span>}
             <span className={`manga-pill ${m.similarity >= 0.7 ? 'ok' : 'warn'}`}>{Math.round(m.similarity * 100)}%</span>
             <button type="button" className="mini" onClick={() => onListen(m.start, m.end)}><Play size={11}/> 听</button>
             <button type="button" className="mini" onClick={() => onJump(m.id)}>跳转</button>
@@ -305,6 +310,10 @@ export function LyricsAlignPanel({
           <input type="checkbox" checked={applyZh} onChange={(e) => setApplyZh(e.target.checked)}/>
           同步填入对照中文译文
         </label>}
+        {speakerCount > 0 && <label className="share-speakers">
+          <input type="checkbox" checked={applySpeaker} onChange={(e) => setApplySpeaker(e.target.checked)}/>
+          同步写入分唱成员（匹配应援色）
+        </label>}
         {canRetranslate && <label className="share-speakers">
           <input type="checkbox" checked={retranslateAfter} onChange={(e) => setRetranslateAfter(e.target.checked)}/>
           纠偏后重译未含官方译文的唱段
@@ -319,6 +328,7 @@ export function LyricsAlignPanel({
             selectedIds,
             markLyric,
             applyZh: bilingualCount > 0 ? applyZh : false,
+            applySpeaker: speakerCount > 0 ? applySpeaker : false,
             retranslateAfter,
           })}
         >

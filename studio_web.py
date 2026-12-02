@@ -28,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 import audio_media
 import burn_video
 import caption_layout
+import caption_presets
 import cloud_translation
 import dialogue_review
 import env_doctor
@@ -38,6 +39,7 @@ import manual_review
 import semantic_review
 import share_video
 import speaker_cluster
+import subtitle_import
 import subtitle_repair
 import subtitles
 import term_discovery
@@ -85,6 +87,7 @@ class NewProject(BaseModel):
     reference_lyrics: str = Field(default="", max_length=80000)
     default_lyric: bool = False
     vocal_sep: bool = False
+    caption_preset_id: str | None = Field(default=None, max_length=32)
 
 
 class Edit(BaseModel):
@@ -208,10 +211,36 @@ class LyricsAlignRequest(BaseModel):
     selected_ids: list[str] | None = Field(default=None, max_length=5000)
     mark_lyric: bool = True
     apply_zh: bool = True
+    apply_speaker: bool = True
 
 
 class ProjectGlossariesRequest(BaseModel):
     glossary_ids: list[str] = Field(default_factory=list, max_length=12)
+
+
+class CaptionPresetPayload(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    layout: dict
+
+
+class ImportSubtitlesRequest(BaseModel):
+    media: str
+    filename: str = Field(default="import.srt", max_length=180)
+    content: str = Field(min_length=1, max_length=4_000_000)
+    title: str = Field(default="", max_length=120)
+    scene: Literal["livestream", "live"] = "livestream"
+    glossary_ids: list[str] = Field(default_factory=list, max_length=12)
+    caption_preset_id: str | None = Field(default=None, max_length=32)
+
+
+class ShiftTimingRequest(BaseModel):
+    revision: str
+    offset_ms: int = Field(ge=-3_600_000, le=3_600_000, strict=True)
+    ids: list[str] | None = Field(default=None, max_length=20000)
+
+
+class RebindMediaRequest(BaseModel):
+    media: str
 
 
 class SegmentTypeBatchRequest(BaseModel):
@@ -282,6 +311,7 @@ def create_app(root, output=None):
     retranslate_lock = RLock()
     radio_file = output / ".radio-series.json"
     glossary_store = GlossaryStore(output.parent)
+    preset_store = caption_presets.CaptionPresetStore(output / ".caption-presets.json")
     app = FastAPI(title="烤肉工坊")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
@@ -362,27 +392,41 @@ def create_app(root, output=None):
         suggestion = subtitles.neon_suggestion(review.get("suggestion"))
         return suggestion if suggestion != {"ja": row["ja"], "zh": row["zh"]} else None
 
+    def project_media_id(path, source, files):
+        meta_path = path / "meta.json"
+        if meta_path.is_file():
+            try:
+                meta = subtitles.read(meta_path)
+                if isinstance(meta, dict) and meta.get("media_id"):
+                    key = str(meta["media_id"])
+                    return key if key in files else None
+            except (OSError, ValueError):
+                pass
+        return source_media_id(source, files)
+
     def summary(path, files=None):
         source = subtitles.read(path / "source.ja.json")
         files = media_files() if files is None else files
-        media = source_media_id(source, files)
+        media = project_media_id(path, source, files)
         audio_only = is_audio(files[media]) if media is not None else (
             bool(source.get("media_id")) or Path(source["media"]).suffix.lower() in LEGACY_AUDIO_TYPES
         )
         meta_path = path / "meta.json"
         custom_title = ""
         meta_scene = None
+        meta_media_name = ""
         if meta_path.is_file():
             try:
                 meta = subtitles.read(meta_path)
                 if isinstance(meta, dict):
                     custom_title = str(meta.get("title") or "").strip()
+                    meta_media_name = str(meta.get("media_name") or "").strip()
                     if meta.get("scene") in live_scene.SCENES:
                         meta_scene = meta["scene"]
             except (OSError, ValueError):
                 custom_title = ""
         scene = live_scene.normalize_scene(meta_scene or source.get("scene"))
-        return dict(id=path.name, media=media, name=source["media"], title=custom_title,
+        return dict(id=path.name, media=media, name=meta_media_name or source["media"], title=custom_title,
                     scene=scene, has_reference_lyrics=(path / "reference-lyrics.txt").is_file(),
                     audio_only=audio_only, audio_track=source.get("audio_track", 0), start=source["start_ms"],
                     end=source["start_ms"] + source["duration_ms"], model=source["model"])
@@ -893,6 +937,163 @@ def create_app(root, output=None):
                 raise HTTPException(404, "找不到该术语库。") from error
             return Response(status_code=204)
 
+    @app.get("/api/caption-presets")
+    def list_caption_presets():
+        with lock:
+            return {"presets": preset_store.list_presets()}
+
+    @app.post("/api/caption-presets", status_code=201)
+    def create_caption_preset(body: CaptionPresetPayload):
+        with lock:
+            try:
+                return preset_store.create(body.name, body.layout)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+
+    @app.put("/api/caption-presets/{preset_id}")
+    def update_caption_preset(preset_id: str, body: CaptionPresetPayload):
+        with lock:
+            try:
+                return preset_store.update(preset_id, name=body.name, layout=body.layout)
+            except KeyError as error:
+                raise HTTPException(404, "找不到该样式预设。") from error
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+
+    @app.delete("/api/caption-presets/{preset_id}", status_code=204)
+    def delete_caption_preset(preset_id: str):
+        with lock:
+            try:
+                preset_store.delete(preset_id)
+            except KeyError as error:
+                raise HTTPException(404, "找不到该样式预设。") from error
+            return Response(status_code=204)
+
+    @app.post("/api/projects/import-subtitles", status_code=201)
+    def import_external_subtitles(body: ImportSubtitlesRequest):
+        files = media_files()
+        file = files.get(body.media)
+        if file is None:
+            raise HTTPException(404, "请先选择本地音视频素材。")
+        try:
+            parsed = subtitle_import.parse_subtitles(body.content, body.filename)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        selected_gids = list(dict.fromkeys(g for g in body.glossary_ids if g))
+        with lock:
+            for gid in selected_gids:
+                if glossary_store.get(gid) is None:
+                    raise HTTPException(404, "找不到所选的通用术语库。")
+            preset = preset_store.get(body.caption_preset_id) if body.caption_preset_id else None
+            if body.caption_preset_id and preset is None:
+                raise HTTPException(404, "找不到所选的字幕样式预设。")
+            max_end_ms = max(c["end_ms"] for c in parsed)
+            try:
+                probed_ms = round(audio_media.duration_seconds(ffmpeg, file) * 1000)
+                duration_ms = max(probed_ms, max_end_ms)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                duration_ms = max_end_ms + 1000
+            key = f"imp-{uuid4().hex[:10]}"
+            folder = output / key
+            folder.mkdir(parents=True, exist_ok=True)
+            audio = is_audio(file)
+            scene = live_scene.normalize_scene("livestream" if audio else body.scene)
+            source = {
+                "schema": 1,
+                "media": file.name,
+                "media_size": file.stat().st_size,
+                "audio_track": 0,
+                "start_ms": 0,
+                "duration_ms": duration_ms,
+                "model": "imported-subtitles",
+                "language": "ja",
+                "prompt": "",
+                "cues": [
+                    {"id": c["id"], "start_ms": c["start_ms"], "end_ms": c["end_ms"], "ja": c["ja"]}
+                    for c in parsed
+                ],
+            }
+            if scene == "live":
+                source["scene"] = "live"
+            if audio:
+                source["media_id"] = body.media
+            subtitles.save(folder / "source.ja.json", source)
+            edit_cues = []
+            for c in parsed:
+                item = {"id": c["id"], "ja_edit": "", "zh": c["zh"], "note": ""}
+                if c["speaker"]:
+                    item["speaker"] = c["speaker"]
+                if c["segment_type"] == "lyric":
+                    item["segment_type"] = "lyric"
+                edit_cues.append(item)
+            edits = {
+                "schema": 1,
+                "source_hash": subtitles.fingerprint(source),
+                "cues": edit_cues,
+            }
+            subtitles.save(folder / "translation.json", edits)
+            meta = {"scene": scene}
+            clean_title = " ".join(body.title.split()).strip()
+            if clean_title:
+                meta["title"] = clean_title
+            subtitles.save(folder / "meta.json", meta)
+            if selected_gids:
+                subtitles.save(folder / ".project-glossary.json", {
+                    "glossary_id": selected_gids[0],
+                    "glossary_ids": selected_gids,
+                })
+            if preset is not None:
+                subtitles.save(folder / "caption-layout.json", preset["layout"])
+            elif scene == "live" and not audio:
+                subtitles.save(folder / "caption-layout.json", caption_layout.default_live_video_layout())
+            return {"id": key, "imported_cues": len(parsed), "project": details(key)}
+
+    @app.put("/api/projects/{project}/media")
+    def rebind_project_media(project: str, body: RebindMediaRequest):
+        with lock:
+            path = get_project(project)
+            files = media_files()
+            file = files.get(body.media)
+            if file is None:
+                raise HTTPException(404, "找不到所选的本地音视频素材。")
+            meta_path = path / "meta.json"
+            meta = subtitles.read(meta_path) if meta_path.is_file() else {}
+            if not isinstance(meta, dict):
+                meta = {}
+            meta["media_id"] = body.media
+            meta["media_name"] = file.name
+            subtitles.save(meta_path, meta)
+            return {"project": details(project)}
+
+    @app.post("/api/projects/{project}/shift-timing")
+    def shift_project_timing(project: str, body: ShiftTimingRequest):
+        with lock:
+            path = get_project(project)
+            rows, edits = load_editing(path)
+            ensure_revision(edits, body.revision)
+            target_ids = set(body.ids) if body.ids is not None else None
+            deleted = set(edits.get("deleted", []))
+            source_by_id = {r["id"]: r for r in rows}
+            shifted = 0
+            for row in edits["cues"] + edits.get("insertions", []):
+                cid = row["id"]
+                if cid in deleted:
+                    continue
+                if target_ids is not None and cid not in target_ids:
+                    continue
+                src = source_by_id.get(cid)
+                cur_s = row.get("start_ms", src["start_ms"] if src else 0)
+                cur_e = row.get("end_ms", src["end_ms"] if src else cur_s + MIN_PART_MS)
+                dur = max(MIN_PART_MS, cur_e - cur_s)
+                new_s = max(0, cur_s + body.offset_ms)
+                row["start_ms"] = new_s
+                row["end_ms"] = new_s + dur
+                shifted += 1
+            if shifted:
+                subtitles.merged_cues(rows, edits, require_chinese=False)
+                save_editing(path, edits)
+            return {"shifted": shifted, "project": details(project)}
+
     video_export_busy = video_export_web.register_video_export_routes(
         app, output=output, lock=lock, ffmpeg=ffmpeg, get_project=get_project, media_files=media_files,
         summary=summary, radio_catalog=radio_catalog, waveform=waveform, load_editing=load_editing,
@@ -1028,9 +1229,10 @@ def create_app(root, output=None):
 
     @app.get("/api/projects/{project}/waveform")
     def project_waveform(project: str):
-        source = subtitles.read(get_project(project) / "source.ja.json")
+        path = get_project(project)
+        source = subtitles.read(path / "source.ja.json")
         files = media_files()
-        file = files.get(source_media_id(source, files))
+        file = files.get(project_media_id(path, source, files))
         if file is None:
             raise HTTPException(404, "找不到工程的音视频素材。")
         try:
@@ -1272,6 +1474,7 @@ def create_app(root, output=None):
             resolved = set(edits.get("web_resolved", []))
             applied_ids: list[str] = []
             filled_zh_ids: list[str] = []
+            filled_speaker_ids: list[str] = []
             for m in matches:
                 cid = m["id"]
                 if cid not in selected_set:
@@ -1283,6 +1486,9 @@ def create_app(root, output=None):
                 if body.apply_zh and m.get("matched_zh"):
                     row["zh"] = m["matched_zh"]
                     filled_zh_ids.append(cid)
+                if body.apply_speaker and m.get("matched_speaker"):
+                    row["speaker"] = m["matched_speaker"]
+                    filled_speaker_ids.append(cid)
                 if body.mark_lyric:
                     row["segment_type"] = "lyric"
                 resolved.discard(cid)
@@ -1294,6 +1500,7 @@ def create_app(root, output=None):
             return {
                 "applied_ids": applied_ids,
                 "filled_zh_ids": filled_zh_ids,
+                "filled_speaker_ids": filled_speaker_ids,
                 "matches": matches,
                 "song_cards": song_cards,
                 "project": details(project),
@@ -1801,6 +2008,11 @@ def create_app(root, output=None):
                                 "glossary_id": selected_gids[0],
                                 "glossary_ids": selected_gids,
                             })
+                        preset_id = getattr(body, "caption_preset_id", None)
+                        if preset_id:
+                            chosen_preset = preset_store.get(preset_id)
+                            if chosen_preset is not None:
+                                subtitles.save(folder / "caption-layout.json", chosen_preset["layout"])
                         if proj_scene == "live":
                             meta_path = folder / "meta.json"
                             meta = subtitles.read(meta_path) if meta_path.is_file() else {}

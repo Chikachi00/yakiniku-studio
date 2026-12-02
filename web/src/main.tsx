@@ -6,7 +6,7 @@ import './style.css'
 import { createRoot } from 'react-dom/client'
 import { CaptionOverlay } from './CaptionOverlay'
 import { CaptionSettings, defaultLayout, readLayout, resetPositions, storeLayout } from './CaptionSettings'
-import type { CaptionLayout } from './CaptionSettings'
+import type { CaptionLayout, CaptionPreset } from './CaptionSettings'
 import { SplitEditor } from './SplitEditor'
 import type { SplitInfo, SplitPayload } from './SplitEditor'
 import { GeminiReview } from './GeminiReview'
@@ -149,6 +149,17 @@ function App() {
   const [termDiscoveryOpen, setTermDiscoveryOpen] = useState(false)
   const [lyricsAlignOpen, setLyricsAlignOpen] = useState(false)
   const [projectGlossaryOpen, setProjectGlossaryOpen] = useState(false)
+  const [timingToolsOpen, setTimingToolsOpen] = useState(false)
+  const [shiftSeconds, setShiftSeconds] = useState('0')
+  const [shiftScope, setShiftScope] = useState<'all' | 'from-current'>('all')
+  const [rebindMediaId, setRebindMediaId] = useState('')
+  const [captionPresets, setCaptionPresets] = useState<CaptionPreset[]>([])
+  const [newMode, setNewMode] = useState<'transcribe' | 'import'>('transcribe')
+  const [newPresetId, setNewPresetId] = useState('')
+  const [importSubFilename, setImportSubFilename] = useState('')
+  const [importSubContent, setImportSubContent] = useState('')
+  const [importTitle, setImportTitle] = useState('')
+  const importSubInputRef = useRef<HTMLInputElement>(null)
   const [showWaveform, setShowWaveform] = useState(true)
   const [drawCueMode, setDrawCueMode] = useState(false)
   const [captionOpen, setCaptionOpen] = useState(false)
@@ -814,6 +825,30 @@ function App() {
     setBusy(true)
     setError('')
     try {
+      if (newMode === 'import') {
+        if (!importSubContent.trim()) throw new Error('请先选择要导入的 .srt 或 .ass 字幕文件。')
+        const imported = await api<{ id: string; imported_cues: number; project: Project }>('/api/projects/import-subtitles', 'POST', {
+          media: newMedia,
+          filename: importSubFilename || 'import.srt',
+          content: importSubContent,
+          title: importTitle.trim(),
+          scene: newAudio ? 'livestream' : newScene,
+          glossary_ids: newGlossaryIds,
+          caption_preset_id: newPresetId || null,
+        })
+        const nextLib = await api<Library>('/api/library')
+        setLibrary(nextLib)
+        load(imported.project)
+        setNewGlossaryIds([])
+        setNewPresetId('')
+        setImportSubFilename('')
+        setImportSubContent('')
+        setImportTitle('')
+        setNewMode('transcribe')
+        setStatus(`已导入外部字幕（共 ${imported.imported_cues} 条）并打开工程`)
+        dialog.current?.close()
+        return
+      }
       const next = await api<Job>('/api/jobs', 'POST', {
         media: newMedia, start: entireAudio ? 0 : Number(values.get('start')),
         duration: entireAudio ? 60 : Number(values.get('duration')), entire_audio: entireAudio,
@@ -828,6 +863,7 @@ function App() {
         reference_lyrics: !newAudio && newScene === 'live' ? newRefLyrics : '',
         default_lyric: !newAudio && newScene === 'live' ? newDefaultLyric : false,
         vocal_sep: !newAudio && newScene === 'live' && Boolean(library.vocal_sep) ? newVocalSep : false,
+        caption_preset_id: newPresetId || null,
       })
       setJob(next)
       setNewSeries('')
@@ -835,6 +871,7 @@ function App() {
       setNewRefLyrics('')
       setNewDefaultLyric(false)
       setNewVocalSep(false)
+      setNewPresetId('')
       dialog.current?.close()
     } catch (e) { setError((e as Error).message) }
     finally { setBusy(false) }
@@ -973,6 +1010,9 @@ function App() {
   useEffect(() => {
     void api<{ glossaries: SharedGlossary[] }>('/api/glossaries')
       .then((data) => setSharedGlossaries(data.glossaries))
+      .catch(() => {})
+    void api<{ presets: CaptionPreset[] }>('/api/caption-presets')
+      .then((data) => setCaptionPresets(data.presets))
       .catch(() => {})
   }, [])
 
@@ -1246,6 +1286,11 @@ function App() {
                   disabled={busy || projectLocked} onClick={() => setProjectGlossaryOpen((current) => !current)}>
                   工程词库{(project.glossary_ids?.length ?? 0) > 0 ? `（${project.glossary_ids?.length}）` : ''}
                 </button>
+                <button className={timingToolsOpen ? 'secondary active' : 'secondary'} type="button" aria-expanded={timingToolsOpen}
+                  disabled={busy || projectLocked} onClick={() => {
+                    setTimingToolsOpen((current) => !current)
+                    setRebindMediaId(project.media || '')
+                  }}>调轴 / 换源</button>
                 <button className="secondary" type="button" aria-expanded={termDiscoveryOpen}
                   disabled={busy || projectLocked} onClick={() => setTermDiscoveryOpen((current) => !current)}>提取专名</button>
                 <button className="secondary" type="button" aria-expanded={searchReplaceOpen}
@@ -1342,6 +1387,83 @@ function App() {
                 finally { setBusy(false) }
               }}
               saveLayout={saveCaption}/>}
+            {timingToolsOpen && <section className="series-glossary timing-tools-panel" aria-label="时间轴平移与换绑原片">
+              <div className="panel-head" style={{ padding: 0, marginBottom: 8 }}>
+                <h2 style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0, fontSize: 15 }}>
+                  <Film size={16}/> 时间轴整体平移 &amp; 重新绑定高清原片
+                </h2>
+                <button type="button" className="icon" aria-label="关闭调轴与换源面板" onClick={() => setTimingToolsOpen(false)}><X size={16}/></button>
+              </div>
+              <div className="timing-tools-grid">
+                <div className="timing-tool-box">
+                  <strong>1. 时间轴整体 / 区间平移</strong>
+                  <div className="timing-shift-row">
+                    <label>偏移（秒）
+                      <input type="number" step="0.05" value={shiftSeconds} disabled={busy || projectLocked}
+                        onChange={(e) => setShiftSeconds(e.target.value)}/>
+                    </label>
+                    <label>作用范围
+                      <select value={shiftScope} disabled={busy || projectLocked} onChange={(e) => setShiftScope(e.target.value as 'all' | 'from-current')}>
+                        <option value="all">全部字幕（{project.cues.length} 条）</option>
+                        <option value="from-current" disabled={!selected}>从当前选中句起往后所有字幕</option>
+                      </select>
+                    </label>
+                    <div className="timing-quick-steps">
+                      {[-1, -0.5, -0.1, 0.1, 0.5, 1].map((delta) => <button key={delta} type="button" className="mini" disabled={busy || projectLocked}
+                        onClick={() => setShiftSeconds(String(Math.round(((Number(shiftSeconds) || 0) + delta) * 100) / 100))}>
+                        {delta > 0 ? `+${delta}s` : `${delta}s`}
+                      </button>)}
+                    </div>
+                    <button type="button" className="primary" disabled={busy || projectLocked || !Number(shiftSeconds)}
+                      onClick={async () => {
+                        const offsetMs = Math.round((Number(shiftSeconds) || 0) * 1000)
+                        if (!offsetMs) return
+                        setBusy(true)
+                        setError('')
+                        try {
+                          const revision = await saveRevision()
+                          if (!revision) return
+                          let targetIds: string[] | null = null
+                          if (shiftScope === 'from-current' && selected) {
+                            const idx = project.cues.findIndex((c) => c.id === selected)
+                            if (idx >= 0) targetIds = project.cues.slice(idx).map((c) => c.id)
+                          }
+                          const res = await api<{ shifted: number; project: Project }>(`/api/projects/${project.id}/shift-timing`, 'POST', {
+                            revision, offset_ms: offsetMs, ids: targetIds,
+                          })
+                          setProject(res.project)
+                          setShiftSeconds('0')
+                          setStatus(`已将 ${res.shifted} 条字幕整体平移 ${offsetMs > 0 ? '+' : ''}${(offsetMs / 1000).toFixed(2)} 秒`)
+                        } catch (e) { setError((e as Error).message) }
+                        finally { setBusy(false) }
+                      }}>应用平移</button>
+                  </div>
+                </div>
+                <div className="timing-tool-box">
+                  <strong>2. 重新绑定原片（如生放送录屏换 BD 蓝光高清源）</strong>
+                  <div className="timing-shift-row">
+                    <select aria-label="选择新的本地原片" value={rebindMediaId} disabled={busy || projectLocked}
+                      onChange={(e) => setRebindMediaId(e.target.value)}>
+                      <option value="">选择本地媒体库中的素材…</option>
+                      {library.videos.map((item) => <option key={item.id} value={item.id}>{item.audio_only ? `音频 · ${item.name}` : titleOf(item.name)}</option>)}
+                    </select>
+                    <button type="button" className="secondary" disabled={busy || projectLocked || !rebindMediaId || rebindMediaId === project.media}
+                      onClick={async () => {
+                        setBusy(true)
+                        setError('')
+                        try {
+                          const res = await api<{ project: Project }>(`/api/projects/${project.id}/media`, 'PUT', { media: rebindMediaId })
+                          setProject(res.project)
+                          const nextLib = await api<Library>('/api/library')
+                          setLibrary(nextLib)
+                          setStatus(`已重新绑定原片：${res.project.name}（播放器、波形与硬压均已切换）`)
+                        } catch (e) { setError((e as Error).message) }
+                        finally { setBusy(false) }
+                      }}>绑定此原片</button>
+                  </div>
+                </div>
+              </div>
+            </section>}
             {projectGlossaryOpen && <section className="series-glossary project-glossary-panel" aria-label="工程叠加词库设置">
               <div className="panel-head" style={{ padding: 0, marginBottom: 6 }}>
                 <h2 style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0, fontSize: 15 }}>
@@ -1424,27 +1546,30 @@ function App() {
                 } catch (e) { setError((e as Error).message) }
                 finally { setBusy(false) }
               }}
-              onApplyMatches={async ({ lyrics, minSimilarity, selectedIds, markLyric, applyZh, retranslateAfter }) => {
+              onApplyMatches={async ({ lyrics, minSimilarity, selectedIds, markLyric, applyZh, applySpeaker, retranslateAfter }) => {
                 setBusy(true)
                 setError('')
                 try {
                   const revision = await saveRevision()
                   if (!revision) return
-                  const res = await api<{ applied_ids: string[]; filled_zh_ids?: string[]; project: Project }>(`/api/projects/${project.id}/lyrics/align`, 'POST', {
-                    revision, lyrics, min_similarity: minSimilarity, apply: true, selected_ids: selectedIds, mark_lyric: markLyric, apply_zh: applyZh,
+                  const res = await api<{ applied_ids: string[]; filled_zh_ids?: string[]; filled_speaker_ids?: string[]; project: Project }>(`/api/projects/${project.id}/lyrics/align`, 'POST', {
+                    revision, lyrics, min_similarity: minSimilarity, apply: true, selected_ids: selectedIds,
+                    mark_lyric: markLyric, apply_zh: applyZh, apply_speaker: applySpeaker,
                   })
                   setProject(res.project)
                   const filledZh = new Set(res.filled_zh_ids ?? [])
+                  const filledSpkCount = (res.filled_speaker_ids ?? []).length
                   const needRetranslate = res.applied_ids.filter((id) => !filledZh.has(id))
                   const canRet = Boolean(library.local_translation || library.cloud_translation)
+                  const spkSuffix = filledSpkCount > 0 ? `，标注 ${filledSpkCount} 条分唱成员` : ''
                   if (retranslateAfter && needRetranslate.length && canRet) {
                     const provider = library.cloud_translation && !library.local_translation ? 'cloud' : 'local'
                     const count = await retranslateCueIds(needRetranslate, res.project.revision, provider)
-                    setStatus(`已纠偏 ${res.applied_ids.length} 条唱词（${filledZh.size} 条直接填入对照译文，${count} 条已重译）`)
+                    setStatus(`已纠偏 ${res.applied_ids.length} 条唱词（${filledZh.size} 条直填译文，${count} 条已重译${spkSuffix}）`)
                   } else if (filledZh.size > 0) {
-                    setStatus(`已按官方双语歌词纠偏 ${res.applied_ids.length} 条唱词，并直接填入 ${filledZh.size} 条中文译文`)
+                    setStatus(`已按官方双语歌词纠偏 ${res.applied_ids.length} 条唱词，直填 ${filledZh.size} 条中文译文${spkSuffix}`)
                   } else {
-                    setStatus(`已按官方歌词纠偏 ${res.applied_ids.length} 条唱词`)
+                    setStatus(`已按官方歌词纠偏 ${res.applied_ids.length} 条唱词${spkSuffix}`)
                   }
                 } catch (e) { setError((e as Error).message) }
                 finally { setBusy(false) }
@@ -1663,6 +1788,27 @@ function App() {
                 {captionOpen && <CaptionSettings id="caption-settings" key={project.id} layout={caption}
                   duration={project.end - project.start} pending={busy || projectLocked} audioOnly={project.audio_only}
                   speakers={speakers}
+                  presets={captionPresets}
+                  onSavePreset={async (name, currentLayout) => {
+                    setBusy(true)
+                    setError('')
+                    try {
+                      const created = await api<CaptionPreset>('/api/caption-presets', 'POST', { name, layout: currentLayout })
+                      setCaptionPresets((prev) => [created, ...prev.filter((p) => p.id !== created.id)])
+                      setStatus(`已保存企划样式预设「${created.name}」（含 ${created.speaker_count} 个成员应援色）`)
+                    } catch (e) { setError((e as Error).message) }
+                    finally { setBusy(false) }
+                  }}
+                  onDeletePreset={async (presetId) => {
+                    setBusy(true)
+                    setError('')
+                    try {
+                      await request(`/api/caption-presets/${presetId}`, 'DELETE')
+                      setCaptionPresets((prev) => prev.filter((p) => p.id !== presetId))
+                      setStatus('已删除样式预设')
+                    } catch (e) { setError((e as Error).message) }
+                    finally { setBusy(false) }
+                  }}
                   onChange={changeCaption}
                   onSave={() => void saveCaption()} onPreview={(offset) => {
                     video.current?.pause()
@@ -1911,6 +2057,12 @@ function App() {
     <dialog ref={dialog} aria-labelledby="new-title">
       <form onSubmit={(event) => void start(event)}>
         <div className="dialog-title"><h2 id="new-title">新建字幕工程</h2><button type="button" aria-label="关闭" className="icon" onClick={() => dialog.current?.close()}><X size={20}/></button></div>
+        <div className="dialog-mode-tabs" role="tablist" aria-label="创建方式">
+          <button type="button" role="tab" aria-selected={newMode === 'transcribe'} className={newMode === 'transcribe' ? 'on' : ''}
+            onClick={() => { setNewMode('transcribe'); setError('') }}>AI 转写新建</button>
+          <button type="button" role="tab" aria-selected={newMode === 'import'} className={newMode === 'import' ? 'on' : ''}
+            onClick={() => { setNewMode('import'); setError('') }}>导入已有 SRT / ASS</button>
+        </div>
         <div
           className={`media-dropzone ${dragOver ? 'drag-over' : ''}`}
           onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
@@ -1939,6 +2091,38 @@ function App() {
           <summary>{library.unreadable_audio?.length} 个文件未能解码</summary>
           <ul>{library.unreadable_audio?.map((file) => <li key={file}>{file}</li>)}</ul>
         </details>}
+        {newMode === 'import' ? <>
+          <div className="import-sub-picker">
+            <input ref={importSubInputRef} type="file" hidden accept=".srt,.ass,.ssa,text/plain"
+              onChange={async (e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (!file) return
+                try {
+                  const text = await file.text()
+                  setImportSubFilename(file.name)
+                  setImportSubContent(text)
+                  setError('')
+                } catch {
+                  setError('读取字幕文件失败，请确认文件为 UTF-8 编码的 .srt 或 .ass。')
+                }
+              }}/>
+            <button type="button" className="secondary" onClick={() => importSubInputRef.current?.click()}>
+              <Upload size={14}/> {importSubFilename ? `已选：${importSubFilename}` : '选择本地 .srt / .ass 字幕文件'}
+            </button>
+            {importSubContent && <small className="fineprint">已读取 {importSubContent.length} 字符，导入后立即打开工作台精校</small>}
+          </div>
+          <label>工程标题（选填）
+            <input type="text" maxLength={120} placeholder="留空则使用原片文件名" value={importTitle}
+              onChange={(e) => setImportTitle(e.target.value)}/>
+          </label>
+          {!newAudio && <label>视频场景模式
+            <select aria-label="视频场景模式" value={newScene} onChange={(e) => setNewScene(e.target.value as 'livestream' | 'live')}>
+              <option value="livestream">生放送 / 综艺（内置生放送词库）</option>
+              <option value="live">Live 演出（内置 Live 词库与歌词样式）</option>
+            </select>
+          </label>}
+        </> : <>
         {newAudio && <label>处理范围<select value={entireAudio ? 'full' : 'clip'} onChange={(e) => setEntireAudio(e.target.value === 'full')}>
           <option value="clip">手动选段</option><option value="full">处理完整音频（最长 2 小时）</option>
         </select></label>}
@@ -1985,6 +2169,7 @@ function App() {
               onChange={(e) => setNewRefLyrics(e.target.value)}/>
           </label>
         </>}
+        </>}
         {sharedGlossaries.length > 0 && <fieldset className="multi-glossary-picker">
           <legend>通用术语库（可多选叠加，已自动内置场景基础词库）</legend>
           <div className="multi-glossary-chips">
@@ -1999,6 +2184,13 @@ function App() {
             })}
           </div>
         </fieldset>}
+        {captionPresets.length > 0 && <label>套用字幕样式与应援色预设（选填）
+          <select value={newPresetId} onChange={(e) => setNewPresetId(e.target.value)}>
+            <option value="">使用默认样式</option>
+            {captionPresets.map((p) => <option key={p.id} value={p.id}>{p.name}（{p.speaker_count} 色）</option>)}
+          </select>
+        </label>}
+        {newMode === 'transcribe' && <>
         <label>转写精度<select key={`asr-${library.whisper_turbo}`} name="asr_model" defaultValue="small">
           <option value="small">标准速度（Whisper small · 推荐日常使用）</option>
           <option value="large-v3-turbo" disabled={!library.whisper_turbo}>
@@ -2018,8 +2210,9 @@ function App() {
           <option value="none">仅生成日语底稿</option>
           <option value="neon">Neon 翻译（发送日文、时间码和命中词表）</option>
         </select></label>
+        </>}
         {error && <p className="form-error" role="alert">{error}</p>}
-        <div className="dialog-actions"><button type="button" className="secondary" onClick={() => dialog.current?.close()}>取消</button><button className="primary" disabled={busy || !newMedia}><Play size={15}/> 开始生成</button></div>
+        <div className="dialog-actions"><button type="button" className="secondary" onClick={() => dialog.current?.close()}>取消</button><button className="primary" disabled={busy || !newMedia || (newMode === 'import' && !importSubContent.trim())}><Play size={15}/> {newMode === 'import' ? '导入并打开工程' : '开始生成'}</button></div>
       </form>
     </dialog>
     {review && project && <GeminiReview time={time(review.target.start, true)} mediaAvailable={Boolean(project.media)}

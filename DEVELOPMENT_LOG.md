@@ -933,3 +933,16 @@
   - 「字幕样式」新增「成员 / 角色应援色」面板：内置 12 种常用应援色板一键点选 + 自定义描边/字色取色器，自动列出本工程已标成员一键添加，实时联动播放器叠加预览。
   - 全面放开视频工程的单句「演唱者 / 说话人」编辑、字幕列表彩色左标提示，以及歌词对齐面板的「区间批量设成员」快捷操作。
 - **验收与回归**：新增 [tests/test_speaker_colors.py](tests/test_speaker_colors.py)（覆盖校验、ASS 导出、硬压像素级色值验证、分享视频兼容性与 Web API 全链路），全量后端单元测试 **155/155 通过**（`10.25s`），前端 `tsc --noEmit && vite build` 通过（`2.34s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。
+
+
+## 89. 2026-12-03 v1.6 核心提效三件套：跨工程企划应援色预设库、歌词分唱成员自动识别、外部 SRT/ASS 直导与调轴换源
+
+- **跨工程「企划 / 团体应援色与字幕样式」预设库**（[caption_presets.py](caption_presets.py)、[studio_web.py](studio_web.py)、[CaptionSettings.tsx](web/src/CaptionSettings.tsx)、[main.tsx](web/src/main.tsx)）：
+  - 新增 `CaptionPresetStore`（持久化于 `data/output/subtitles/.caption-presets.json`）与 `/api/caption-presets` CRUD 接口，保存时自动剥离单工程定时注释/观前说明层，仅保留可复用的日/中字幕层、歌词样式与整团 `speaker_colors` 应援色表。
+  - 字幕样式面板新增「套用预设 / 存为企划预设 / 删除预设」工具条（套用时保留当前工程已有观前说明与歌名角标），「新建字幕工程」弹窗支持建工程时直接指定预设。
+- **官方双语歌词自动识别行首分唱成员标签**（[live_scene.py](live_scene.py)、[studio_web.py](studio_web.py)、[LyricsAlignPanel.tsx](web/src/LyricsAlignPanel.tsx)）：
+  - `live_scene.extract_leading_speaker()` 自动识别 `[花帆]`、`【梢】`、`（缀理）`、`全员：` 等常见分唱前缀（并排除 `[サビ]` / `[1番]` 等曲式结构标签），对齐时透传 `matched_speaker` 并通过 `apply_speaker` 一键写入 `speaker` 字段，配合应援色预设实现「日文纠偏 + 官方中文 + ♪歌词 + 演唱者 + 应援色描边」五合一一步到位。
+- **外部 `.srt` / `.ass` 直接导入 + 时间轴整体/区间平移 + 重新绑定高清原片**（[subtitle_import.py](subtitle_import.py)、[studio_web.py](studio_web.py)、[main.tsx](web/src/main.tsx)）：
+  - 新增纯标准库 `subtitle_import.py` 与 `POST /api/projects/import-subtitles`：支持导入双语 SRT 与双轨/单轨 ASS（自动合并同时间双轨、保留 `Name` 演唱者与 `♪` 歌词标记），在「新建字幕工程」弹窗切至「导入已有 SRT / ASS」即可跳过转写零等待进入工作台。
+  - 新增 `POST /api/projects/{project}/shift-timing`（支持全部字幕或从当前句往后批量平移，保留 `source.ja.json` 不可变）与 `PUT /api/projects/{project}/media`（通过 `meta.json` 覆盖媒体绑定，播放器、波形、预览、硬压与分享视频同步切至新蓝光/高清原片），前端工程顶栏新增「调轴 / 换源」面板。
+- **验收与回归**：新增 [tests/test_v16_productivity.py](tests/test_v16_productivity.py)，全量后端单元测试 **159/159 通过**（`17.21s`），前端 `tsc --noEmit && vite build` 通过（`2.15s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。

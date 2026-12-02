@@ -26,6 +26,13 @@ export type CaptionLayout = {
   lyric_style?: LyricStyle
   speaker_colors?: Record<string, SpeakerColor>
 }
+export type CaptionPreset = {
+  id: string
+  name: string
+  layout: CaptionLayout
+  speaker_count: number
+  updated_at: string
+}
 
 export const OSHI_PALETTE: { name: string; color: string }[] = [
   { name: '樱粉', color: '#f27999' },
@@ -115,20 +122,42 @@ function newLayer(kind: Kind, duration: number, audioOnly = false): CaptionLayer
     endMs: Math.min(6000, duration) }
 }
 
-export function CaptionSettings({ id, layout, duration, pending, audioOnly = false, speakers = [], onChange, onSave, onPreview }: {
+export function CaptionSettings({
+  id, layout, duration, pending, audioOnly = false, speakers = [],
+  presets = [], onSavePreset, onDeletePreset,
+  onChange, onSave, onPreview,
+}: {
   id: string; layout: CaptionLayout; duration: number; pending: boolean; audioOnly?: boolean
   speakers?: string[]
+  presets?: CaptionPreset[]
+  onSavePreset?: (name: string, layout: CaptionLayout) => Promise<void>
+  onDeletePreset?: (presetId: string) => Promise<void>
   onChange: (layout: CaptionLayout) => void; onSave: () => void; onPreview: (ms: number) => void
 }) {
   const fonts = useId()
   const [selected, setSelected] = useState(layout.layers[0]?.id)
   const [newSpeaker, setNewSpeaker] = useState('')
+  const [selectedPresetId, setSelectedPresetId] = useState('')
   const active = layout.layers.find((layer) => layer.id === selected) ?? layout.layers[0]
   const timed = active?.kind === 'note' || active?.kind === 'card'
   const disabled = layout.layers.length >= limit
   const speakerColors = layout.speaker_colors ?? {}
   const configuredSpeakers = Object.keys(speakerColors)
   const unconfiguredSpeakers = speakers.filter((name) => name.trim() && !speakerColors[name.trim()])
+
+  function applyPresetById(presetId: string) {
+    const preset = presets.find((p) => p.id === presetId)
+    if (!preset) return
+    const timedLayers = layout.layers.filter((layer) => layer.kind === 'note' || layer.kind === 'card')
+    const presetTracks = preset.layout.layers.filter((layer) => layer.kind === 'ja' || layer.kind === 'zh')
+    onChange({
+      version: 1,
+      aspect: layout.aspect,
+      layers: [...presetTracks, ...timedLayers].slice(0, limit),
+      lyric_style: preset.layout.lyric_style,
+      speaker_colors: preset.layout.speaker_colors,
+    })
+  }
 
   function setSpeakerColor(name: string, patch: SpeakerColor) {
     const key = name.trim()
@@ -183,6 +212,27 @@ export function CaptionSettings({ id, layout, duration, pending, audioOnly = fal
         {!audioOnly && <button className="mini" disabled={pending} onClick={() => onChange(defaultLiveLayout())}>载入 Live 演出预设</button>}
       </div>
     </div>
+    {(onSavePreset || presets.length > 0) && <div className="caption-preset-bar" aria-label="跨工程样式与应援色预设">
+      <select aria-label="选择样式与应援色预设" value={selectedPresetId} disabled={pending || !presets.length}
+        onChange={(e) => setSelectedPresetId(e.target.value)}>
+        <option value="">{presets.length ? '选择跨工程企划预设…' : '暂无已存企划预设'}</option>
+        {presets.map((p) => <option key={p.id} value={p.id}>{p.name}（{p.speaker_count} 色）</option>)}
+      </select>
+      <button type="button" className="mini" disabled={pending || !selectedPresetId}
+        onClick={() => applyPresetById(selectedPresetId)}>套用预设</button>
+      {onSavePreset && <button type="button" className="mini" disabled={pending} onClick={() => {
+        const defaultName = configuredSpeakers.length ? `企划预设（${configuredSpeakers.length} 色）` : '常用字幕样式'
+        const name = window.prompt('输入企划预设名称（保存当前字体、位置、歌词样式与成员应援色）：', defaultName)
+        if (name && name.trim()) void onSavePreset(name.trim(), layout)
+      }}>存为企划预设</button>}
+      {onDeletePreset && selectedPresetId && <button type="button" className="mini cue-delete-btn" disabled={pending}
+        onClick={() => {
+          const target = presets.find((p) => p.id === selectedPresetId)
+          if (target && window.confirm(`确定删除样式预设「${target.name}」吗？`)) {
+            void onDeletePreset(selectedPresetId).then(() => setSelectedPresetId(''))
+          }
+        }}>删除预设</button>}
+    </div>}
     {active ? <>
       <div className="caption-layer-tabs" aria-label="选择字幕层">
         {layout.layers.map((layer) => <button key={layer.id} className="mini" disabled={pending}

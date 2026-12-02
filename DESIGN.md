@@ -83,7 +83,8 @@ flowchart LR
 | `share_video.py` | 将音频字幕与 `caption-layout.json` 渲染为 `1280×720`（16:9）或 `1080×1920`（9:16）、`25fps` H.264/AAC MP4（带 `-progress` 实时进度/ETA、可选 `showwaves` 动态波形与底部进度条，及对 >`2000ms` 静态尾段自动切片） |
 | `manual_review.py` | 免 API Key 的 Gemini 校对材料包打包（`audio.wav` + `frame.jpg` + `prompt.txt`）与返回 JSON 的工程/字幕 ID 一致性校验 |
 | `gemini_api.py` / `gemini_audio.py` | Gemini Developer API 封装与 60 秒以内短音频片段原声复核 |
-| `live_scene.py` / `vocal_separation.py` | 生放送/Live 内置词库、幻觉过滤、多曲目官方歌词模糊对齐，以及零 PyTorch 的 UVR MDX-Net ONNX 离线人声分离（纯 NumPy STFT/iSTFT + ONNX Runtime + FFmpeg 重采样，仅用于 Live 转写） |
+| `live_scene.py` / `vocal_separation.py` | 生放送/Live 内置词库、幻觉过滤、多曲目双语/LRC/分唱成员歌词对齐，以及零 PyTorch 的 UVR MDX-Net ONNX 离线人声分离（纯 NumPy STFT/iSTFT + ONNX Runtime + FFmpeg 重采样，仅用于 Live 转写） |
+| `caption_presets.py` / `subtitle_import.py` | 跨工程字幕样式与成员应援色预设库（`.caption-presets.json`）及纯标准库外部 `.srt` / `.ass` 双语字幕解析导入引擎 |
 | `manga.py` | 漫画汉化全链路引擎（PDF 拆页、参考图配准、气泡与文字区域检测、Tesseract OCR、清字掩码生成、Hy-MT 翻译、安全区与字迹偏离检查、本机字体排版渲染、PDF/ZIP 打包） |
 
 ### 1.2 前端组件结构（`web/src/`）
