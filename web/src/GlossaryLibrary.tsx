@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { BookMarked, Plus, Trash2, X } from 'lucide-react'
+import { BookMarked, Copy, Plus, Trash2, X } from 'lucide-react'
 
 export type SharedTerm = { ja: string; zh: string; aliases: string[] }
 export type SharedGlossary = {
@@ -13,6 +13,15 @@ export type SharedGlossary = {
   revision: string
 }
 
+export type BuiltinGlossary = {
+  id: string
+  scene: 'livestream' | 'live'
+  name: string
+  description: string
+  terms: SharedTerm[]
+  count: number
+}
+
 type DraftRow = { id: number; ja: string; zh: string; aliases: string }
 
 export function GlossaryLibrary({ onClose, onChanged }: {
@@ -21,7 +30,9 @@ export function GlossaryLibrary({ onClose, onChanged }: {
 }) {
   const nextId = useRef(0)
   const [glossaries, setGlossaries] = useState<SharedGlossary[]>([])
+  const [builtins, setBuiltins] = useState<BuiltinGlossary[]>([])
   const [selectedId, setSelectedId] = useState<string>('')
+  const [selectedBuiltinId, setSelectedBuiltinId] = useState<string>('')
   const [name, setName] = useState('')
   const [rows, setRows] = useState<DraftRow[]>([])
   const [creating, setCreating] = useState(false)
@@ -31,6 +42,7 @@ export function GlossaryLibrary({ onClose, onChanged }: {
   const [status, setStatus] = useState('')
 
   const selected = glossaries.find((item) => item.id === selectedId)
+  const selectedBuiltin = builtins.find((item) => item.id === selectedBuiltinId)
 
   function loadEditor(item?: SharedGlossary) {
     if (!item) {
@@ -50,16 +62,19 @@ export function GlossaryLibrary({ onClose, onChanged }: {
     try {
       const response = await fetch('/api/glossaries')
       if (!response.ok) throw new Error('无法读取通用术语库。')
-      const data = await response.json() as { glossaries: SharedGlossary[] }
+      const data = await response.json() as { glossaries: SharedGlossary[]; builtin_glossaries?: BuiltinGlossary[] }
       setGlossaries(data.glossaries)
+      setBuiltins(data.builtin_glossaries ?? [])
       onChanged?.(data.glossaries)
       const target = data.glossaries.find((item) => item.id === (preferId ?? selectedId)) ?? data.glossaries[0]
       if (target) {
         setCreating(false)
+        setSelectedBuiltinId('')
         setSelectedId(target.id)
         loadEditor(target)
       } else {
         setCreating(true)
+        setSelectedBuiltinId('')
         setSelectedId('')
         loadEditor(undefined)
       }
@@ -74,15 +89,40 @@ export function GlossaryLibrary({ onClose, onChanged }: {
 
   function selectGlossary(item: SharedGlossary) {
     setCreating(false)
+    setSelectedBuiltinId('')
     setSelectedId(item.id)
     setError('')
     setStatus('')
     loadEditor(item)
   }
 
+  function selectBuiltin(item: BuiltinGlossary) {
+    setCreating(false)
+    setSelectedId('')
+    setSelectedBuiltinId(item.id)
+    setError('')
+    setStatus('')
+  }
+
+  function copyBuiltinToCustom(item: BuiltinGlossary) {
+    setCreating(true)
+    setSelectedId('')
+    setSelectedBuiltinId('')
+    setError('')
+    setStatus('已载入内置场景词库副本，可自由增删后点击「创建术语库」保存。')
+    setName(`${item.name}（自定义）`)
+    setRows(item.terms.map((term) => ({
+      id: nextId.current++,
+      ja: term.ja,
+      zh: term.zh,
+      aliases: term.aliases.join(' | '),
+    })))
+  }
+
   function startCreate() {
     setCreating(true)
     setSelectedId('')
+    setSelectedBuiltinId('')
     setError('')
     setStatus('')
     loadEditor(undefined)
@@ -155,26 +195,57 @@ export function GlossaryLibrary({ onClose, onChanged }: {
         <button type="button" className="icon" aria-label="关闭术语库" onClick={onClose}><X size={17}/></button>
       </div>
     </div>
-    <p className="utility-drawer-sub">一次维护作品名、角色名与常见误识别名，新建字幕工程、导入漫画 PDF 或校对已有漫画时均可一键复用。</p>
+    <p className="utility-drawer-sub">一次维护作品名、角色名与常见误识别名，新建字幕工程、工程内热叠加词库或校对漫画时均可一键复用。</p>
     <div className="glossary-lib-layout">
       <div className="glossary-lib-list" role="list" aria-label="已有术语库">
         {loading && <p className="episode-editor-note">正在读取…</p>}
-        {!loading && glossaries.length === 0 && <p className="episode-editor-note">暂无保存的术语库</p>}
+        {!loading && glossaries.length === 0 && <p className="episode-editor-note">暂无自定义术语库</p>}
         {glossaries.map((item) => <button
           key={item.id}
           type="button"
-          className={`glossary-lib-item ${!creating && selectedId === item.id ? 'chosen' : ''}`}
+          className={`glossary-lib-item ${!creating && !selectedBuiltinId && selectedId === item.id ? 'chosen' : ''}`}
           onClick={() => selectGlossary(item)}
         >
           <strong>{item.name}</strong>
           <small>{item.count} 条术语</small>
         </button>)}
+        {builtins.length > 0 && <div className="builtin-glossary-section">
+          <div className="builtin-glossary-heading">内置场景基础词库</div>
+          {builtins.map((item) => <button
+            key={item.id}
+            type="button"
+            className={`glossary-lib-item builtin ${selectedBuiltinId === item.id ? 'chosen' : ''}`}
+            onClick={() => selectBuiltin(item)}
+          >
+            <strong>{item.name}</strong>
+            <small>{item.count} 条 · 自动叠加</small>
+          </button>)}
+        </div>}
       </div>
-      <form className="glossary-lib-editor" onSubmit={(event) => void save(event)}>
+
+      {selectedBuiltin ? <div className="glossary-lib-editor">
+        <div className="glossary-lib-name-row">
+          <div>
+            <strong style={{ fontSize: 15 }}>{selectedBuiltin.name}</strong>
+            <p className="episode-editor-note" style={{ margin: '4px 0 0' }}>{selectedBuiltin.description}</p>
+          </div>
+          <button type="button" className="primary" onClick={() => copyBuiltinToCustom(selectedBuiltin)}>
+            <Copy size={13}/> 复制为自定义术语库
+          </button>
+        </div>
+        <div className="builtin-terms-grid">
+          {selectedBuiltin.terms.map((t) => <div key={t.ja} className="builtin-term-chip">
+            <span lang="ja">{t.ja}</span>
+            <span>→</span>
+            <strong>{t.zh}</strong>
+            {t.aliases.length > 0 && <small>（{t.aliases.join(' / ')}）</small>}
+          </div>)}
+        </div>
+      </div> : <form className="glossary-lib-editor" onSubmit={(event) => void save(event)}>
         <fieldset disabled={saving}>
           <div className="glossary-lib-name-row">
             <label>术语库名称
-              <input required maxLength={80} placeholder="例如：LoveLive! 沼津广播 / 某作品全卷" value={name}
+              <input required maxLength={80} placeholder="例如：LoveLive! 莲之空 / 某作品全卷" value={name}
                 onChange={(e) => { setName(e.target.value); setStatus('') }}/>
             </label>
             {!creating && selected && <button type="button" className="mini danger-btn" onClick={() => void remove()}>
@@ -203,7 +274,7 @@ export function GlossaryLibrary({ onClose, onChanged }: {
         </fieldset>
         {error && <p className="form-error" role="alert">{error}</p>}
         {status && <p className="episode-editor-note" role="status">{status}</p>}
-      </form>
+      </form>}
     </div>
   </section>
 }

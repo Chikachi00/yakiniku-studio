@@ -19,6 +19,16 @@ BUILTIN_SCENE_GLOSSARIES: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]
         ("フリートーク", "自由闲聊", ()),
         ("生放送", "生放送", ()),
         ("アンケート", "投票", ()),
+        ("配信", "直播", ()),
+        ("アーカイブ", "录播", ()),
+        ("切り抜き", "切片", ()),
+        ("スパチャ", "SC", ("スーパーチャット",)),
+        ("視聴者", "观众", ()),
+        ("リスナー", "听众", ()),
+        ("企画", "企划", ()),
+        ("告知", "告知", ()),
+        ("スクショ", "截图", ()),
+        ("トレンド", "热搜", ()),
     ),
     "live": (
         ("アンコール", "安可", ("アンコ",)),
@@ -35,6 +45,16 @@ BUILTIN_SCENE_GLOSSARIES: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]
         ("声出し", "出声应援", ()),
         ("ライブ", "Live", ()),
         ("MC", "MC", ()),
+        ("ラスサビ", "最终副歌", ()),
+        ("トロッコ", "花车", ()),
+        ("センター", "C位", ()),
+        ("レス", "饭撒", ("ファンサ",)),
+        ("コール＆レスポンス", "互动Call", ("コールアンドレスポンス",)),
+        ("タオル", "应援毛巾", ()),
+        ("ユニット", "小队", ()),
+        ("メドレー", "串烧", ()),
+        ("生バンド", "现场乐队", ()),
+        ("円盤", "碟片", ()),
     ),
 }
 
@@ -48,6 +68,27 @@ def builtin_terms(scene: str | None) -> list[dict]:
     key = normalize_scene(scene)
     rows = BUILTIN_SCENE_GLOSSARIES.get(key, ())
     return [{"ja": ja, "zh": zh, "aliases": list(aliases)} for ja, zh, aliases in rows]
+
+
+def builtin_glossaries_payload() -> list[dict]:
+    """Return read-only metadata for built-in scene glossaries shown in the UI."""
+    meta = {
+        "livestream": ("生放送 / 综艺内置词库", "生放送、节目访谈与杂谈场景自动叠加的基础词表"),
+        "live": ("Live 演出内置词库", "演唱会、打Call、舞台 MC 与歌曲场景自动叠加的基础词表"),
+    }
+    result = []
+    for scene in SCENES:
+        name, desc = meta[scene]
+        terms = builtin_terms(scene)
+        result.append({
+            "id": f"builtin-{scene}",
+            "scene": scene,
+            "name": name,
+            "description": desc,
+            "terms": terms,
+            "count": len(terms),
+        })
+    return result
 
 
 _STRONG_HALLUCINATIONS = (
@@ -98,16 +139,91 @@ _SONG_HEADER_RE = re.compile(
 )
 _SECTION_TAG_RE = re.compile(r"^\s*(?:\[[^\]]+\]|\([^)]+\)|【[^】]+】|（[^）]+）)\s*$")
 _NON_CONTENT_RE = re.compile(r"[\s。、，．.!！?？・･…—―\-~～「」『』（）()\[\]【】♪♫★☆\"'‘’“”]+")
+_LRC_META_RE = re.compile(r"^\[([a-zA-Z]+):(.*)\]$")
+_LRC_TIME_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+_KANA_RE = re.compile(r"[\u3040-\u30ff]")
+_HAN_RE = re.compile(r"[\u4e00-\u9fff]")
+_LRC_IGNORED_TAGS = {"ar", "al", "by", "offset", "length", "re", "ve", "au", "lr"}
+
+
+def _has_kana(text: str) -> bool:
+    return bool(_KANA_RE.search(text or ""))
+
+
+def _looks_zh_translation(text: str) -> bool:
+    return bool(_HAN_RE.search(text or "")) and not _has_kana(text or "")
+
+
+def _split_inline_bilingual(line: str) -> tuple[str, str]:
+    """Split 'ja\\tzh', 'ja || zh', or 'ja // zh' when the right side looks like Chinese."""
+    for sep in ("\t", " || ", " // "):
+        if sep in line:
+            left, right = line.split(sep, 1)
+            left = left.strip()
+            right = right.strip()
+            if left and right and _looks_zh_translation(right):
+                return left, clean_lyric_punctuation(right)
+    return line.strip(), ""
+
+
+def _parse_lrc_timestamp(m: re.Match) -> int:
+    minutes = int(m.group(1))
+    seconds = int(m.group(2))
+    frac = m.group(3) or ""
+    if len(frac) == 1:
+        ms = int(frac) * 100
+    elif len(frac) == 2:
+        ms = int(frac) * 10
+    elif len(frac) == 3:
+        ms = int(frac)
+    else:
+        ms = 0
+    return (minutes * 60 + seconds) * 1000 + ms
+
+
+def _finalize_song_entries(raw_entries: list[dict]) -> list[dict]:
+    if not raw_entries:
+        return []
+    entries = list(raw_entries)
+    if all(e["time_ms"] is not None for e in entries):
+        entries.sort(key=lambda e: e["time_ms"])
+        # Merge consecutive entries with identical LRC timestamp when 2nd line is Chinese translation.
+        merged: list[dict] = []
+        for entry in entries:
+            if (
+                merged
+                and merged[-1]["time_ms"] == entry["time_ms"]
+                and not merged[-1]["zh"]
+                and not entry["zh"]
+                and _looks_zh_translation(entry["ja"])
+            ):
+                merged[-1]["zh"] = clean_lyric_punctuation(entry["ja"])
+            else:
+                merged.append(entry)
+        entries = merged
+    return entries
 
 
 def parse_reference_lyrics(raw_text: str) -> list[dict]:
-    """Parse single-song or multi-song ('=== Title ===') reference lyrics into structured blocks."""
+    """Parse single-song, multi-song ('=== Title ==='), bilingual, or .lrc lyrics into structured blocks."""
     if not raw_text or not raw_text.strip():
         return []
     songs: list[dict] = []
     current_title = "曲目 1"
-    current_lines: list[str] = []
+    current_entries: list[dict] = []
     seen_header = False
+
+    def _flush(title: str, raw_entries: list[dict]):
+        finalized = _finalize_song_entries(raw_entries)
+        if not finalized:
+            return
+        songs.append({
+            "title": title,
+            "lines": [e["ja"] for e in finalized],
+            "entries": finalized,
+            "has_bilingual": any(bool(e["zh"]) for e in finalized),
+            "has_timestamps": any(e["time_ms"] is not None for e in finalized),
+        })
 
     for raw_line in raw_text.splitlines():
         line = raw_line.strip()
@@ -116,20 +232,62 @@ def parse_reference_lyrics(raw_text: str) -> list[dict]:
         header = _SONG_HEADER_RE.match(line)
         if header:
             title = (header.group(1) or header.group(2) or header.group(3) or "").strip()
-            if current_lines:
-                songs.append({"title": current_title, "lines": current_lines})
-                current_lines = []
+            if current_entries:
+                _flush(current_title, current_entries)
+                current_entries = []
             current_title = title or f"曲目 {len(songs) + 1}"
             seen_header = True
             continue
+
+        # Check LRC timestamps first (before _SECTION_TAG_RE, because [00:12.34] starts with '[').
+        ts_matches = list(_LRC_TIME_RE.finditer(line))
+        if ts_matches and ts_matches[0].start() == 0:
+            # Strip all leading consecutive timestamps
+            pos = 0
+            timestamps: list[int] = []
+            for m in ts_matches:
+                if m.start() != pos:
+                    break
+                timestamps.append(_parse_lrc_timestamp(m))
+                pos = m.end()
+            content = line[pos:].strip()
+            if not content or _SECTION_TAG_RE.match(content):
+                continue
+            ja_part, zh_part = _split_inline_bilingual(content)
+            for ts in timestamps:
+                current_entries.append({"ja": ja_part, "zh": zh_part, "time_ms": ts})
+            continue
+
+        # Check LRC metadata tags like [ti:Song Title], [ar:...], [al:...]
+        meta = _LRC_META_RE.match(line)
+        if meta:
+            tag = meta.group(1).lower()
+            val = meta.group(2).strip()
+            if tag == "ti" and val:
+                if current_entries:
+                    _flush(current_title, current_entries)
+                    current_entries = []
+                current_title = val
+                seen_header = True
+                continue
+            if tag in _LRC_IGNORED_TAGS:
+                continue
+
         if _SECTION_TAG_RE.match(line):
             continue
-        current_lines.append(line)
 
-    if current_lines:
+        ja_part, zh_part = _split_inline_bilingual(line)
+        if not zh_part and current_entries:
+            prev = current_entries[-1]
+            if prev["time_ms"] is None and not prev["zh"] and _has_kana(prev["ja"]) and _looks_zh_translation(ja_part):
+                prev["zh"] = clean_lyric_punctuation(ja_part)
+                continue
+        current_entries.append({"ja": ja_part, "zh": zh_part, "time_ms": None})
+
+    if current_entries:
         if not seen_header and not songs:
             current_title = "参考歌词"
-        songs.append({"title": current_title, "lines": current_lines})
+        _flush(current_title, current_entries)
     return songs
 
 
@@ -189,51 +347,69 @@ def _lyric_similarity(asr_ja: str, lyric_ja: str) -> float:
 
 
 def align_cues_with_lyrics(cues: list[dict], raw_text: str, *, min_similarity: float = 0.42) -> list[dict]:
-    """Align ASR cues against single-song or multi-song official Japanese lyrics.
+    """Align ASR cues against single-song, multi-song, bilingual, or .lrc official lyrics.
 
-    Preserves cue timestamps and leaves low-similarity MC dialogue cues untouched.
+    Preserves cue timestamps, carries paired Chinese translations (matched_zh) when present,
+    uses LRC timestamps as soft proximity boosts, and leaves low-similarity MC dialogue untouched.
     """
     songs = parse_reference_lyrics(raw_text)
     if not songs or not cues:
         return []
 
-    # Build candidate pool per song (single lines + adjacent 2-line pairs for long ASR cues).
+    def _time_bonus(cue_ms: int, entry_ms: int | None) -> float:
+        if entry_ms is None:
+            return 0.0
+        diff = abs(cue_ms - entry_ms)
+        if diff <= 15_000:
+            return 0.08
+        if diff <= 35_000:
+            return 0.04
+        return 0.0
+
     candidates_by_cue: dict[str, dict] = {}
     for song in songs:
-        lines = song["lines"]
+        entries = song.get("entries") or [{"ja": ln, "zh": "", "time_ms": None} for ln in song["lines"]]
         title = song["title"]
-        if not lines:
+        if not entries:
             continue
         cursor = 0
-        line_count = len(lines)
+        line_count = len(entries)
         for cue in cues:
             asr_ja = str(cue.get("ja") or "").strip()
             if not asr_ja:
                 continue
-            # Prefer a forward window around the monotonic cursor, with full-song fallback for choruses.
+            cue_start_ms = int(cue.get("start_ms", cue.get("start", 0)))
             best_score = 0.0
-            best_text = ""
+            best_rank = 0.0
+            best_ja = ""
+            best_zh = ""
             best_idx = cursor
 
             def _scan(indices):
-                nonlocal best_score, best_text, best_idx
+                nonlocal best_score, best_rank, best_ja, best_zh, best_idx
                 for idx in indices:
-                    line = lines[idx]
-                    score = _lyric_similarity(asr_ja, line)
-                    if cursor <= idx <= cursor + 6:
-                        score = min(1.0, score + 0.04)
-                    if score > best_score:
-                        best_score = score
-                        best_text = line
+                    entry = entries[idx]
+                    line = entry["ja"]
+                    base = _lyric_similarity(asr_ja, line)
+                    bonus = (0.04 if cursor <= idx <= cursor + 6 else 0.0) + _time_bonus(cue_start_ms, entry["time_ms"])
+                    rank = base + bonus
+                    if rank > best_rank:
+                        best_rank = rank
+                        best_score = min(1.0, rank)
+                        best_ja = line
+                        best_zh = entry["zh"]
                         best_idx = idx
                     if idx + 1 < line_count:
-                        joined = f"{line} {lines[idx + 1]}"
-                        jscore = _lyric_similarity(asr_ja, joined)
-                        if cursor <= idx <= cursor + 6:
-                            jscore = min(1.0, jscore + 0.03)
-                        if jscore > best_score:
-                            best_score = jscore
-                            best_text = joined
+                        nxt = entries[idx + 1]
+                        joined_ja = f"{line} {nxt['ja']}"
+                        jbase = _lyric_similarity(asr_ja, joined_ja)
+                        jbonus = (0.03 if cursor <= idx <= cursor + 6 else 0.0) + _time_bonus(cue_start_ms, entry["time_ms"])
+                        jrank = jbase + jbonus
+                        if jrank > best_rank:
+                            best_rank = jrank
+                            best_score = min(1.0, jrank)
+                            best_ja = joined_ja
+                            best_zh = " ".join(filter(None, [entry["zh"], nxt["zh"]]))
                             best_idx = idx + 1
 
             win_end = min(line_count, cursor + 12)
@@ -247,17 +423,49 @@ def align_cues_with_lyrics(cues: list[dict], raw_text: str, *, min_similarity: f
             cue_id = str(cue["id"])
             prev = candidates_by_cue.get(cue_id)
             if prev is None or best_score > prev["similarity"]:
+                matched_zh = clean_lyric_punctuation(best_zh) if best_zh else ""
                 candidates_by_cue[cue_id] = {
                     "id": cue_id,
-                    "start": int(cue.get("start_ms", cue.get("start", 0))),
+                    "start": cue_start_ms,
                     "end": int(cue.get("end_ms", cue.get("end", 0))),
                     "song": title,
                     "original_ja": asr_ja,
-                    "matched_ja": best_text,
+                    "matched_ja": best_ja,
+                    "matched_zh": matched_zh,
                     "similarity": round(best_score, 2),
-                    "changed": _norm_exact(asr_ja) != _norm_exact(best_text) or asr_ja.strip() != best_text.strip(),
+                    "changed": _norm_exact(asr_ja) != _norm_exact(best_ja) or asr_ja.strip() != best_ja.strip(),
                     "current_segment_type": str(cue.get("segment_type") or "dialogue"),
                 }
 
     ordered = [candidates_by_cue[str(c["id"])] for c in cues if str(c["id"]) in candidates_by_cue]
     return ordered
+
+
+def song_title_cards(
+    matches: list[dict],
+    *,
+    project_start_ms: int,
+    project_duration_ms: int,
+    display_ms: int = 8000,
+) -> list[dict]:
+    """Compute relative Now-Playing title card intervals for named songs from alignment matches."""
+    if not matches or project_duration_ms <= 0:
+        return []
+    grouped: dict[str, list[int]] = {}
+    for m in matches:
+        title = str(m.get("song") or "").strip()
+        if not title or title == "参考歌词":
+            continue
+        grouped.setdefault(title, []).append(int(m.get("start", 0)))
+    cards = []
+    for title, starts in sorted(grouped.items(), key=lambda kv: min(kv[1])):
+        first_rel = max(0, min(starts) - int(project_start_ms))
+        end_rel = min(int(project_duration_ms), first_rel + int(display_ms))
+        if end_rel - first_rel >= 500:
+            cards.append({
+                "title": title,
+                "start_ms": first_rel,
+                "end_ms": end_rel,
+                "cue_count": len(starts),
+            })
+    return cards

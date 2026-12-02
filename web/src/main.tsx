@@ -28,6 +28,7 @@ import { EnvDoctorPanel } from './EnvDoctorPanel'
 import { LlmSettingsDrawer } from './LlmSettingsDrawer'
 import { TermDiscoveryPanel } from './TermDiscoveryPanel'
 import { LyricsAlignPanel } from './LyricsAlignPanel'
+import type { SongTitleCard } from './LyricsAlignPanel'
 import { autoWrapSubtitle, measureCue, unwrapSubtitle } from './subtitleMetrics'
 
 type Media = { id: string; name: string; audio_only: boolean }
@@ -41,11 +42,11 @@ type DialogueScan = { state: 'idle' | 'running' | 'done' | 'error'; error?: stri
 type TermHints = Record<string, { source: string; suggested: string; terms: { ja: string; zh: string }[] }>
 type SemanticHints = Record<string, { kind: string; detail: string; related?: string }[]>
 type DeletedCue = { id: string; start: number; end: number; ja: string; zh: string }
-type Project = Summary & { revision: string; cues: Cue[]; deleted_cues?: DeletedCue[]; candidates: Gap[]; dialogue?: Gap[]; dialogue_scan?: DialogueScan; caption_layout?: CaptionLayout | null; term_hints?: TermHints; semantic?: SemanticHints }
+type Project = Summary & { revision: string; glossary_ids?: string[]; cues: Cue[]; deleted_cues?: DeletedCue[]; candidates: Gap[]; dialogue?: Gap[]; dialogue_scan?: DialogueScan; caption_layout?: CaptionLayout | null; term_hints?: TermHints; semantic?: SemanticHints }
 type Library = { projects: Summary[]; videos: Media[]; jobs: Job[]; local_translation?: boolean; cloud_translation?: boolean; cloud_model?: string; whisper_turbo?: boolean; vocal_sep?: boolean; unreadable_audio?: string[]; radio?: RadioCatalog }
 type Job = { id: string; project: string; media_name: string; state: 'running' | 'done' | 'error' | 'interrupted';
   label: string; step: number; completed: number; total: number; available: boolean; error?: string }
-type View = 'all' | 'flagged' | 'pacing' | 'gaps'
+type View = 'all' | 'flagged' | 'pacing' | 'lyric' | 'dialogue' | 'gaps'
 const RECONNECTING = '暂时连不上工作台，正在重新连接任务。'
 const EMPTY_RADIO: RadioCatalog = { revision: '', series: {}, episodes: {} }
 const findingLabel = (kind?: Gap['kind']) => ({
@@ -147,6 +148,7 @@ function App() {
   const [searchReplaceOpen, setSearchReplaceOpen] = useState(false)
   const [termDiscoveryOpen, setTermDiscoveryOpen] = useState(false)
   const [lyricsAlignOpen, setLyricsAlignOpen] = useState(false)
+  const [projectGlossaryOpen, setProjectGlossaryOpen] = useState(false)
   const [showWaveform, setShowWaveform] = useState(true)
   const [drawCueMode, setDrawCueMode] = useState(false)
   const [captionOpen, setCaptionOpen] = useState(false)
@@ -915,11 +917,17 @@ function App() {
     [project?.cues, readabilityMap],
   )
   const currentReadability = current ? readabilityMap.get(current.id) : undefined
+  const lyricCount = useMemo(
+    () => (project?.cues ?? []).filter((cue) => cue.segment_type === 'lyric').length,
+    [project?.cues],
+  )
   const count = project?.cues.filter((cue) => flagged(cue, project.semantic)).length || 0
   const text = query.trim().toLowerCase()
   const visible = project?.cues.filter((cue) => {
     if (view === 'flagged' && !flagged(cue, project.semantic)) return false
     if (view === 'pacing' && !readabilityMap.get(cue.id)?.hasWarning) return false
+    if (view === 'lyric' && cue.segment_type !== 'lyric') return false
+    if (view === 'dialogue' && cue.segment_type === 'lyric') return false
     return !text || `${cue.speaker || ''} ${cue.ja} ${cue.zh} ${time(cue.start)}`.toLowerCase().includes(text)
   }) || []
   const speakers = useMemo(() => [...new Set(project?.cues.map((cue) => cue.speaker?.trim()).filter(Boolean))], [project?.cues])
@@ -1223,6 +1231,10 @@ function App() {
                   disabled={busy || projectLocked} onClick={() => setSpeakerClusterOpen((current) => !current)}>角色分组</button>}
                 {!project.audio_only && <button className={project.scene === 'live' ? 'secondary live-btn' : 'secondary'} type="button" aria-expanded={lyricsAlignOpen}
                   disabled={busy || projectLocked} onClick={() => setLyricsAlignOpen((current) => !current)}>歌词对齐</button>}
+                <button className={projectGlossaryOpen ? 'secondary active' : 'secondary'} type="button" aria-expanded={projectGlossaryOpen}
+                  disabled={busy || projectLocked} onClick={() => setProjectGlossaryOpen((current) => !current)}>
+                  工程词库{(project.glossary_ids?.length ?? 0) > 0 ? `（${project.glossary_ids?.length}）` : ''}
+                </button>
                 <button className="secondary" type="button" aria-expanded={termDiscoveryOpen}
                   disabled={busy || projectLocked} onClick={() => setTermDiscoveryOpen((current) => !current)}>提取专名</button>
                 <button className="secondary" type="button" aria-expanded={searchReplaceOpen}
@@ -1319,10 +1331,57 @@ function App() {
                 finally { setBusy(false) }
               }}
               saveLayout={saveCaption}/>}
+            {projectGlossaryOpen && <section className="series-glossary project-glossary-panel" aria-label="工程叠加词库设置">
+              <div className="panel-head" style={{ padding: 0, marginBottom: 6 }}>
+                <h2 style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0, fontSize: 15 }}>
+                  <BookMarked size={16}/> 工程叠加术语库
+                </h2>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <button type="button" className="mini" onClick={() => setUtilityDrawer('glossary')}>管理术语库</button>
+                  <button type="button" className="icon" aria-label="关闭工程词库" onClick={() => setProjectGlossaryOpen(false)}><X size={16}/></button>
+                </div>
+              </div>
+              <p className="episode-editor-note" style={{ marginBottom: 8 }}>
+                已自动内置「<strong>{project.scene === 'live' ? 'Live 演出内置词库' : '生放送 / 综艺内置词库'}</strong>」。勾选通用术语库后将即时生效于术语提示、局部重译与 API 润色。
+              </p>
+              {sharedGlossaries.length === 0 ? <p className="fineprint">暂无自定义通用术语库，可点右上角「管理术语库」新建或复制内置场景词库。</p> : <div className="multi-glossary-chips">
+                {sharedGlossaries.map((item) => {
+                  const activeIds = project.glossary_ids ?? []
+                  const checked = activeIds.includes(item.id)
+                  return <label key={item.id} className={`glossary-chip ${checked ? 'on' : ''}`}>
+                    <input
+                      type="checkbox"
+                      disabled={busy || projectLocked}
+                      checked={checked}
+                      onChange={async (e) => {
+                        const nextIds = e.target.checked
+                          ? [...activeIds, item.id]
+                          : activeIds.filter((id) => id !== item.id)
+                        setBusy(true)
+                        setError('')
+                        try {
+                          const res = await api<{ glossary_ids: string[]; term_hints: TermHints }>(
+                            `/api/projects/${project.id}/glossaries`, 'PUT', { glossary_ids: nextIds },
+                          )
+                          setProject((curr) => curr?.id === project.id
+                            ? { ...curr, glossary_ids: res.glossary_ids, term_hints: res.term_hints }
+                            : curr)
+                          setStatus(`已更新工程叠加词库（当前 ${res.glossary_ids.length} 个通用词库 + 内置场景词库）`)
+                        } catch (err) { setError((err as Error).message) }
+                        finally { setBusy(false) }
+                      }}
+                    />
+                    <span>{item.name}（{item.count}）</span>
+                  </label>
+                })}
+              </div>}
+            </section>}
             {lyricsAlignOpen && !project.audio_only && <LyricsAlignPanel
               key={`lyrics-${project.id}`}
               projectId={project.id}
               revision={project.revision}
+              cues={project.cues}
+              selectedCueId={selected}
               busy={busy || projectLocked}
               canRetranslate={Boolean(library.local_translation || library.cloud_translation)}
               format={time}
@@ -1331,38 +1390,44 @@ function App() {
                 const target = project.cues.find((c) => c.id === cueId)
                 if (target) openCueForReview(target)
               }}
-              onApplyMatches={async ({ lyrics, minSimilarity, selectedIds, markLyric, retranslateAfter }) => {
+              onApplyMatches={async ({ lyrics, minSimilarity, selectedIds, markLyric, applyZh, retranslateAfter }) => {
                 setBusy(true)
                 setError('')
                 try {
                   const revision = await saveRevision()
                   if (!revision) return
-                  const res = await api<{ applied_ids: string[]; project: Project }>(`/api/projects/${project.id}/lyrics/align`, 'POST', {
-                    revision, lyrics, min_similarity: minSimilarity, apply: true, selected_ids: selectedIds, mark_lyric: markLyric,
+                  const res = await api<{ applied_ids: string[]; filled_zh_ids?: string[]; project: Project }>(`/api/projects/${project.id}/lyrics/align`, 'POST', {
+                    revision, lyrics, min_similarity: minSimilarity, apply: true, selected_ids: selectedIds, mark_lyric: markLyric, apply_zh: applyZh,
                   })
                   setProject(res.project)
+                  const filledZh = new Set(res.filled_zh_ids ?? [])
+                  const needRetranslate = res.applied_ids.filter((id) => !filledZh.has(id))
                   const canRet = Boolean(library.local_translation || library.cloud_translation)
-                  if (retranslateAfter && res.applied_ids.length && canRet) {
+                  if (retranslateAfter && needRetranslate.length && canRet) {
                     const provider = library.cloud_translation && !library.local_translation ? 'cloud' : 'local'
-                    const count = await retranslateCueIds(res.applied_ids, res.project.revision, provider)
-                    setStatus(`已按官方歌词纠偏 ${res.applied_ids.length} 条唱词并重译 ${count} 条`)
+                    const count = await retranslateCueIds(needRetranslate, res.project.revision, provider)
+                    setStatus(`已纠偏 ${res.applied_ids.length} 条唱词（${filledZh.size} 条直接填入对照译文，${count} 条已重译）`)
+                  } else if (filledZh.size > 0) {
+                    setStatus(`已按官方双语歌词纠偏 ${res.applied_ids.length} 条唱词，并直接填入 ${filledZh.size} 条中文译文`)
                   } else {
                     setStatus(`已按官方歌词纠偏 ${res.applied_ids.length} 条唱词`)
                   }
                 } catch (e) { setError((e as Error).message) }
                 finally { setBusy(false) }
               }}
-              onBatchSegmentType={async (segmentType) => {
+              onBatchSegmentType={async (segmentType, ids) => {
                 setBusy(true)
                 setError('')
                 try {
                   const revision = await saveRevision()
                   if (!revision) return
+                  const targetIds = ids && ids.length ? ids : project.cues.map((c) => c.id)
                   const res = await api<{ updated: number; project: Project }>(`/api/projects/${project.id}/segment-types`, 'POST', {
-                    revision, ids: project.cues.map((c) => c.id), segment_type: segmentType,
+                    revision, ids: targetIds, segment_type: segmentType,
                   })
                   setProject(res.project)
-                  setStatus(segmentType === 'lyric' ? `已将全部 ${res.updated} 条字幕标为「♪ 歌词」` : `已将全部 ${res.updated} 条字幕标为「MC / 对白」`)
+                  const scopeLabel = ids && ids.length < project.cues.length ? `区间 ${res.updated}` : `全部 ${res.updated}`
+                  setStatus(segmentType === 'lyric' ? `已将${scopeLabel}条字幕标为「♪ 歌词」` : `已将${scopeLabel}条字幕标为「MC / 对白」`)
                 } catch (e) { setError((e as Error).message) }
                 finally { setBusy(false) }
               }}
@@ -1375,6 +1440,48 @@ function App() {
                   const res = await api<{ cleaned: number; project: Project }>(`/api/projects/${project.id}/clean-lyric-punctuation`, 'POST', { revision })
                   setProject(res.project)
                   setStatus(res.cleaned > 0 ? `已清洗 ${res.cleaned} 条歌词的句末标点` : '当前歌词句末已无多余句号')
+                } catch (e) { setError((e as Error).message) }
+                finally { setBusy(false) }
+              }}
+              onInsertSongCards={async (cards: SongTitleCard[]) => {
+                setBusy(true)
+                setError('')
+                try {
+                  const baseLayers = caption.layers.filter((layer) => !layer.id.startsWith('song-card-'))
+                  const slots = Math.max(0, 8 - baseLayers.length)
+                  if (slots === 0) {
+                    setError('当前字幕样式已达 8 层上限，请先在「字幕样式」中移除多余文字层后再生成歌名角标。')
+                    return
+                  }
+                  const chosen = cards.slice(0, slots)
+                  const newLayers = chosen.map((card, idx) => ({
+                    id: `song-card-${idx + 1}`,
+                    kind: 'card' as const,
+                    name: `歌名：${card.title.replace(/[\r\n]/g, ' ').slice(0, 26)}`,
+                    font: 'Microsoft YaHei',
+                    size: 28,
+                    fill: '#fff8fc',
+                    stroke: '#7a2e58',
+                    outline: 2,
+                    shadow: 1,
+                    align: 'right' as const,
+                    x: 0.96,
+                    y: 0.08,
+                    bold: true,
+                    enabled: true,
+                    text: `♪ ${card.title}`,
+                    startMs: card.start_ms,
+                    endMs: card.end_ms,
+                  }))
+                  const nextLayout: CaptionLayout = { ...caption, layers: [...baseLayers, ...newLayers] }
+                  const saved = await api<CaptionLayout>(`/api/projects/${project.id}/caption-layout`, 'PUT', nextLayout)
+                  setCaptionDraft({ project: project.id, layout: saved })
+                  setProject((curr) => curr?.id === project.id ? { ...curr, caption_layout: saved } : curr)
+                  setOverlay(true)
+                  const skipped = cards.length - chosen.length
+                  setStatus(skipped > 0
+                    ? `已生成 ${chosen.length} 个 ♪ 歌名角标图层（受 8 层上限限制跳过 ${skipped} 首，可在「字幕样式」微调）`
+                    : `已生成 ${chosen.length} 个 ♪ 歌名角标图层（预览、ASS 导出与硬压直接生效）`)
                 } catch (e) { setError((e as Error).message) }
                 finally { setBusy(false) }
               }}
@@ -1549,8 +1656,21 @@ function App() {
                 </div>}
                 <div className="inspector-body">
                   <div className="tabs" role="group" aria-label="字幕过滤">
-                    {([['all', '全部字幕'], ['flagged', '待复核'], ['pacing', '长句/高语速'], ['gaps', project.audio_only ? '对白疑点' : '漏句候选']] as const).map(([key, label]) =>
-                      <button key={key} className={view === key ? 'on' : ''} aria-pressed={view === key} onClick={() => { setView(key); setEditing(false); setSplitInfo(undefined); list.current?.scrollTo(0, 0) }}>{label}{key === 'pacing' && pacingCount > 0 && <span>{pacingCount}</span>}{key === 'gaps' && findings.length > 0 && <span>{findings.length}</span>}</button>)}
+                    {([
+                      ['all', '全部字幕'],
+                      ['flagged', '待复核'],
+                      ['pacing', '长句/高语速'],
+                      ...(!project.audio_only && (project.scene === 'live' || lyricCount > 0)
+                        ? ([['lyric', '仅歌词'], ['dialogue', '仅 MC']] as const)
+                        : []),
+                      ['gaps', project.audio_only ? '对白疑点' : '漏句候选'],
+                    ] as const).map(([key, label]) =>
+                      <button key={key} className={view === key ? 'on' : ''} aria-pressed={view === key} onClick={() => { setView(key); setEditing(false); setSplitInfo(undefined); list.current?.scrollTo(0, 0) }}>
+                        {label}
+                        {key === 'pacing' && pacingCount > 0 && <span>{pacingCount}</span>}
+                        {key === 'lyric' && lyricCount > 0 && <span>{lyricCount}</span>}
+                        {key === 'gaps' && findings.length > 0 && <span>{findings.length}</span>}
+                      </button>)}
                   </div>
                   {project.audio_only && view === 'gaps' && <div className="dialogue-tools">
                     <button type="button" className="mini" disabled={busy || projectLocked || running || analysisRunning || !project.media}

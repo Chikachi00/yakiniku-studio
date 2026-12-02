@@ -207,6 +207,11 @@ class LyricsAlignRequest(BaseModel):
     apply: bool = False
     selected_ids: list[str] | None = Field(default=None, max_length=5000)
     mark_lyric: bool = True
+    apply_zh: bool = True
+
+
+class ProjectGlossariesRequest(BaseModel):
+    glossary_ids: list[str] = Field(default_factory=list, max_length=12)
 
 
 class SegmentTypeBatchRequest(BaseModel):
@@ -788,7 +793,11 @@ def create_app(root, output=None):
                         gid = created["id"]
                 except (KeyError, PermissionError, ValueError) as error:
                     raise HTTPException(422, str(error)) from error
-                subtitles.save(path / ".project-glossary.json", {"glossary_id": gid})
+                merged_gids = list(dict.fromkeys([gid, *project_glossary_ids(path)]))
+                subtitles.save(path / ".project-glossary.json", {
+                    "glossary_id": merged_gids[0],
+                    "glossary_ids": merged_gids,
+                })
                 saved_glossary_id = gid
 
             replaced_ids: list[str] = []
@@ -819,7 +828,33 @@ def create_app(root, output=None):
     @app.get("/api/glossaries")
     def list_shared_glossaries():
         with lock:
-            return glossary_store.list_payload()
+            return {
+                **glossary_store.list_payload(),
+                "builtin_glossaries": live_scene.builtin_glossaries_payload(),
+            }
+
+    @app.put("/api/projects/{project}/glossaries")
+    def update_project_glossaries(project: str, body: ProjectGlossariesRequest):
+        with lock:
+            path = get_project(project)
+            selected_gids = list(dict.fromkeys(g for g in body.glossary_ids if g))
+            for gid in selected_gids:
+                if glossary_store.get(gid) is None:
+                    raise HTTPException(404, "找不到所选的通用术语库。")
+            marker = path / ".project-glossary.json"
+            if selected_gids:
+                subtitles.save(marker, {
+                    "glossary_id": selected_gids[0],
+                    "glossary_ids": selected_gids,
+                })
+            else:
+                marker.unlink(missing_ok=True)
+            rows, edits = load_editing(path)
+            merged = subtitles.merged_cues(rows, edits, require_chinese=False)
+            return {
+                "glossary_ids": selected_gids,
+                "term_hints": term_hints(path, merged),
+            }
 
     @app.post("/api/glossaries", status_code=201)
     def create_shared_glossary(body: SharedGlossaryCreate):
@@ -1037,6 +1072,7 @@ def create_app(root, output=None):
             style_file = path / "caption-layout.json"
             info = summary(path)
             return dict(**info, revision=subtitles.fingerprint(edits),
+                        glossary_ids=project_glossary_ids(path),
                         caption_layout=subtitles.read(style_file) if style_file.is_file() else None, cues=[
                 dict(id=row["id"], start=row["start_ms"], end=row["end_ms"],
                      ja=row["ja"], zh=row["zh"], note=note_by_id[row["id"]], speaker=row.get("speaker", ""),
@@ -1212,19 +1248,30 @@ def create_app(root, output=None):
             path = get_project(project)
             rows, edits = load_editing(path)
             ensure_revision(edits, body.revision)
+            source = subtitles.read(path / "source.ja.json")
             lyrics_text = (body.lyrics or "").strip()
             lyrics_file = path / "reference-lyrics.txt"
             if lyrics_text:
                 subtitles.write(lyrics_file, lyrics_text + "\n")
             merged = subtitles.merged_cues(rows, edits, require_chinese=False)
             matches = live_scene.align_cues_with_lyrics(merged, lyrics_text, min_similarity=body.min_similarity)
+            song_cards = live_scene.song_title_cards(
+                matches,
+                project_start_ms=int(source.get("start_ms", 0)),
+                project_duration_ms=int(source.get("duration_ms", 0)),
+            )
             if not body.apply:
-                return {"matches": matches, "songs": live_scene.parse_reference_lyrics(lyrics_text)}
+                return {
+                    "matches": matches,
+                    "songs": live_scene.parse_reference_lyrics(lyrics_text),
+                    "song_cards": song_cards,
+                }
 
             selected_set = set(body.selected_ids) if body.selected_ids is not None else {m["id"] for m in matches}
             edit_by_id = {item["id"]: item for item in edits["cues"] + edits.get("insertions", [])}
             resolved = set(edits.get("web_resolved", []))
             applied_ids: list[str] = []
+            filled_zh_ids: list[str] = []
             for m in matches:
                 cid = m["id"]
                 if cid not in selected_set:
@@ -1233,6 +1280,9 @@ def create_app(root, output=None):
                 if row is None:
                     continue
                 row["ja_edit" if "ja_edit" in row else "ja"] = m["matched_ja"]
+                if body.apply_zh and m.get("matched_zh"):
+                    row["zh"] = m["matched_zh"]
+                    filled_zh_ids.append(cid)
                 if body.mark_lyric:
                     row["segment_type"] = "lyric"
                 resolved.discard(cid)
@@ -1241,7 +1291,13 @@ def create_app(root, output=None):
                 edits["web_resolved"] = sorted(resolved)
                 subtitles.merged_cues(rows, edits, require_chinese=False)
                 save_editing(path, edits)
-            return {"applied_ids": applied_ids, "matches": matches, "project": details(project)}
+            return {
+                "applied_ids": applied_ids,
+                "filled_zh_ids": filled_zh_ids,
+                "matches": matches,
+                "song_cards": song_cards,
+                "project": details(project),
+            }
 
     @app.post("/api/projects/{project}/segment-types")
     def update_segment_types(project: str, body: SegmentTypeBatchRequest):

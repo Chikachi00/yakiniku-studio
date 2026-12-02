@@ -862,7 +862,14 @@
 - 同步 [PRODUCT.md](PRODUCT.md) 演进路线至 `v1.4.0` 基线，打标 **`v1.4.0`** 并推送至 GitHub，同步发布 `Yakiniku Studio v1.4.0`（Latest）Release。
 
 
-## 83. 2026-12-02 v1.5 Phase 1 + Phase 2：「生放送 / Live 演出」视频场景模式、多词库叠加、MC/歌词双轨与多曲目官方歌词对齐
+## 83. 2026-11-29 v1.5 前的文档与视频导出整理
+
+- README 保留操作和常用入口，DESIGN 集中说明工程目录、文件格式与模块职责，PRODUCT 简化已发布版本的里程碑。历史开发记录保留，49 处仅存在于本机的产物路径改为本地附件引用。
+- 分享、硬压和软字幕封装路由移至 [video_export_web.py](video_export_web.py)。分享和硬压共用任务队列、进度与结果发布，渲染配置和产物目录沿用原约定。两个前端面板共用 [http.ts](web/src/http.ts)，保留取消请求、二进制响应和原有错误提示。
+- 拆分前后的 OpenAPI 文档完全一致，共 68 个路径。138 项后端测试全部通过，前端构建通过。用 FFmpeg 经 HTTP 接口实测横竖屏预览与成片、硬压 MP4 与 ASS 下载、MKV ASS 与 MP4 mov_text 软封，以及压制期间的进度、互斥和中断状态。
+
+
+## 84. 2026-12-02 v1.5 Phase 1 + Phase 2：「生放送 / Live 演出」视频场景模式、多词库叠加、MC/歌词双轨与多曲目官方歌词对齐
 
 - **核心场景引擎**（[live_scene.py](live_scene.py)）：
   - 新增纯标准库 `live_scene.py`，内置「生放送 / 综艺（`livestream`）」与「Live 演出（`live`）」两套领域基础词表（如安可、Call、应援棒、歌单、降调副歌、彩带、内场/看台、千秋乐等），支持与素材旁 `.glossary.tsv`、系列词表及多选通用术语库按优先级叠加合并。
@@ -879,14 +886,7 @@
   - 在真实视频 `data/input/videos/【双语Live】赠你迷人的花束！- 莲之空.mp4`（前 90 秒）上完成对照与全链路实测：默认 `vad_filter=True` 仅检出 **1 句**，标定 `--scene live`（`vad_filter=False` + 幻觉过滤）后精准检出 **17 句**（提升 17 倍）；本地 `HY-MT1.5-1.8B` 11.4 秒完成 17 句 Live 歌词翻译，句末句号残留 `0` 条，`ja-zh.ass` 产出 17/17 条 `Track1Lyric`（含 `♪ ` 前缀）双语字幕。
 
 
-## 83. 2026-11-29 v1.5 前的文档与视频导出整理
-
-- README 保留操作和常用入口，DESIGN 集中说明工程目录、文件格式与模块职责，PRODUCT 简化已发布版本的里程碑。历史开发记录保留，49 处仅存在于本机的产物路径改为本地附件引用。
-- 分享、硬压和软字幕封装路由移至 [video_export_web.py](video_export_web.py)。分享和硬压共用任务队列、进度与结果发布，渲染配置和产物目录沿用原约定。两个前端面板共用 [http.ts](web/src/http.ts)，保留取消请求、二进制响应和原有错误提示。
-- 拆分前后的 OpenAPI 文档完全一致，共 68 个路径。138 项后端测试全部通过，前端构建通过。用 FFmpeg 经 HTTP 接口实测横竖屏预览与成片、硬压 MP4 与 ASS 下载、MKV ASS 与 MP4 mov_text 软封，以及压制期间的进度、互斥和中断状态。
-
-
-## 84. 2026-12-02 v1.5 Phase 3：Live 演出按需离线人声分离（`vocal-sep` · 零 PyTorch ONNX）
+## 85. 2026-12-02 v1.5 Phase 3：Live 演出按需离线人声分离（`vocal-sep` · 零 PyTorch ONNX）
 
 - **按需模型下载与环境自检**（[download_models.py](download_models.py)、[env_doctor.py](env_doctor.py)）：
   - 新增可选组件 `vocal-sep`（不包含在默认 `subtitle` / `all` 方案中），通过 `.\download-models.ps1 --only vocal-sep` 下载单文件 `UVR-MDX-NET-Voc_FT.onnx`（63.7 MB）至 `data/cache/models/vocal-sep/`；支持 HuggingFace 主源（兼容 `--hf-endpoint` 镜像）并在主源不可达时自动回退官方 GitHub Releases 备用源。
@@ -900,3 +900,17 @@
 - **验收与真实《莲之空 Live》前 60 秒对照实测**：
   - 新增 [tests/test_vocal_separation.py](tests/test_vocal_separation.py)（覆盖下载计划/回退、`env_doctor`、STFT/iSTFT 往返精度 `< 1e-4`、分块推理形状与 API 422 校验）；全量后端单元测试 **149/149 通过**（`8.89s`），前端 `tsc --noEmit && vite build` 通过（`2.10s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。
   - 在真实视频 `data/input/videos/【双语Live】赠你迷人的花束！- 莲之空.mp4` 前 60 秒上完成真机 CPU 实测：`UVR-MDX-NET-Voc_FT.onnx`（66,762,490 bytes）加载 `0.47s`，60 秒立体声 44.1 kHz 分离耗时 **`23.62s`**（`0.39×` 实时速度，`raw_rms=0.1254 → voc_rms=0.0724`，`peak=0.5675`，无 NaN/Inf）；对比原声 ASR，人声分离后强伴奏下的唱词辨识显著改善（如 `夕焼けの赤い微妙に` → **`夕焼けの赤い頬より`**、`嘘?あなたの毛?` → **`嘘はあなたのせい`**、`思いやりぼく見て私` → **`思いやりを込めて渡し`**）。
+
+
+## 86. 2026-12-02 v1.5 实战补强：双语 / `.lrc` 官方歌词直填译文、区间标歌词与歌名角标、场景词库可见与工程词库热叠加
+
+- **官方中日双语歌词与 `.lrc` 时间轴对齐**（[live_scene.py](live_scene.py)、[studio_web.py](studio_web.py)、[LyricsAlignPanel.tsx](web/src/LyricsAlignPanel.tsx)）：
+  - `parse_reference_lyrics()` 升级支持 `.lrc`（解析 `[ti:]` 曲名、`[mm:ss.xx]` 时间戳与同时间戳中日双语行）、行内分隔（`日文 || 中文` / `日文\t中文`）及萌娘百科式「日文/中文交替行」；`align_cues_with_lyrics()` 结合 LRC 时间邻近加权精确消歧重复副歌，并透传 `matched_zh`。
+  - `POST /api/projects/{project}/lyrics/align` 新增 `apply_zh` 开关与 `filled_zh_ids` 回传：勾选「同步填入对照中文译文」后直接写入官方中文歌词，重译时自动跳过已含官方译文的唱段；前端新增本地 `.lrc / .txt` 歌词文件一键导入。
+- **区间批量标歌词/MC、仅歌词/仅 MC 筛选与一键生成 `♪ 歌名角标`**（[live_scene.py](live_scene.py)、[LyricsAlignPanel.tsx](web/src/LyricsAlignPanel.tsx)、[main.tsx](web/src/main.tsx)）：
+  - 歌词对齐面板新增「区间批量标记」条（支持下拉起止字幕或「起点/终点取当前」快速圈定区间标为歌词或 MC），审校筛选栏新增「仅歌词 / 仅 MC」标签。
+  - 新增 `live_scene.song_title_cards()` 自动汇总各具名曲目的起止偏移，前端一键生成右上角 8 秒 `♪ 曲名` 自定义文字层并写入 `caption-layout.json`（预览、ASS 导出与硬压 MP4 直接生效）。
+- **场景内置词库扩充可视化 & 工程词库热叠加**（[live_scene.py](live_scene.py)、[studio_web.py](studio_web.py)、[GlossaryLibrary.tsx](web/src/GlossaryLibrary.tsx)、[main.tsx](web/src/main.tsx)）：
+  - 扩充生放送内置词库至 16 条、Live 演出内置词库至 24 条，`GET /api/glossaries` 透出 `builtin_glossaries`；顶栏「术语库」左侧可查看内置词库全部词条并一键「复制为自定义术语库」。
+  - 新增 `PUT /api/projects/{project}/glossaries` 与工程顶栏「工程词库」面板，支持在工程创建后随时勾选/取消通用术语库并即时刷新术语提示与局部重译上下文。
+- **回归验证**：扩充 [tests/test_live_scene.py](tests/test_live_scene.py)，全量后端单测 **151/151 通过**（`15.67s`），前端 `tsc --noEmit && vite build` 通过（`3.94s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Check, Music, Play, Sparkles, Wand2, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Check, Music, Play, Sparkles, Upload, Wand2, X } from 'lucide-react'
 
 export type LyricMatch = {
   id: string
@@ -8,14 +8,32 @@ export type LyricMatch = {
   song: string
   original_ja: string
   matched_ja: string
+  matched_zh?: string
   similarity: number
   changed: boolean
   current_segment_type: 'dialogue' | 'lyric'
 }
 
+export type SongTitleCard = {
+  title: string
+  start_ms: number
+  end_ms: number
+  cue_count: number
+}
+
+type CueBrief = {
+  id: string
+  start: number
+  end: number
+  ja: string
+  segment_type?: 'dialogue' | 'lyric'
+}
+
 export function LyricsAlignPanel({
   projectId,
   revision,
+  cues,
+  selectedCueId,
   busy,
   canRetranslate,
   format,
@@ -24,10 +42,13 @@ export function LyricsAlignPanel({
   onApplyMatches,
   onBatchSegmentType,
   onCleanPunctuation,
+  onInsertSongCards,
   onClose,
 }: {
   projectId: string
   revision: string
+  cues: CueBrief[]
+  selectedCueId: string
   busy: boolean
   canRetranslate: boolean
   format: (ms: number, fractions?: boolean) => string
@@ -38,21 +59,34 @@ export function LyricsAlignPanel({
     minSimilarity: number
     selectedIds: string[]
     markLyric: boolean
+    applyZh: boolean
     retranslateAfter: boolean
   }) => Promise<void>
-  onBatchSegmentType: (segmentType: 'dialogue' | 'lyric') => Promise<void>
+  onBatchSegmentType: (segmentType: 'dialogue' | 'lyric', ids?: string[]) => Promise<void>
   onCleanPunctuation: () => Promise<void>
+  onInsertSongCards: (cards: SongTitleCard[]) => Promise<void>
   onClose: () => void
 }) {
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const [lyrics, setLyrics] = useState('')
   const [minSimilarity, setMinSimilarity] = useState(0.42)
   const [loading, setLoading] = useState(true)
   const [aligning, setAligning] = useState(false)
   const [matches, setMatches] = useState<LyricMatch[] | null>(null)
+  const [songCards, setSongCards] = useState<SongTitleCard[]>([])
   const [selected, setSelected] = useState<Record<string, boolean>>({})
   const [markLyric, setMarkLyric] = useState(true)
+  const [applyZh, setApplyZh] = useState(true)
   const [retranslateAfter, setRetranslateAfter] = useState(false)
+  const [rangeStartId, setRangeStartId] = useState(() => cues[0]?.id || '')
+  const [rangeEndId, setRangeEndId] = useState(() => cues[cues.length - 1]?.id || '')
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!cues.length) return
+    if (!cues.some((c) => c.id === rangeStartId)) setRangeStartId(cues[0].id)
+    if (!cues.some((c) => c.id === rangeEndId)) setRangeEndId(cues[cues.length - 1].id)
+  }, [cues, rangeStartId, rangeEndId])
 
   useEffect(() => {
     let ignore = false
@@ -73,7 +107,7 @@ export function LyricsAlignPanel({
 
   async function previewAlign() {
     if (!lyrics.trim()) {
-      setError('请先粘贴官方日文歌词。')
+      setError('请先粘贴官方歌词，或导入 .lrc / .txt 歌词文件。')
       return
     }
     setAligning(true)
@@ -88,8 +122,9 @@ export function LyricsAlignPanel({
         const payload = await res.json().catch(() => ({}))
         throw new Error(typeof payload.detail === 'string' ? payload.detail : '歌词对齐失败。')
       }
-      const data = await res.json() as { matches: LyricMatch[] }
+      const data = await res.json() as { matches: LyricMatch[]; song_cards?: SongTitleCard[] }
       setMatches(data.matches)
+      setSongCards(data.song_cards ?? [])
       const nextSel: Record<string, boolean> = {}
       for (const m of data.matches) {
         nextSel[m.id] = m.similarity >= 0.52
@@ -99,7 +134,19 @@ export function LyricsAlignPanel({
     finally { setAligning(false) }
   }
 
+  function rangeCueIds(): string[] {
+    if (!cues.length) return []
+    const a = cues.findIndex((c) => c.id === rangeStartId)
+    const b = cues.findIndex((c) => c.id === rangeEndId)
+    if (a < 0 || b < 0) return []
+    const lo = Math.min(a, b)
+    const hi = Math.max(a, b)
+    return cues.slice(lo, hi + 1).map((c) => c.id)
+  }
+
   const selectedIds = (matches ?? []).filter((m) => selected[m.id]).map((m) => m.id)
+  const bilingualCount = (matches ?? []).filter((m) => Boolean(m.matched_zh)).length
+  const rangeIds = rangeCueIds()
 
   return <section className="series-glossary lyrics-align-panel" aria-label="Live 歌词对齐与 MC/歌词分轨">
     <div className="panel-head" style={{ padding: 0, marginBottom: 8 }}>
@@ -109,7 +156,7 @@ export function LyricsAlignPanel({
       <button type="button" className="icon" aria-label="关闭歌词对齐面板" onClick={onClose}><X size={16}/></button>
     </div>
     <p className="episode-editor-note" style={{ marginBottom: 8 }}>
-      支持单曲直接粘贴，或用 <code>=== 曲名 ===</code> 分隔多首曲目歌单。自动对齐会保留 Whisper 毫秒时间码、仅纠偏命中的歌唱段并标记为「歌词」，前后 MC 对白保持原样。
+      支持单曲直接粘贴、<code>=== 曲名 ===</code> 多曲目歌单、<strong>中日双语对照</strong>（交替行或 <code>日文 || 中文</code>）及带时间戳的 <strong>.lrc</strong> 文件；命中后保留 Whisper 毫秒时间码并可直接填入对照中文译文。
     </p>
     <div className="lyrics-quick-bar">
       <button type="button" className="mini" disabled={busy} onClick={() => void onBatchSegmentType('lyric')}>整片标为歌词</button>
@@ -117,15 +164,58 @@ export function LyricsAlignPanel({
       <button type="button" className="mini" disabled={busy} onClick={() => void onCleanPunctuation()}>
         <Wand2 size={12}/> 清洗歌词句末句号
       </button>
+      <input
+        ref={fileInputRef}
+        type="file"
+        hidden
+        accept=".lrc,.txt,text/plain"
+        onChange={async (e) => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          if (!file) return
+          try {
+            const text = await file.text()
+            if (text.trim()) {
+              setLyrics(text)
+              setError('')
+            }
+          } catch {
+            setError('读取歌词文件失败，请确认文件为 UTF-8 编码的 .lrc 或 .txt。')
+          }
+        }}
+      />
+      <button type="button" className="mini" disabled={busy || aligning} onClick={() => fileInputRef.current?.click()}>
+        <Upload size={12}/> 导入 .lrc / .txt 歌词
+      </button>
     </div>
+
+    {cues.length > 1 && <div className="lyrics-range-bar" aria-label="区间批量标记歌词或 MC">
+      <span className="lyrics-range-label">区间批量标记：</span>
+      <select aria-label="区间起始字幕" value={rangeStartId} disabled={busy} onChange={(e) => setRangeStartId(e.target.value)}>
+        {cues.map((c, idx) => <option key={c.id} value={c.id}>#{idx + 1} {format(c.start)} · {c.ja.slice(0, 14)}</option>)}
+      </select>
+      {selectedCueId && <button type="button" className="mini" disabled={busy} onClick={() => setRangeStartId(selectedCueId)}>起点取当前</button>}
+      <span>至</span>
+      <select aria-label="区间结束字幕" value={rangeEndId} disabled={busy} onChange={(e) => setRangeEndId(e.target.value)}>
+        {cues.map((c, idx) => <option key={c.id} value={c.id}>#{idx + 1} {format(c.start)} · {c.ja.slice(0, 14)}</option>)}
+      </select>
+      {selectedCueId && <button type="button" className="mini" disabled={busy} onClick={() => setRangeEndId(selectedCueId)}>终点取当前</button>}
+      <button type="button" className="mini" disabled={busy || !rangeIds.length} onClick={() => void onBatchSegmentType('lyric', rangeIds)}>
+        标为 ♪ 歌词（{rangeIds.length}）
+      </button>
+      <button type="button" className="mini" disabled={busy || !rangeIds.length} onClick={() => void onBatchSegmentType('dialogue', rangeIds)}>
+        标为 MC（{rangeIds.length}）
+      </button>
+    </div>}
+
     <label className="manga-field" style={{ marginTop: 8 }}>
-      <span>官方日文歌词（单曲直接粘贴；整场多曲目可用 === 曲名 === 分隔）</span>
+      <span>官方歌词（支持日文单语、中日对照或 .lrc 时间轴）</span>
       <textarea
         rows={5}
         lang="ja"
         disabled={busy || loading || aligning}
         value={lyrics}
-        placeholder={'例：\n=== 赠你迷人的花束！ ===\n素敵な花束を君に贈ろう\n...'}
+        placeholder={'例 1（多曲目 + 中日对照）：\n=== 赠你迷人的花束！ ===\n素敵な花束を君に贈ろう\n将迷人的花束赠予你\n\n例 2（.lrc）：\n[ti:赠你迷人的花束！]\n[00:03.28]飛び切りな花束を'}
         onChange={(e) => setLyrics(e.target.value)}
       />
     </label>
@@ -141,11 +231,16 @@ export function LyricsAlignPanel({
       <button type="button" className="secondary" disabled={busy || aligning || !lyrics.trim()} onClick={() => void previewAlign()}>
         <Sparkles size={14}/> {aligning ? '正在对齐...' : '预览自动对齐'}
       </button>
+      {songCards.length > 0 && <button type="button" className="secondary" disabled={busy} onClick={() => void onInsertSongCards(songCards)}>
+        <Music size={14}/> 一键生成 ♪ 歌名角标（{songCards.length} 首）
+      </button>}
     </div>
     {error && <p className="form-error" role="alert">{error}</p>}
     {matches !== null && <div className="lyrics-matches">
       <div className="lyrics-matches-head">
-        <span>匹配到 {matches.length} 条唱词（已勾选 {selectedIds.length} 条）</span>
+        <span>
+          匹配到 {matches.length} 条唱词（已勾选 {selectedIds.length} 条{bilingualCount > 0 ? ` · ${bilingualCount} 条含对照中文` : ''}）
+        </span>
         <div style={{ display: 'flex', gap: 6 }}>
           <button type="button" className="mini" onClick={() => {
             const all: Record<string, boolean> = {}
@@ -173,6 +268,10 @@ export function LyricsAlignPanel({
             <span className="lyrics-arrow">→</span>
             <strong className="lyrics-new" lang="ja">{m.matched_ja}</strong>
           </div>
+          {m.matched_zh && <div className="lyrics-zh-preview">
+            <span>对照中文：</span>
+            <strong>{m.matched_zh}</strong>
+          </div>}
         </div>)}
       </div>}
       {matches.length > 0 && <div className="lyrics-apply-bar">
@@ -180,9 +279,13 @@ export function LyricsAlignPanel({
           <input type="checkbox" checked={markLyric} onChange={(e) => setMarkLyric(e.target.checked)}/>
           同步标为「♪ 歌词」
         </label>
+        {bilingualCount > 0 && <label className="share-speakers">
+          <input type="checkbox" checked={applyZh} onChange={(e) => setApplyZh(e.target.checked)}/>
+          同步填入对照中文译文
+        </label>}
         {canRetranslate && <label className="share-speakers">
           <input type="checkbox" checked={retranslateAfter} onChange={(e) => setRetranslateAfter(e.target.checked)}/>
-          纠偏后立即重译已选唱段
+          纠偏后重译未含官方译文的唱段
         </label>}
         <button
           type="button"
@@ -193,6 +296,7 @@ export function LyricsAlignPanel({
             minSimilarity,
             selectedIds,
             markLyric,
+            applyZh: bilingualCount > 0 ? applyZh : false,
             retranslateAfter,
           })}
         >
