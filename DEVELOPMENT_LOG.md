@@ -914,3 +914,9 @@
   - 扩充生放送内置词库至 16 条、Live 演出内置词库至 24 条，`GET /api/glossaries` 透出 `builtin_glossaries`；顶栏「术语库」左侧可查看内置词库全部词条并一键「复制为自定义术语库」。
   - 新增 `PUT /api/projects/{project}/glossaries` 与工程顶栏「工程词库」面板，支持在工程创建后随时勾选/取消通用术语库并即时刷新术语提示与局部重译上下文。
 - **回归验证**：扩充 [tests/test_live_scene.py](tests/test_live_scene.py)，全量后端单测 **151/151 通过**（`15.67s`），前端 `tsc --noEmit && vite build` 通过（`3.94s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。
+
+
+## 87. 2026-12-02 封板 v1.5.0 与 GitHub Release 发布
+
+- 完成 `v1.5.0` 发布前全检：后端单元测试 **151/151 通过**（`15.67s`），`.\doctor.ps1 --strict` 全部 **18 OK / 0 WARN / 0 FAIL / 1 INFO**，前端 `tsc --noEmit && vite build` 零报错通过（`3.94s`）。
+- 同步 [PRODUCT.md](PRODUCT.md) 演进路线至 `v1.5` 基线，打标 **`v1.5.0`** 并推送至 GitHub，同步发布 `Yakiniku Studio v1.5.0`（Latest）Release。
