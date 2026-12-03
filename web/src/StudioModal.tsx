@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
+import { AnimatePresence, m } from 'motion/react'
 import { Check, X } from 'lucide-react'
+import { SPRING_SNAPPY } from './styles/motion'
 
 export interface StudioModalRequest {
   readonly mode: 'confirm' | 'prompt'
@@ -96,10 +98,19 @@ export function ToastBar({ message, onDismiss }: ToastBarProps) {
     return () => window.clearTimeout(timer)
   }, [message, onDismiss])
 
-  if (!message) return null
-  return <div className="studio-toast" role="status" aria-live="polite">
-    <Check size={15}/>
-    <span>{message}</span>
-    <button type="button" className="icon" aria-label="关闭提示" onClick={onDismiss}><X size={14}/></button>
-  </div>
+  return <AnimatePresence>
+    {message && <m.div
+      className="studio-toast"
+      role="status"
+      aria-live="polite"
+      initial={{ opacity: 0, y: 12, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 8, scale: 0.96 }}
+      transition={SPRING_SNAPPY}
+    >
+      <Check size={15}/>
+      <span>{message}</span>
+      <button type="button" className="icon" aria-label="关闭提示" onClick={onDismiss}><X size={14}/></button>
+    </m.div>}
+  </AnimatePresence>
 }

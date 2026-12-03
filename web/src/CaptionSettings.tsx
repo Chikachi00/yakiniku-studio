@@ -1,5 +1,7 @@
 import { useId, useState } from 'react'
 import { Plus, RotateCcw, Save, Trash2 } from 'lucide-react'
+import { ScrubSlider } from './components/ScrubSlider'
+import { PresetThumbGrid } from './components/PresetThumbGrid'
 
 export type Anchor = { x: number; y: number }
 type Kind = 'ja' | 'zh' | 'note' | 'card'
@@ -247,21 +249,36 @@ export function CaptionSettings({
         <label>字体<input list={fonts} value={active.font} maxLength={80} onChange={(e) => update({ font: e.target.value })}/></label>
         <datalist id={fonts}>{['Microsoft YaHei', 'SimHei', 'SimSun', 'DengXian', 'KaiTi', 'FangSong', 'Yu Gothic', 'Meiryo', 'Noto Sans SC', 'Noto Sans JP', 'Noto Sans CJK SC'].map(
           (font) => <option key={font} value={font}/>)}</datalist>
-        <label>字号<input type="number" min={12} max={96} value={active.size} onChange={(e) => update({ size: Number(e.target.value) })}/></label>
         <label>字体颜色<input type="color" value={active.fill} onChange={(e) => update({ fill: e.target.value })}/></label>
         <label>描边颜色<input type="color" value={active.stroke} onChange={(e) => update({ stroke: e.target.value })}/></label>
-        <label>描边宽度<input type="number" min={0} max={8} step={0.5} value={active.outline} onChange={(e) => update({ outline: Number(e.target.value) })}/></label>
-        <label>阴影<input type="number" min={0} max={8} step={0.5} value={active.shadow} onChange={(e) => update({ shadow: Number(e.target.value) })}/></label>
-        <label>水平位置（%）<input type="number" min={0} max={100} value={Math.round(active.x * 100)} onChange={(e) => update({ x: clampPosition(Number(e.target.value) / 100) })}/></label>
-        <label>垂直位置（%）<input type="number" min={0} max={100} value={Math.round(active.y * 100)} onChange={(e) => update({ y: clampPosition(Number(e.target.value) / 100) })}/></label>
+        <div className="caption-wide caption-sliders">
+          <ScrubSlider label="字号" value={active.size} min={14} max={72} step={1} defaultValue={active.kind === 'ja' ? 34 : 38} unit="px" disabled={pending} onChange={(v) => update({ size: v })}/>
+          <ScrubSlider label="描边宽度" value={active.outline} min={0} max={8} step={0.5} defaultValue={2} unit="px" disabled={pending} onChange={(v) => update({ outline: v })}/>
+          <ScrubSlider label="阴影" value={active.shadow} min={0} max={8} step={0.5} defaultValue={1} unit="px" disabled={pending} onChange={(v) => update({ shadow: v })}/>
+          <ScrubSlider label="水平位置" value={Math.round(active.x * 100)} min={0} max={100} step={1} defaultValue={50} unit="%" disabled={pending} onChange={(v) => update({ x: clampPosition(v / 100) })}/>
+          <ScrubSlider label="垂直位置" value={Math.round(active.y * 100)} min={0} max={100} step={1} defaultValue={active.kind === 'ja' ? 84 : 92} unit="%" disabled={pending} onChange={(v) => update({ y: clampPosition(v / 100) })}/>
+        </div>
         <label>对齐<select aria-label="对齐" value={active.align} onChange={(e) => update({ align: e.target.value as Align })}>
           <option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option>
         </select></label>
         <label className="caption-check"><input type="checkbox" checked={active.bold} onChange={(e) => update({ bold: e.target.checked })}/>粗体</label>
         <label className="caption-check"><input type="checkbox" checked={active.enabled} onChange={(e) => update({ enabled: e.target.checked })}/>显示此层</label>
-        <div className="caption-wide caption-presets" aria-label="描边预设">
-          <button className="mini" onClick={() => update({ fill: '#ffffff', stroke: '#972d45', outline: 3, shadow: 2 })}>白字红边</button>
-          <button className="mini" onClick={() => update({ fill: '#ffffff', stroke: '#a97517', outline: 3, shadow: 2 })}>白字金边</button>
+        <div className="caption-wide" aria-label="快速样式预设">
+          <PresetThumbGrid
+            disabled={pending}
+            items={[
+              { id: 'classic', name: '经典黑边', fill: '#ffffff', stroke: '#1f232b', active: active.stroke.toLowerCase() === '#1f232b' || active.stroke.toLowerCase() === '#222222' },
+              { id: 'crimson', name: '白字红边', fill: '#ffffff', stroke: '#972d45', active: active.stroke.toLowerCase() === '#972d45' },
+              { id: 'gold', name: '白字金边', fill: '#ffffff', stroke: '#a97517', active: active.stroke.toLowerCase() === '#a97517' },
+              { id: 'berry', name: 'Live 莓紫', fill: '#fff8fc', stroke: '#7a2e58', active: active.stroke.toLowerCase() === '#7a2e58' },
+            ]}
+            onSelect={(presetKey) => {
+              if (presetKey === 'classic') update({ fill: '#ffffff', stroke: '#1f232b', outline: 2.5, shadow: 1.5 })
+              else if (presetKey === 'crimson') update({ fill: '#ffffff', stroke: '#972d45', outline: 3, shadow: 2 })
+              else if (presetKey === 'gold') update({ fill: '#ffffff', stroke: '#a97517', outline: 3, shadow: 2 })
+              else if (presetKey === 'berry') update({ fill: '#fff8fc', stroke: '#7a2e58', outline: 3, shadow: 2 })
+            }}
+          />
         </div>
         {timed && <>
           <label className="caption-wide">自定义文字<textarea aria-label="自定义文字" value={active.text} rows={3} maxLength={400}

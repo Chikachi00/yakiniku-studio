@@ -167,6 +167,11 @@ export function Timeline({
         {Array.from({ length: tickSegments + 1 }, (_, i) => (
           <span key={i} style={{ left: `${(i / tickSegments) * 100}%` }}>{formatTime(start + duration * i / tickSegments)}</span>
         ))}
+        <div className="axis-dots" aria-hidden="true">
+          {Array.from({ length: tickSegments * 4 }, (_, i) => (
+            <i key={i} className={i % 4 === 0 ? 'major' : 'minor'} style={{ left: `${(i / (tickSegments * 4)) * 100}%` }}/>
+          ))}
+        </div>
         {!waveformVisible && <input type="range" min={start} max={end} step={50} value={Math.min(end, Math.max(start, clock))} aria-label="跳转原片时间" aria-valuetext={formatTime(clock, true)} onChange={(e) => seek(Number(e.target.value))}/>}
       </div>
       {waveformVisible && <WaveformTrack
@@ -199,9 +204,14 @@ export function Timeline({
       {tracks.map((track) => <div className="track" key={track.kind}>
         <span>{track.label}</span>
         <div className={`lane ${track.kind}`}>
-          {cues.filter((cue) => cue[track.kind]).map((cue) => <button key={cue.id} className={`clip ${selected === cue.id ? 'selected' : ''} ${isFlagged(cue) ? 'flagged' : ''}`}
-            style={{ left: `${percentage(cue.start)}%`, width: `${percentage(cue.end) - percentage(cue.start)}%` }} title={`${formatTime(cue.start)} ${cue[track.kind]}`}
-            aria-label={`${track.label}字幕 ${formatTime(cue.start)}`} tabIndex={-1} onClick={() => focus(cue, true)}/>)}
+          {cues.filter((cue) => cue[track.kind]).map((cue) => {
+            const widthPct = percentage(cue.end) - percentage(cue.start)
+            return <button key={cue.id} className={`clip ${selected === cue.id ? 'selected' : ''} ${isFlagged(cue) ? 'flagged' : ''}`}
+              style={{ left: `${percentage(cue.start)}%`, width: `${widthPct}%` }} title={`${formatTime(cue.start)} ${cue[track.kind]}`}
+              aria-label={`${track.label}字幕 ${formatTime(cue.start)}`} tabIndex={-1} onClick={() => focus(cue, true)}>
+              {widthPct * zoom >= 3.2 && <span className="clip-label">{cue[track.kind]}</span>}
+            </button>
+          })}
         </div>
       </div>)}
     </div>

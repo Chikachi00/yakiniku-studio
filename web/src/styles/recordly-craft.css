@@ -1,0 +1,341 @@
+/* v2.2 Recordly / Screen Studio Optical Craft Layer */
+
+/* 1. Dotted Studio Mat & Floating Rounded Cinema Stage */
+.subtitle-studio .monitor {
+  background-color: var(--ground);
+  background-image: radial-gradient(rgba(15, 23, 42, 0.085) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+:root[data-theme="dark"] .subtitle-studio .monitor {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.065) 1px, transparent 1px);
+}
+.subtitle-studio .monitor .stage {
+  margin: 8px 18px 10px;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--line), 0 18px 46px -14px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+:root:not([data-theme="dark"]) .subtitle-studio .monitor .stage {
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.09), 0 18px 42px -14px rgba(15, 23, 42, 0.18);
+}
+
+/* 2. Specular Bevel Primary CTA & Tactile Play Button */
+.primary {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #ffffff 12%), var(--accent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 2px rgba(0, 0, 0, 0.22), 0 4px 12px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-hover) 90%, #ffffff 10%), var(--accent-hover));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 2px 6px rgba(0, 0, 0, 0.24), 0 6px 16px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+.subtitle-studio .play {
+  border-radius: 999px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #ffffff 12%), var(--accent));
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 3px 10px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.subtitle-studio .play:hover:not(:disabled) {
+  background: var(--accent-hover);
+  transform: scale(1.04);
+}
+
+/* 3. Recordly-style ScrubSlider (Thick Pill Track + Filled Bar + Specular Thumb) */
+.caption-sliders {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin-block: 4px;
+}
+.scrub-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.scrub-slider.disabled { opacity: 0.5; pointer-events: none }
+.scrub-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.scrub-slider-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.scrub-slider-reset {
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--lavender-ink);
+  cursor: pointer;
+}
+.scrub-slider-reset:hover { text-decoration: underline }
+.scrub-slider-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.scrub-slider-track {
+  position: relative;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  cursor: ew-resize;
+  touch-action: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.scrub-slider-track:hover,
+.scrub-slider.dragging .scrub-slider-track,
+.scrub-slider-track:focus-visible {
+  border-color: var(--lavender-edge);
+}
+.scrub-slider-fill {
+  position: relative;
+  height: 100%;
+  min-width: 8px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 24%, var(--neutral-strong)), color-mix(in srgb, var(--accent) 42%, var(--neutral-strong)));
+  border-radius: 7px 4px 4px 7px;
+  transition: background-color 140ms ease;
+}
+.scrub-slider-thumb {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 3px;
+  height: 14px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: var(--ink);
+  opacity: 0.72;
+  transition: opacity 140ms ease, transform 140ms var(--ease-out-expo);
+}
+.scrub-slider-track:hover .scrub-slider-thumb,
+.scrub-slider.dragging .scrub-slider-thumb {
+  opacity: 1;
+  transform: translateY(-50%) scaleY(1.15);
+}
+.scrub-slider-value {
+  min-width: 44px;
+  text-align: right;
+  font: 600 11px var(--numbers);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+/* 4. Visual Preset Thumbnail Grid */
+.preset-thumb-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+}
+.preset-thumb-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--neutral-soft);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out-expo), border-color 140ms ease, box-shadow 140ms ease;
+}
+.preset-thumb-card:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--field-line);
+}
+.preset-thumb-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.preset-thumb-stage {
+  position: relative;
+  height: 36px;
+  border-radius: 6px;
+  background: linear-gradient(145deg, #1b2230, #11141c);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.preset-thumb-sample {
+  font-size: 12px;
+  font-weight: 800;
+  paint-order: stroke fill;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+}
+.preset-thumb-dots {
+  position: absolute;
+  bottom: 3px;
+  right: 4px;
+  display: inline-flex;
+  gap: 2px;
+}
+.preset-thumb-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+}
+.preset-thumb-meta {
+  display: flex;
+  flex-direction: column;
+  padding-inline: 2px;
+}
+.preset-thumb-meta strong {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.preset-thumb-meta small {
+  font-size: 9.5px;
+  color: var(--muted);
+}
+
+/* 5. Spring Floating PopoverMenu */
+.studio-popover {
+  position: relative;
+  display: inline-flex;
+}
+.studio-popover-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 35;
+  min-width: 176px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--field-line);
+  background: var(--drawer-surface);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 14px 36px var(--modal-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.studio-popover.right .studio-popover-menu { right: 0; transform-origin: top right }
+.studio-popover.left .studio-popover-menu { left: 0; transform-origin: top left }
+.studio-popover-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 560;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.studio-popover-menu button:hover:not(:disabled) { background: var(--wash) }
+
+/* 6. Recordly-style Dotted Precision Ruler & Soft Pastel Capsule Timeline Clips */
+.subtitle-studio .axis-dots {
+  position: absolute;
+  inset: auto 0 2px;
+  height: 5px;
+  pointer-events: none;
+}
+.subtitle-studio .axis-dots i {
+  position: absolute;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--muted);
+}
+.subtitle-studio .axis-dots i.major {
+  width: 1px;
+  height: 5px;
+  opacity: 0.45;
+}
+.subtitle-studio .axis-dots i.minor {
+  width: 2px;
+  height: 2px;
+  bottom: 1px;
+  opacity: 0.28;
+}
+.subtitle-studio .waveform-lane {
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.subtitle-studio .lane {
+  height: 24px;
+  border-radius: 8px;
+}
+.subtitle-studio .clip {
+  top: 2px;
+  bottom: 2px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--track-ja) 90%, #ffffff 10%), var(--track-ja));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  display: flex;
+  align-items: center;
+  padding-inline: 5px;
+  overflow: hidden;
+  transition: transform 140ms var(--ease-out-expo), border-color 140ms ease, box-shadow 140ms ease;
+}
+.subtitle-studio .lane.zh .clip {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--track-zh) 90%, #ffffff 10%), var(--track-zh));
+}
+.subtitle-studio .clip:hover {
+  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+.subtitle-studio .clip.flagged,
+.subtitle-studio .lane.zh .clip.flagged {
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.22), rgba(245, 158, 11, 0.12));
+  border-color: rgba(245, 158, 11, 0.48);
+  border-style: dashed;
+}
+.subtitle-studio .clip.selected,
+.subtitle-studio .lane.zh .clip.selected {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #ffffff 12%), var(--accent));
+  border-color: var(--accent-hover);
+  color: #ffffff;
+  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 2px 10px color-mix(in srgb, var(--accent) 36%, transparent);
+}
+.subtitle-studio .clip-label {
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  pointer-events: none;
+}
+.subtitle-studio .clip.selected .clip-label { color: #ffffff }
+
+.subtitle-studio .timeline-playhead-area .playhead {
+  width: 1.5px;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 65%, transparent);
+}
+.subtitle-studio .timeline-playhead-area .playhead::before {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--paper), 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+@media (max-width: 620px) {
+  .caption-sliders { grid-template-columns: minmax(0, 1fr) }
+  .preset-thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}

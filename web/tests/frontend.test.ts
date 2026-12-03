@@ -4,6 +4,7 @@ import { autoWrapSubtitle, measureCue, unwrapSubtitle, visibleCharWeight } from 
 import { clampSplitPct } from '../src/hooks/useStudioPreferences.ts'
 import { MAX_HISTORY_ENTRIES, pushHistoryEntry } from '../src/hooks/useCueHistory.ts'
 import { computeVirtualWindow, VIRTUAL_THRESHOLD } from '../src/virtualWindow.ts'
+import { clampSliderValue } from '../src/components/sliderMath.ts'
 
 test('subtitleMetrics measures CJK width, CPS, and natural wrapping', () => {
   assert.equal(visibleCharWeight('你好世界'), 4)
@@ -50,4 +51,11 @@ test('computeVirtualWindow bypasses small lists and slices large cue lists accur
   assert.equal(mid.endIndex, 114)
   assert.equal(mid.padTop, 92 * 76)
   assert.equal(mid.padBottom, (1000 - 114) * 76)
+})
+
+test('clampSliderValue clamps bounds and snaps to fractional steps', () => {
+  assert.equal(clampSliderValue(-5, 0, 8, 0.5), 0)
+  assert.equal(clampSliderValue(12, 0, 8, 0.5), 8)
+  assert.equal(clampSliderValue(2.3, 0, 8, 0.5), 2.5)
+  assert.equal(clampSliderValue(Number.NaN, 14, 72, 1), 14)
 })

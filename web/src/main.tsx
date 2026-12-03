@@ -5,7 +5,10 @@ import './styles/tokens.css'
 import './style.css'
 import './styles/v2-studio.css'
 import './styles/desktop-studio.css'
+import './styles/recordly-craft.css'
+import { LazyMotion, MotionConfig, domAnimation } from 'motion/react'
 import { createRoot } from 'react-dom/client'
+import { PopoverMenu } from './components/PopoverMenu'
 import { CaptionOverlay } from './CaptionOverlay'
 import { CaptionSettings, defaultLayout, readLayout, resetPositions, storeLayout } from './CaptionSettings'
 import type { CaptionLayout, CaptionPreset } from './CaptionSettings'
@@ -1313,10 +1316,20 @@ function App() {
           }}><Film size={15}/><span>硬压成品</span></button>}
         <button className="secondary save-action" aria-label="保存" title="保存" disabled={!dirty.length || busy || projectLocked}
           onClick={async () => { setBusy(true); await save(); setBusy(false) }}><Save size={16}/><span>保存</span></button>
-        <details className="export"><summary className="primary"><Download size={16}/> 导出字幕 <ChevronDown size={14}/></summary>
-          <div className="export-menu">{[['ja-zh.srt', '日中双语 SRT'], ['ja-zh.ass', '当前样式 ASS'], ['ja.srt', '日文 SRT'], ['zh-Hans.srt', '简中 SRT']].map(([file, label]) =>
-            <button key={file} disabled={busy || projectLocked} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void download(file) }}>{label}</button>)}</div>
-        </details>
+        <PopoverMenu
+          triggerClassName="primary"
+          triggerAriaLabel="导出字幕"
+          menuAriaLabel="选择导出格式"
+          disabled={busy || projectLocked}
+          trigger={<><Download size={16}/> 导出字幕 <ChevronDown size={14}/></>}
+        >
+          {(close) => <>
+            {[['ja-zh.srt', '日中双语 SRT'], ['ja-zh.ass', '当前样式 ASS'], ['ja.srt', '日文 SRT'], ['zh-Hans.srt', '简中 SRT']].map(([file, label]) => (
+              <button key={file} type="button" role="menuitem" disabled={busy || projectLocked}
+                onClick={() => { close(); void download(file) }}>{label}</button>
+            ))}
+          </>}
+        </PopoverMenu>
       </div>
     </div> : null
 
@@ -2179,4 +2192,10 @@ function App() {
   </div>
 }
 
-createRoot(document.getElementById('root')!).render(<App/>)
+createRoot(document.getElementById('root')!).render(
+  <LazyMotion features={domAnimation}>
+    <MotionConfig reducedMotion="user">
+      <App/>
+    </MotionConfig>
+  </LazyMotion>,
+)

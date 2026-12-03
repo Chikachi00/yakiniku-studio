@@ -89,21 +89,32 @@ export function WaveformTrack({
       element.width = Math.round(width * scale)
       element.height = Math.round(height * scale)
       context.scale(scale, scale)
-      const bars = Math.min(peaks.length, Math.max(1, Math.floor(width / 2)))
+      const bars = Math.min(peaks.length, Math.max(1, Math.floor(width / 3)))
       const spacing = width / bars
-      context.strokeStyle = getComputedStyle(element).color
-      context.lineWidth = Math.min(2, spacing * 0.65)
-      context.beginPath()
+      const barWidth = Math.max(1.4, Math.min(2.4, spacing * 0.58))
+      const baseColor = getComputedStyle(element).color
+      const grad = context.createLinearGradient(0, 4, 0, height - 4)
+      grad.addColorStop(0, baseColor)
+      grad.addColorStop(0.5, baseColor)
+      grad.addColorStop(1, baseColor)
+      context.fillStyle = grad
+      context.clearRect(0, 0, width, height)
       for (let i = 0; i < bars; i++) {
         const first = Math.floor(i * peaks.length / bars)
-        const last = Math.floor((i + 1) * peaks.length / bars)
+        const last = Math.max(first + 1, Math.floor((i + 1) * peaks.length / bars))
         const peak = Math.max(...peaks.slice(first, last))
-        const amplitude = Math.max(0.5, Math.sqrt(peak / 1000) * (height / 2 - 4))
-        const x = (i + 0.5) * spacing
-        context.moveTo(x, height / 2 - amplitude)
-        context.lineTo(x, height / 2 + amplitude)
+        const amplitude = Math.max(1.5, Math.sqrt(peak / 1000) * (height / 2 - 4))
+        const x = i * spacing + (spacing - barWidth) / 2
+        const y = height / 2 - amplitude
+        const barH = amplitude * 2
+        context.beginPath()
+        if (typeof context.roundRect === 'function') {
+          context.roundRect(x, y, barWidth, barH, barWidth / 2)
+        } else {
+          context.rect(x, y, barWidth, barH)
+        }
+        context.fill()
       }
-      context.stroke()
     }
 
     const observer = new ResizeObserver(draw)

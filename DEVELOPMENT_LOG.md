@@ -1054,3 +1054,18 @@
 - 中日字幕预览增加行距并按可见文字框避让，手动拖动和方向键微调继续生效。预览避让只作用于浏览器显示，ASS 与 MP4 保留已保存的样式和坐标。
 - 验收通过前端生产构建、4 项前端单测和 163 项后端单测。Chrome 使用本机 18 秒素材核对桌面日夜主题、浮层前后视频和时间轴坐标、双语多行预览、播放头与跳转同步、390px 触屏布局、SRT 下载，以及短硬压 MP4 和广播剧分享 MP4 的生成。漫画工作台完成入口回归。
 - 下一步用更长的实际工程核对高密度字幕列表、极端多行字幕和导出画面。手机布局当前以 Chrome 触屏模拟验证，后续可补真机验收。
+
+## 98. v2.2 Recordly 级光学材质、触感滑块、柔光胶囊时间轴与 `motion/react` 弹簧动效
+
+对标 Recordly / Screen Studio 产品级精致度，完成前端视觉材质、交互控件与物理动效全面升级：
+
+- **光学材质与悬浮点阵画布**（[web/src/styles/recordly-craft.css](web/src/styles/recordly-craft.css)）：
+  - 为原片预览区铺设 `16px` 微点阵画布底纹与 `12px` 圆角悬浮视频投影；主按钮与播放钮增加顶部 `1px` 镜面内高光（Specular Rim）与柔光投影。
+- **自定义触感控件取代原生表单**：
+  - 新增 [web/src/components/ScrubSlider.tsx](web/src/components/ScrubSlider.tsx)（配合 [sliderMath.ts](web/src/components/sliderMath.ts)）：Recordly 同款 `28px` 厚轨填充滑块、高光拖动手柄、等宽数值与单项 `重置`，支持指针拖拽、双击复位与键盘方向键微调，接入 [web/src/CaptionSettings.tsx](web/src/CaptionSettings.tsx) 替换字号、描边、阴影与 X/Y 位置 5 组原生数字输入框。
+  - 新增 [web/src/components/PresetThumbGrid.tsx](web/src/components/PresetThumbGrid.tsx)：可视化 4 卡片样式预设缩略图网格；新增 [web/src/components/PopoverMenu.tsx](web/src/components/PopoverMenu.tsx)：弹簧弹出菜单取代原生导出 `<details>`。
+- **柔光胶囊时间轴与点线精密标尺**（[web/src/Timeline.tsx](web/src/Timeline.tsx)、[web/src/WaveformTrack.tsx](web/src/WaveformTrack.tsx)）：
+  - 标尺升级为点线混合刻度（主刻线 + 4 微点）；波形柱升级为 `ctx.roundRect()` 圆头胶囊；字幕块升级为 `6px` 柔光渐变胶囊（宽块内显示台词预览，待复核改为柔琥珀虚线胶囊）与发光圆头播放头针。
+- **`motion/react` 物理弹簧动效体系**：
+  - 引入 `motion` 并采用 `LazyMotion + domAnimation + m` 轻量化按需加载（包体积控制在 `462.61 kB` / 无超限告警），在 [web/src/styles/motion.ts](web/src/styles/motion.ts) 统一弹簧常数，驱动 `StudioSheet`、`PopoverMenu` 与 `ToastBar` 弹性出入场，并通过 `<MotionConfig reducedMotion="user">` 严格尊重系统减弱动态偏好。
+- **验证与回归**：[web/tests/frontend.test.ts](web/tests/frontend.test.ts) 新增 `clampSliderValue` 单测（**5/5 通过**），`tsc --noEmit && vite build` 0 报错通过，全量后端单测 **163/163 通过**。
