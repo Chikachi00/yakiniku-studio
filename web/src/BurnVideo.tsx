@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Download, Film, Play, Type } from 'lucide-react'
 import type { CaptionLayout } from './CaptionSettings'
+import { StudioSelect } from './components/StudioSelect'
 import { checkedRequest as checked, jsonRequest as json } from './http'
 
 type BurnSettings = {
@@ -200,21 +201,35 @@ export function BurnVideo({
           : '全片压制支持 1 秒至 2 小时的视频工程。'}</p>}
 
         <div className="share-caption-options">
-          <label>字幕轨道
-            <select aria-label="硬压字幕轨道" value={settings.captions} onChange={(event) => change({ captions: event.target.value as BurnSettings['captions'] })}>
-              <option value="layout">跟随字幕样式</option>
-              <option value="bilingual">中日双语</option>
-              <option value="zh">仅简中</option>
-              <option value="ja">仅日文</option>
-            </select>
-          </label>
-          <label>压制画质
-            <select aria-label="压制画质" value={settings.crf} onChange={(event) => change({ crf: Number(event.target.value) })}>
-              <option value={18}>高画质（CRF 18）</option>
-              <option value={20}>均衡推荐（CRF 20）</option>
-              <option value={23}>轻量快速（CRF 23）</option>
-            </select>
-          </label>
+          <div className="studio-field-group">
+            <span className="studio-field-label">字幕轨道</span>
+            <StudioSelect
+              ariaLabel="硬压字幕轨道"
+              value={settings.captions}
+              disabled={lock}
+              options={[
+                { value: 'layout', label: '跟随字幕样式' },
+                { value: 'bilingual', label: '中日双语' },
+                { value: 'zh', label: '仅简中' },
+                { value: 'ja', label: '仅日文' },
+              ]}
+              onChange={(value) => change({ captions: value as BurnSettings['captions'] })}
+            />
+          </div>
+          <div className="studio-field-group">
+            <span className="studio-field-label">压制画质</span>
+            <StudioSelect
+              ariaLabel="压制画质"
+              value={String(settings.crf)}
+              disabled={lock}
+              options={[
+                { value: '18', label: '高画质（CRF 18）' },
+                { value: '20', label: '均衡推荐（CRF 20）' },
+                { value: '23', label: '轻量快速（CRF 23）' },
+              ]}
+              onChange={(value) => change({ crf: Number(value) })}
+            />
+          </div>
         </div>
 
         <div className="share-style-bar">

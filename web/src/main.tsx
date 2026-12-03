@@ -9,6 +9,7 @@ import './styles/recordly-craft.css'
 import { LazyMotion, MotionConfig, domAnimation } from 'motion/react'
 import { createRoot } from 'react-dom/client'
 import { PopoverMenu } from './components/PopoverMenu'
+import { StudioSelect } from './components/StudioSelect'
 import { CaptionOverlay } from './CaptionOverlay'
 import { CaptionSettings, defaultLayout, readLayout, resetPositions, storeLayout } from './CaptionSettings'
 import type { CaptionLayout, CaptionPreset } from './CaptionSettings'
@@ -196,6 +197,7 @@ function App() {
   const [inlineReplaceText, setInlineReplaceText] = useState('')
   const [inlineReplaceField, setInlineReplaceField] = useState<'zh' | 'ja'>('zh')
   const [autoSaving, setAutoSaving] = useState(false)
+  const [followPlayhead, setFollowPlayhead] = useState(true)
   const [mangaTargetProject, setMangaTargetProject] = useState<string>('')
   const video = useRef<HTMLVideoElement>(null)
   const volumeControl = useRef<HTMLDivElement>(null)
@@ -1124,6 +1126,18 @@ function App() {
     },
   }
 
+  const playingCueId = useMemo(() => {
+    if (!project) return ''
+    const hit = project.cues.find((c) => clock >= c.start && clock <= c.end)
+    return hit?.id ?? ''
+  }, [project, clock])
+
+  useEffect(() => {
+    if (!playing || !followPlayhead || editing || !playingCueId || !list.current) return
+    const target = list.current.querySelector<HTMLElement>(`#cue-${CSS.escape(playingCueId)}`)
+    target?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [playing, followPlayhead, editing, playingCueId])
+
   useEffect(() => {
     if (!project || !dirty.length || busy || projectLocked || running || autoSaving) return
     const timer = window.setTimeout(() => {
@@ -1148,6 +1162,11 @@ function App() {
       if (!actions.active) return
       const inField = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable))
       const key = event.key.toLowerCase()
+      if ((event.ctrlKey || event.metaKey) && key === 'b') {
+        event.preventDefault()
+        setSidebarCollapsed((v) => !v)
+        return
+      }
       if ((event.ctrlKey || event.metaKey) && key === 's') {
         event.preventDefault()
         actions.save()
@@ -1240,7 +1259,55 @@ function App() {
     <div className="studio-project-bar">
       <div className="heading">
         <div className="heading-row">
-          <h1 title={project.title || episode?.title || titleOf(project.name)}>{project.title || episode?.title || titleOf(project.name)}</h1>
+          <PopoverMenu
+            align="left"
+            triggerClassName="project-switcher-trigger"
+            menuClassName="project-switcher-menu"
+            triggerAriaLabel="切换或管理字幕工程"
+            triggerTitle="切换字幕工程（Ctrl+B 展开/收起侧栏）"
+            menuAriaLabel="字幕工程切换列表"
+            trigger={<>
+              <span className="project-switcher-title">{project.title || episode?.title || titleOf(project.name)}</span>
+              <ChevronDown size={13}/>
+            </>}
+          >
+            {(close) => <>
+              <button type="button" role="menuitem" className="switcher-new-btn" disabled={running}
+                onClick={() => { close(); setError(''); dialog.current?.showModal() }}>
+                <span className="menu-item-lead"><Plus size={14}/> 新建 / 导入工程</span>
+              </button>
+              <div className="switcher-divider" role="separator"/>
+              <div className="switcher-list">
+                {library.projects.map((item) => {
+                  const part = radio.episodes[item.id]
+                  const label = item.title || part?.title || libraryTitle(item.name)
+                  const active = project.id === item.id
+                  return <button key={item.id} type="button" role="menuitem" className={active ? 'active' : undefined}
+                    onClick={() => { close(); void open(item.id) }}>
+                    <span className="menu-item-lead switcher-item-copy">
+                      {item.audio_only ? <AudioLines size={13}/> : <Film size={13}/>}
+                      <span className="switcher-item-title" title={label}>{label}</span>
+                    </span>
+                    {active && <Check size={13}/>}
+                  </button>
+                })}
+              </div>
+              <div className="switcher-divider" role="separator"/>
+              <button type="button" role="menuitem" disabled={busy || projectLocked}
+                onClick={() => { close(); void renameCurrentProject() }}>
+                <span className="menu-item-lead"><Pencil size={13}/> 重命名当前工程</span>
+              </button>
+              <button type="button" role="menuitem"
+                onClick={() => { close(); setSidebarCollapsed((v) => !v) }}>
+                <span className="menu-item-lead">{sidebarCollapsed ? <PanelLeftOpen size={13}/> : <PanelLeftClose size={13}/>} {sidebarCollapsed ? '固定工程侧栏' : '隐藏工程侧栏'}</span>
+                <span className="menu-badge">Ctrl+B</span>
+              </button>
+              <button type="button" role="menuitem" className="danger-item" disabled={busy || projectLocked}
+                onClick={() => { close(); void deleteCurrentProject() }}>
+                <span className="menu-item-lead"><Trash2 size={13}/> 删除当前工程</span>
+              </button>
+            </>}
+          </PopoverMenu>
           {!project.audio_only && <button
             type="button"
             className={`mini scene-badge ${project.scene === 'live' ? 'live' : ''}`}
@@ -1263,10 +1330,6 @@ function App() {
               finally { setBusy(false) }
             }}
           >{project.scene === 'live' ? '♪ Live 演出' : '生放送 / 综艺'}</button>}
-          <button type="button" className="icon" title="重命名工程" aria-label="重命名工程" disabled={busy || projectLocked}
-            onClick={() => void renameCurrentProject()}><Pencil size={14}/></button>
-          <button type="button" className="icon cue-delete-btn" title="删除工程" aria-label="删除工程" disabled={busy || projectLocked}
-            onClick={() => void deleteCurrentProject()}><Trash2 size={14}/></button>
         </div>
       </div>
       <div className="actions">
@@ -1450,7 +1513,7 @@ function App() {
       cloudTranslationReady={Boolean(library.cloud_translation)}
       cloudModel={library.cloud_model}
     /></Suspense> : <><div className={sidebarCollapsed ? 'shell sidebar-collapsed' : 'shell'}>
-      <aside className="sidebar" aria-label="字幕工程侧栏">
+      {!sidebarCollapsed && <aside className="sidebar" aria-label="字幕工程侧栏">
         <div className="library-heading">
           {!sidebarCollapsed && <><h2>字幕工程</h2><span>{library.projects.length}</span></>}
           <button
@@ -1552,7 +1615,7 @@ function App() {
           <span>{uploadingMedia ? '正在导入...' : '媒体库'}</span>
           <strong>{library.videos.length} 个文件</strong>
         </div>
-      </aside>
+      </aside>}
       <main className="studio-main">
         {(job || error) && <div className="studio-notices">
         {job && <div className={`job ${job.state}`} role="status">
@@ -2054,6 +2117,10 @@ function App() {
                     </button>
                   </SegmentedControl>
                   {!captionOpen && <div className="inspector-head-right">
+                    <button type="button" className={`mini follow-toggle ${followPlayhead ? 'active' : ''}`}
+                      aria-pressed={followPlayhead}
+                      title="播放视频时自动滚动跟随当前字幕"
+                      onClick={() => setFollowPlayhead((v) => !v)}>跟随</button>
                     <button type="button" className="icon" disabled={!undoStack.length || busy || projectLocked}
                       aria-label="撤销" title="撤销（Ctrl+Z）" onClick={() => undoEdit()}><Undo2 size={14}/></button>
                     <button type="button" className="icon" disabled={!redoStack.length || busy || projectLocked}
@@ -2136,10 +2203,15 @@ function App() {
                         onClick={() => setInlineReplaceOpen((v) => !v)}>替换</button>
                     </label>
                     {inlineReplaceOpen && <div className="inline-replace-bar" role="region" aria-label="内联批量替换">
-                      <select aria-label="替换字段" value={inlineReplaceField} onChange={(e) => setInlineReplaceField(e.target.value as 'zh' | 'ja')}>
-                        <option value="zh">简中</option>
-                        <option value="ja">日文</option>
-                      </select>
+                      <StudioSelect
+                        ariaLabel="替换字段"
+                        value={inlineReplaceField}
+                        options={[
+                          { value: 'zh', label: '简中' },
+                          { value: 'ja', label: '日文' },
+                        ]}
+                        onChange={(val) => setInlineReplaceField(val as 'zh' | 'ja')}
+                      />
                       <input type="text" aria-label="替换为" placeholder="替换为…" value={inlineReplaceText}
                         onChange={(e) => setInlineReplaceText(e.target.value)}
                         onKeyDown={(e) => { if (e.key === 'Enter') void applyInlineReplace() }}/>
@@ -2167,48 +2239,50 @@ function App() {
                     visible.length ? <VirtualCueList
                       cues={visible}
                       selectedId={selected}
+                      playingId={playingCueId}
+                      editingId={editing ? selected : undefined}
                       containerRef={list}
                       isFlagged={(cue) => flagged(cue, project.semantic)}
                       getMetric={(cueId) => readabilityMap.get(cueId)}
                       getOshiColor={(cue) => cue.speaker ? caption.speaker_colors?.[cue.speaker.trim()]?.stroke : undefined}
                       formatTime={time}
                       onSelect={handleSelectCue}
+                      renderInlineEditor={(cue) => (splitInfo && cue.id === current?.id ? <SplitEditor key={cue.id}
+                        cue={cue} info={splitInfo} clock={clock} busy={busy || projectLocked} format={time}
+                        onPreview={(at) => void previewWindow(Math.max(cue.start, at - 900), Math.min(cue.end, at + 1000))}
+                        onApply={(payload) => void commitSplit(cue, payload)}
+                        onClose={() => setSplitInfo(undefined)}/> : <CueEditor
+                        cue={cue}
+                        nextCue={nextCueInOrder}
+                        allCues={project.cues}
+                        audioOnly={project.audio_only}
+                        hasMedia={Boolean(project.media)}
+                        clock={clock}
+                        busy={busy || projectLocked}
+                        localTranslation={Boolean(library.local_translation)}
+                        cloudTranslation={Boolean(library.cloud_translation)}
+                        cloudModel={library.cloud_model}
+                        speakers={speakers}
+                        readability={readabilityMap.get(cue.id)}
+                        termHint={cue.id === current?.id ? visibleTermHint : null}
+                        semanticHints={cue.id === current?.id ? semanticHints : []}
+                        suggestion={cue.id === current?.id ? suggestion : null}
+                        formatTime={time}
+                        parseTimeInput={parseTimeInput}
+                        onChange={change}
+                        onAdjustTime={(target, field, nextMs) => adjustCueTime(target as Cue, field, nextMs)}
+                        onPreviewWindow={(startMs, endMs) => void previewWindow(startMs, endMs)}
+                        onBeginSplit={(target) => void beginSplit(target as Cue)}
+                        onRetranslate={(ids, provider) => void runPartialRetranslate(ids, provider)}
+                        onMergeNext={(target, next) => void mergeCueWithNext(target as Cue, next as Cue)}
+                        onDelete={(target) => void deleteCue(target as Cue)}
+                        onOpenNeighbor={(target) => openCueForReview(target as Cue)}
+                        onResolveAndNext={() => resolveAndJumpNextFlagged()}
+                        onOpenGeminiReview={(target) => openReview(target as Cue)}
+                        onClose={() => setEditing(false)}
+                      />)}
                     /> : <div className="list-empty">未找到符合条件的字幕</div>}
                   </div>
-                  {editing && current && view !== 'gaps' && <div className="studio-cue-editor">{splitInfo ? <SplitEditor key={current.id}
-                    cue={current} info={splitInfo} clock={clock} busy={busy || projectLocked} format={time}
-                    onPreview={(at) => void previewWindow(Math.max(current.start, at - 900), Math.min(current.end, at + 1000))}
-                    onApply={(payload) => void commitSplit(current, payload)}
-                    onClose={() => setSplitInfo(undefined)}/> : <CueEditor
-                    cue={current}
-                    nextCue={nextCueInOrder}
-                    allCues={project.cues}
-                    audioOnly={project.audio_only}
-                    hasMedia={Boolean(project.media)}
-                    clock={clock}
-                    busy={busy || projectLocked}
-                    localTranslation={Boolean(library.local_translation)}
-                    cloudTranslation={Boolean(library.cloud_translation)}
-                    cloudModel={library.cloud_model}
-                    speakers={speakers}
-                    readability={currentReadability}
-                    termHint={visibleTermHint}
-                    semanticHints={semanticHints}
-                    suggestion={suggestion}
-                    formatTime={time}
-                    parseTimeInput={parseTimeInput}
-                    onChange={change}
-                    onAdjustTime={(cue, field, nextMs) => adjustCueTime(cue as Cue, field, nextMs)}
-                    onPreviewWindow={(startMs, endMs) => void previewWindow(startMs, endMs)}
-                    onBeginSplit={(cue) => void beginSplit(cue as Cue)}
-                    onRetranslate={(ids, provider) => void runPartialRetranslate(ids, provider)}
-                    onMergeNext={(cue, next) => void mergeCueWithNext(cue as Cue, next as Cue)}
-                    onDelete={(cue) => void deleteCue(cue as Cue)}
-                    onOpenNeighbor={(cue) => openCueForReview(cue as Cue)}
-                    onResolveAndNext={() => resolveAndJumpNextFlagged()}
-                    onOpenGeminiReview={(cue) => openReview(cue as Cue)}
-                    onClose={() => setEditing(false)}
-                  />}</div>}
                   {Boolean(project.deleted_cues?.length) && view !== 'gaps' && <details className="deleted-cues">
                     <summary><RotateCcw size={12}/> 已删除字幕（{project.deleted_cues?.length}）</summary>
                     <ul>{project.deleted_cues?.map((item) => <li key={item.id}>
@@ -2245,6 +2319,13 @@ function App() {
                 onToggleDrawMode={() => setDrawCueMode((v) => !v)}
                 onRetimeStart={() => pushUndoSnapshot(project.cues, dirty)}
                 onRetime={(cueId, field, nextMs) => dragCueEdge(cueId, field, nextMs)}
+                onMoveCue={(cueId, nextStartMs, nextEndMs) => {
+                  setProject((curr) => curr && curr.id === project.id ? {
+                    ...curr,
+                    cues: curr.cues.map((c) => c.id === cueId ? { ...c, start: nextStartMs, end: nextEndMs } : c),
+                  } : curr)
+                  setDirty((ids) => ids.includes(cueId) ? ids : [...ids, cueId])
+                }}
                 onInsertRange={(first, last) => void insertCueRange(first, last)}
               />
             </div>

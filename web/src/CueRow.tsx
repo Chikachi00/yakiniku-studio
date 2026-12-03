@@ -15,6 +15,7 @@ export interface CueRowItem {
 export interface CueRowProps {
   readonly cue: CueRowItem
   readonly selected: boolean
+  readonly playing?: boolean
   readonly isFlagged: boolean
   readonly metric?: CueReadability
   readonly oshiColor?: string
@@ -25,6 +26,7 @@ export interface CueRowProps {
 export const CueRow = memo(function CueRow({
   cue,
   selected,
+  playing = false,
   isFlagged,
   metric,
   oshiColor,
@@ -33,8 +35,8 @@ export const CueRow = memo(function CueRow({
 }: CueRowProps) {
   return <button
     id={`cue-${cue.id}`}
-    className={`cue ${selected ? 'current' : ''}`}
-    title="跳到原片并编辑字幕"
+    className={`cue ${selected ? 'current' : ''} ${playing ? 'speaking' : ''}`}
+    title="点击原地编辑字幕"
     onClick={() => onSelect(cue)}
   >
     <span className="cue-time">
@@ -56,6 +58,6 @@ export const CueRow = memo(function CueRow({
       <strong>{cue.zh || '待填中文'}</strong>
       <span lang="ja">{cue.ja}</span>
     </span>
-    {selected && <Play size={12} className="cue-play" fill="currentColor"/>}
+    {(selected || playing) && <Play size={12} className="cue-play" fill="currentColor"/>}
   </button>
 })

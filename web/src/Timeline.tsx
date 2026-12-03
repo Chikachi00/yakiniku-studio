@@ -45,6 +45,7 @@ export interface TimelineProps {
   readonly onToggleDrawMode: () => void
   readonly onRetimeStart: () => void
   readonly onRetime: (cueId: string, field: 'start' | 'end', nextMs: number) => void
+  readonly onMoveCue?: (cueId: string, nextStartMs: number, nextEndMs: number) => void
   readonly onInsertRange: (startMs: number, endMs: number) => void
 }
 
@@ -72,11 +73,23 @@ export function Timeline({
   onToggleDrawMode,
   onRetimeStart,
   onRetime,
+  onMoveCue,
   onInsertRange,
 }: TimelineProps) {
   const [zoom, setZoom] = useState<number>(1)
+  const [dragTip, setDragTip] = useState<{ leftPct: number; label: string } | null>(null)
   const timeline = useRef<HTMLElement>(null)
-  const dragRef = useRef<{ cueId: string; field: 'start' | 'end'; laneRect: DOMRect; minStart: number; maxEnd: number; startMs: number; endMs: number } | null>(null)
+  const dragRef = useRef<{
+    cueId: string
+    mode: 'start' | 'end' | 'move'
+    laneRect: DOMRect
+    minStart: number
+    maxEnd: number
+    startMs: number
+    endMs: number
+    originX: number
+    moved: boolean
+  } | null>(null)
   const duration = Math.max(1, end - start)
   const percentage = (ms: number) => Math.min(100, Math.max(0, (ms - start) / duration * 100))
   const marker = percentage(clock)
@@ -215,51 +228,108 @@ export function Timeline({
       </div>}
       {tracks.map((track) => <div className="track" key={track.kind}>
         <span>{track.label}</span>
-        <div className={`lane ${track.kind}`}>
+        <div
+          className={`lane ${track.kind}`}
+          onDoubleClick={(e) => {
+            if (busy || (e.target as HTMLElement).closest('.clip')) return
+            const rect = e.currentTarget.getBoundingClientRect()
+            if (rect.width <= 0) return
+            const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
+            const clickMs = Math.round(start + ratio * duration)
+            const nextEnd = Math.min(end, clickMs + 1500)
+            if (nextEnd - clickMs >= 200) onInsertRange(clickMs, nextEnd)
+          }}
+        >
+          {dragTip && track.kind === 'ja' && (
+            <div className="timeline-drag-tip" style={{ left: `${dragTip.leftPct}%` }} aria-live="polite">
+              {dragTip.label}
+            </div>
+          )}
           {cues.filter((cue) => cue[track.kind]).map((cue) => {
             const widthPct = percentage(cue.end) - percentage(cue.start)
             const isSelected = selected === cue.id
-            const startEdgeDrag = (field: 'start' | 'end') => (e: React.PointerEvent<HTMLSpanElement>) => {
+            const beginDrag = (mode: 'start' | 'end' | 'move') => (e: React.PointerEvent<HTMLElement>) => {
               if (busy) return
-              e.stopPropagation()
-              e.preventDefault()
+              if (mode !== 'move') {
+                e.stopPropagation()
+                e.preventDefault()
+              } else if (!isSelected || !onMoveCue) {
+                return
+              }
               const lane = e.currentTarget.closest('.lane')
               if (!lane) return
               const laneRect = lane.getBoundingClientRect()
               const idx = cues.findIndex((c) => c.id === cue.id)
               const minStart = idx > 0 ? Math.max(start, cues[idx - 1].end) : start
               const maxEnd = idx >= 0 && idx + 1 < cues.length ? Math.min(end, cues[idx + 1].start) : end
-              dragRef.current = { cueId: cue.id, field, laneRect, minStart, maxEnd, startMs: cue.start, endMs: cue.end }
-              onRetimeStart()
+              dragRef.current = {
+                cueId: cue.id,
+                mode,
+                laneRect,
+                minStart,
+                maxEnd,
+                startMs: cue.start,
+                endMs: cue.end,
+                originX: e.clientX,
+                moved: mode !== 'move',
+              }
+              if (mode !== 'move') onRetimeStart()
               e.currentTarget.setPointerCapture(e.pointerId)
             }
-            const moveEdgeDrag = (e: React.PointerEvent<HTMLSpanElement>) => {
+            const moveDrag = (e: React.PointerEvent<HTMLElement>) => {
               const drag = dragRef.current
               if (!drag || drag.cueId !== cue.id || drag.laneRect.width <= 0) return
+              if (drag.mode === 'move') {
+                if (!drag.moved && Math.abs(e.clientX - drag.originX) < 5) return
+                if (!drag.moved) {
+                  drag.moved = true
+                  onRetimeStart()
+                }
+                const deltaMs = Math.round(((e.clientX - drag.originX) / drag.laneRect.width) * duration)
+                const len = drag.endMs - drag.startMs
+                const clampedStart = Math.min(drag.maxEnd - len, Math.max(drag.minStart, drag.startMs + deltaMs))
+                const clampedEnd = clampedStart + len
+                onMoveCue?.(drag.cueId, clampedStart, clampedEnd)
+                setDragTip({
+                  leftPct: percentage((clampedStart + clampedEnd) / 2),
+                  label: `${formatTime(clampedStart, true)} → ${formatTime(clampedEnd, true)}`,
+                })
+                return
+              }
               e.stopPropagation()
               const ratio = Math.min(1, Math.max(0, (e.clientX - drag.laneRect.left) / drag.laneRect.width))
               const rawMs = Math.round(start + ratio * duration)
-              const clamped = drag.field === 'start'
+              const clamped = drag.mode === 'start'
                 ? Math.min(drag.endMs - 150, Math.max(drag.minStart, rawMs))
                 : Math.max(drag.startMs + 150, Math.min(drag.maxEnd, rawMs))
-              onRetime(drag.cueId, drag.field, clamped)
+              onRetime(drag.cueId, drag.mode, clamped)
+              const nextStart = drag.mode === 'start' ? clamped : drag.startMs
+              const nextEnd = drag.mode === 'end' ? clamped : drag.endMs
+              setDragTip({
+                leftPct: percentage(clamped),
+                label: `${formatTime(clamped, true)} · ${((nextEnd - nextStart) / 1000).toFixed(2)}s`,
+              })
             }
-            const endEdgeDrag = (e: React.PointerEvent<HTMLSpanElement>) => {
-              if (!dragRef.current) return
-              e.stopPropagation()
+            const endDrag = (e: React.PointerEvent<HTMLElement>) => {
+              const drag = dragRef.current
+              if (!drag) return
+              if (drag.mode !== 'move') e.stopPropagation()
               dragRef.current = null
+              setDragTip(null)
               if (e.currentTarget.hasPointerCapture(e.pointerId)) {
                 e.currentTarget.releasePointerCapture(e.pointerId)
               }
             }
             return <button key={cue.id} className={`clip ${isSelected ? 'selected' : ''} ${isFlagged(cue) ? 'flagged' : ''}`}
               style={{ left: `${percentage(cue.start)}%`, width: `${widthPct}%` }} title={`${formatTime(cue.start)} ${cue[track.kind]}`}
-              aria-label={`${track.label}字幕 ${formatTime(cue.start)}`} tabIndex={-1} onClick={() => focus(cue, true)}>
+              aria-label={`${track.label}字幕 ${formatTime(cue.start)}`} tabIndex={-1}
+              onPointerDown={beginDrag('move')} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}
+              onClick={() => focus(cue, true)}>
               {isSelected && !busy && <span className="clip-edge start" title="拖动调整开始时间"
-                onPointerDown={startEdgeDrag('start')} onPointerMove={moveEdgeDrag} onPointerUp={endEdgeDrag} onPointerCancel={endEdgeDrag}/>}
+                onPointerDown={beginDrag('start')} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}/>}
               {widthPct * zoom >= 3.2 && <span className="clip-label">{cue[track.kind]}</span>}
               {isSelected && !busy && <span className="clip-edge end" title="拖动调整结束时间"
-                onPointerDown={startEdgeDrag('end')} onPointerMove={moveEdgeDrag} onPointerUp={endEdgeDrag} onPointerCancel={endEdgeDrag}/>}
+                onPointerDown={beginDrag('end')} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}/>}
             </button>
           })}
         </div>

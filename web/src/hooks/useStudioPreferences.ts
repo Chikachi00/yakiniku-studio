@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useState } from 'react'
 export type StudioTheme = 'light' | 'dark'
 
 const THEME_KEY = 'yakiniku-theme'
-const SIDEBAR_KEY = 'yakiniku-sidebar-collapsed'
+const SIDEBAR_KEY = 'yakiniku-sidebar-open-v3'
 const SPLIT_KEY = 'yakiniku-split-pct'
 
 export function clampSplitPct(value: number): number {
@@ -19,7 +19,7 @@ export function useStudioPreferences() {
     } catch { return 'dark' }
   })
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
-    try { return localStorage.getItem(SIDEBAR_KEY) === '1' } catch { return false }
+    try { return localStorage.getItem(SIDEBAR_KEY) !== '1' } catch { return true }
   })
   const [splitPct, setSplitPct] = useState<number>(() => {
     try {
@@ -35,7 +35,7 @@ export function useStudioPreferences() {
   }, [theme])
 
   useEffect(() => {
-    try { localStorage.setItem(SIDEBAR_KEY, sidebarCollapsed ? '1' : '0') } catch { /* ignore */ }
+    try { localStorage.setItem(SIDEBAR_KEY, sidebarCollapsed ? '0' : '1') } catch { /* ignore */ }
   }, [sidebarCollapsed])
 
   useEffect(() => {

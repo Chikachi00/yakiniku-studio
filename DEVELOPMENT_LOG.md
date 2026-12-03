@@ -1094,3 +1094,18 @@
 - **时间轴直接调轴与滚轮缩放（`web/src/Timeline.tsx`）**：
   - 选中字幕条左右两侧增加拖拽调轴手柄（可直接拖改开始/结束时间）；支持 `Ctrl / Cmd + 滚轮` 在 `1×–8×` 之间平滑缩放。
 - **验证**：前端单测 `5/5` 通过，`tsc --noEmit && vite build` 零报错。
+
+## 101. v3.0 一体化桌面创作工作台重构（2026-12-03）
+
+- **M1 空间减法与工程切换器（`web/src/main.tsx`、`web/src/hooks/useStudioPreferences.ts`）**：
+  - 默认隐藏左侧常驻工程侧栏，剪辑区自动占满 100% 视口宽度（可用 `Ctrl+B` 或切换器随时固定/收起侧栏）。
+  - 顶栏工程名升级为弹簧弹出式工程切换器（支持新建/导入、快速切换全部工程、重命名、固定侧栏与删除）。
+- **M2 行内直接编辑与播放自动跟随（`web/src/VirtualCueList.tsx`、`web/src/CueRow.tsx`、`web/src/main.tsx`）**：
+  - 取消右侧底栏独立表单，点击字幕卡原地平滑展开为可编辑卡片，彻底消除视线上下跳动与列表被压扁的问题。
+  - 新增播放自动跟随（Follow Playhead）开关与当前播放句柔和指示态，播放时自动平滑滚入视野且不抢占编辑焦点。
+- **M3 时间轴直觉化（`web/src/Timeline.tsx`）**：
+  - 支持按住选中字幕条中间区域左右**整块平移**（自动防重叠钳制）、拖动时显示悬浮等宽时间气泡，并支持**双击轨道空白处**快速插入 1.5s 新字幕。
+- **M4 全站控件一体化与漫画工作台对齐（`web/src/components/StudioSelect.tsx`、`web/src/components/StudioSwitch.tsx`、`web/src/BurnVideo.tsx`、`web/src/TimingToolsPanel.tsx`、`web/src/NewProjectDialog.tsx`、`web/src/styles/recordly-craft.css`）**：
+  - 沉淀 `StudioSelect` 与 `StudioSwitch` 统一原语，替换硬压成品、调轴换源、新建工程及内联替换条中的原生 `<select>`；统一 `<dialog>` 毛玻璃圆角风格，并将漫画工作台对齐为一致的悬浮岛屿与点阵画布。
+- **M5 样式 Token 收口（`web/src/styles/tokens.css`）**：
+  - 固化 `--radius-sm / md / lg / pill` 阶梯，并全量通过前后端测试与构建。

@@ -916,3 +916,273 @@
   max-height: 260px;
   overflow-y: auto;
 }
+
+/* v3.0 Cohesive Workbench: Full-Width Canvas, Project Switcher, Inline Editing, Unified Primitives, Manga Alignment */
+
+/* M1: True Full-Width Mode when Sidebar is Hidden */
+.subtitle-studio .shell.sidebar-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.project-switcher-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(320px, 34vw);
+  min-height: 31px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.project-switcher-trigger:hover {
+  background: var(--neutral-soft);
+  border-color: var(--line);
+}
+.project-switcher-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-switcher-trigger svg {
+  flex: none;
+  color: var(--muted);
+}
+.project-switcher-menu {
+  width: 280px;
+  max-width: calc(100vw - 24px);
+}
+.switcher-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.switcher-item-copy {
+  min-width: 0;
+  flex: 1;
+}
+.switcher-item-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.switcher-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+.switcher-new-btn {
+  color: var(--lavender-ink) !important;
+  font-weight: 640 !important;
+}
+
+/* M2: Inline Cue Editor & Follow Playhead Indicator */
+.inline-cue-editor-slot {
+  margin-block: 4px 8px;
+  border-radius: 12px;
+  border: 1px solid var(--lavender-edge);
+  background: var(--paper);
+  box-shadow:
+    inset 3px 0 0 var(--accent),
+    0 8px 24px color-mix(in srgb, var(--accent) 12%, transparent);
+  overflow: visible;
+}
+.inline-cue-editor-slot > .editor {
+  margin: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  padding: 10px 12px 11px;
+  gap: 8px;
+}
+.inline-cue-editor-slot textarea {
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--neutral-soft);
+}
+.inline-cue-editor-slot textarea:focus {
+  background: var(--paper);
+  border-color: var(--lavender-edge);
+}
+.subtitle-studio .cue.speaking:not(.current) {
+  background: color-mix(in srgb, var(--accent) 5%, var(--neutral-soft));
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.follow-toggle.active {
+  background: var(--lavender-soft);
+  color: var(--lavender-ink);
+  border-color: var(--lavender-edge);
+}
+
+/* M3: Timeline Slip Cursor & Floating Time Bubble */
+.subtitle-studio .clip.selected {
+  cursor: grab;
+}
+.subtitle-studio .clip.selected:active {
+  cursor: grabbing;
+}
+.timeline-drag-tip {
+  position: absolute;
+  top: -26px;
+  transform: translateX(-50%);
+  z-index: 12;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--paper);
+  font: 600 10.5px var(--numbers);
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+}
+
+/* M4: Unified Primitives (StudioSelect, StudioSwitch, Native Dialog Alignment) */
+.studio-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.studio-field-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.studio-field-group .studio-popover {
+  display: block;
+  width: 100%;
+}
+.studio-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--neutral-soft);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.studio-select-trigger:hover:not(:disabled) {
+  background: var(--neutral-strong);
+  border-color: var(--field-line);
+}
+.studio-select-trigger svg {
+  flex: none;
+  color: var(--muted);
+}
+.studio-select-label,
+.studio-select-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-select-menu {
+  min-width: max(100%, 168px);
+  max-height: 240px;
+  overflow-y: auto;
+}
+.inline-replace-bar .studio-select-trigger {
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--paper);
+  font-size: 11px;
+}
+
+.studio-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+.studio-switch-track {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--neutral-strong);
+  border: 1px solid var(--line);
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+.studio-switch.on .studio-switch-track {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.studio-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  transition: transform 180ms var(--ease-out-expo);
+}
+.studio-switch.on .studio-switch-thumb {
+  transform: translateX(14px);
+}
+
+/* Native <dialog> Unified Styling (NewProjectDialog & GeminiReview match StudioSheet) */
+dialog.new-dialog,
+dialog.review-dialog {
+  border-radius: 16px;
+  border: 1px solid var(--field-line);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 24px 64px var(--modal-shadow);
+}
+dialog::backdrop {
+  background: var(--modal-backdrop);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+/* M4 MangaWorkbench Floating Island & Dotted Canvas Alignment */
+.manga-workbench {
+  background: var(--ground);
+  padding: var(--island-gap, 10px);
+  gap: var(--island-gap, 10px);
+}
+.manga-workbench :is(.manga-sidebar, .manga-canvas-panel, .manga-inspector, .manga-strip) {
+  border-radius: var(--island-radius, 14px);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  box-shadow: 0 2px 14px rgba(15, 23, 42, 0.045);
+}
+:root[data-theme="dark"] .manga-workbench :is(.manga-sidebar, .manga-canvas-panel, .manga-inspector, .manga-strip) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 8px 26px rgba(0, 0, 0, 0.34);
+}
+.manga-workbench .manga-stage,
+.manga-workbench .manga-canvas-wrap {
+  background-color: var(--neutral-soft);
+  background-image: radial-gradient(rgba(15, 23, 42, 0.12) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+:root[data-theme="dark"] .manga-workbench .manga-stage,
+:root[data-theme="dark"] .manga-workbench .manga-canvas-wrap {
+  background-color: #0e1016;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1px);
+}

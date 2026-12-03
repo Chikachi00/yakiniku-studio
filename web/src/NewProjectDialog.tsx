@@ -4,6 +4,7 @@ import { Play, Upload, X } from 'lucide-react'
 import type { CaptionPreset } from './CaptionSettings'
 import type { SharedGlossary } from './GlossaryLibrary'
 import type { MediaOption } from './TimingToolsPanel'
+import { StudioSelect } from './components/StudioSelect'
 
 export interface TranscribeSubmitPayload {
   media: string
@@ -209,10 +210,19 @@ export function NewProjectDialog({
         <span>{uploadingMedia ? '正在校验并导入本地素材...' : '拖拽音视频到此导入，或点击选择本地文件'}</span>
         <button type="button" className="mini" disabled={uploadingMedia} onClick={() => mediaInputRef.current?.click()}>选择文件</button>
       </div>
-      <label>本地素材<select required value={newMedia} onChange={(e) => { setNewMedia(e.target.value); setNewSeries(''); setEntireAudio(false) }}>
-        <option value="" disabled>从本地媒体库选择</option>
-        {videos.map((item) => <option key={item.id} value={item.id}>{item.audio_only ? `音频 · ${item.name}` : formatTitle(item.name)}</option>)}
-      </select></label>
+      <div className="studio-field-group">
+        <span className="studio-field-label">本地素材</span>
+        <StudioSelect
+          ariaLabel="选择本地素材"
+          value={newMedia}
+          placeholder="从本地媒体库选择"
+          options={videos.map((item) => ({
+            value: item.id,
+            label: item.audio_only ? `音频 · ${item.name}` : formatTitle(item.name),
+          }))}
+          onChange={(val) => { setNewMedia(val); setNewSeries(''); setEntireAudio(false) }}
+        />
+      </div>
       <p className="fineprint">将音频放入 data/input/audio，或将视频放入 data/input/videos，然后重新加载。</p>
       {Boolean(unreadableAudio?.length) && <details className="fineprint">
         <summary>{unreadableAudio?.length} 个文件未能解码</summary>
@@ -244,36 +254,65 @@ export function NewProjectDialog({
           <input type="text" maxLength={120} placeholder="留空则使用原片文件名" value={importTitle}
             onChange={(e) => setImportTitle(e.target.value)}/>
         </label>
-        {!newAudio && <label>视频场景模式
-          <select aria-label="视频场景模式" value={newScene} onChange={(e) => setNewScene(e.target.value as 'livestream' | 'live')}>
-            <option value="livestream">生放送 / 综艺（内置生放送词库）</option>
-            <option value="live">Live 演出（内置 Live 词库与歌词样式）</option>
-          </select>
-        </label>}
+        {!newAudio && <div className="studio-field-group">
+          <span className="studio-field-label">视频场景模式</span>
+          <StudioSelect
+            ariaLabel="视频场景模式"
+            value={newScene}
+            options={[
+              { value: 'livestream', label: '生放送 / 综艺（内置生放送词库）' },
+              { value: 'live', label: 'Live 演出（内置 Live 词库与歌词样式）' },
+            ]}
+            onChange={(val) => setNewScene(val as 'livestream' | 'live')}
+          />
+        </div>}
       </> : <>
-        {newAudio && <label>处理范围<select value={entireAudio ? 'full' : 'clip'} onChange={(e) => setEntireAudio(e.target.value === 'full')}>
-          <option value="clip">手动选段</option><option value="full">处理完整音频（最长 2 小时）</option>
-        </select></label>}
+        {newAudio && <div className="studio-field-group">
+          <span className="studio-field-label">处理范围</span>
+          <StudioSelect
+            ariaLabel="处理范围"
+            value={entireAudio ? 'full' : 'clip'}
+            options={[
+              { value: 'clip', label: '手动选段' },
+              { value: 'full', label: '处理完整音频（最长 2 小时）' },
+            ]}
+            onChange={(val) => setEntireAudio(val === 'full')}
+          />
+        </div>}
         <div className={`form-row${entireAudio ? ' hidden-row' : ''}`} hidden={entireAudio}>
           <label>起始时间（秒）<input name="start" type="number" min="0" step="0.1" defaultValue="0" required disabled={entireAudio}/></label>
           <label>处理时长（秒）<input name="duration" type="number" min="10" max={7200} step="0.1" defaultValue="60" required disabled={entireAudio}/></label>
         </div>
         {newAudio && seriesOptions.length > 0 && <>
-          <label>所属系列（选填）<select aria-label="所属系列（选填）" value={newSeries} onChange={(e) => setNewSeries(e.target.value)}>
-            <option value="">独立音频工程</option>
-            {seriesOptions.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-          </select></label>
+          <div className="studio-field-group">
+            <span className="studio-field-label">所属系列（选填）</span>
+            <StudioSelect
+              ariaLabel="所属系列（选填）"
+              value={newSeries}
+              options={[
+                { value: '', label: '独立音频工程' },
+                ...seriesOptions.map(([id, title]) => ({ value: id, label: title })),
+              ]}
+              onChange={(val) => setNewSeries(val)}
+            />
+          </div>
           {newSeries && <div className="form-row new-episode-fields">
             <label>集号<input type="number" name="episode-number" min={0} max={9999} step={1} defaultValue={1} required/></label>
             <label>分集标题（选填）<input name="episode-title" type="text" maxLength={120}/></label>
           </div>}
         </>}
-        {!newAudio && <label>视频场景模式
-          <select aria-label="视频场景模式" value={newScene} onChange={(e) => setNewScene(e.target.value as 'livestream' | 'live')}>
-            <option value="livestream">生放送 / 综艺（口语对话 · 内置生放送词库）</option>
-            <option value="live">Live 演出（歌曲 + 舞台 MC · 内置 Live 词库与幻觉过滤）</option>
-          </select>
-        </label>}
+        {!newAudio && <div className="studio-field-group">
+          <span className="studio-field-label">视频场景模式</span>
+          <StudioSelect
+            ariaLabel="视频场景模式"
+            value={newScene}
+            options={[
+              { value: 'livestream', label: '生放送 / 综艺（口语对话 · 内置生放送词库）' },
+              { value: 'live', label: 'Live 演出（歌曲 + 舞台 MC · 内置 Live 词库与幻觉过滤）' },
+            ]}
+            onChange={(val) => setNewScene(val as 'livestream' | 'live')}
+          />
+        </div>}
         {!newAudio && newScene === 'live' && <>
           <label className="neon-check">
             <input type="checkbox" checked={newDefaultLyric} onChange={(e) => setNewDefaultLyric(e.target.checked)}/>

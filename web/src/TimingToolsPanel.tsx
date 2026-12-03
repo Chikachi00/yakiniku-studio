@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Film, X } from 'lucide-react'
+import { StudioSelect } from './components/StudioSelect'
 
 export interface MediaOption {
   id: string
@@ -60,12 +61,21 @@ export function TimingToolsPanel({
             <input type="number" step="0.05" value={shiftSeconds} disabled={busy}
               onChange={(e) => setShiftSeconds(e.target.value)}/>
           </label>
-          <label>作用范围
-            <select value={shiftScope} disabled={busy} onChange={(e) => setShiftScope(e.target.value as 'all' | 'from-current')}>
-              <option value="all">全部字幕（{cueCount} 条）</option>
-              <option value="from-current" disabled={!hasSelectedCue}>从当前选中句起往后所有字幕</option>
-            </select>
-          </label>
+          <div className="studio-field-group">
+            <span className="studio-field-label">作用范围</span>
+            <StudioSelect
+              ariaLabel="平移作用范围"
+              value={shiftScope}
+              disabled={busy}
+              options={hasSelectedCue
+                ? [
+                  { value: 'all', label: `全部字幕（${cueCount} 条）` },
+                  { value: 'from-current', label: '从当前选中句起往后所有字幕' },
+                ]
+                : [{ value: 'all', label: `全部字幕（${cueCount} 条）` }]}
+              onChange={(val) => setShiftScope(val as 'all' | 'from-current')}
+            />
+          </div>
           <div className="timing-quick-steps">
             {[-1, -0.5, -0.1, 0.1, 0.5, 1].map((delta) => <button
               key={delta}
@@ -84,13 +94,20 @@ export function TimingToolsPanel({
       <div className="timing-tool-box">
         <strong>2. 重新绑定原片（如生放送录屏换 BD 蓝光高清源）</strong>
         <div className="timing-shift-row">
-          <select aria-label="选择新的本地原片" value={rebindMediaId} disabled={busy}
-            onChange={(e) => setRebindMediaId(e.target.value)}>
-            <option value="">选择本地媒体库中的素材…</option>
-            {videos.map((item) => <option key={item.id} value={item.id}>
-              {item.audio_only ? `音频 · ${item.name}` : formatTitle(item.name)}
-            </option>)}
-          </select>
+          <StudioSelect
+            ariaLabel="选择新的本地原片"
+            value={rebindMediaId}
+            disabled={busy}
+            placeholder="选择本地媒体库中的素材…"
+            options={[
+              { value: '', label: '选择本地媒体库中的素材…' },
+              ...videos.map((item) => ({
+                value: item.id,
+                label: item.audio_only ? `音频 · ${item.name}` : formatTitle(item.name),
+              })),
+            ]}
+            onChange={(val) => setRebindMediaId(val)}
+          />
           <button
             type="button"
             className="secondary"
