@@ -1069,3 +1069,13 @@
 - **`motion/react` 物理弹簧动效体系**：
   - 引入 `motion` 并采用 `LazyMotion + domAnimation + m` 轻量化按需加载（包体积控制在 `462.61 kB` / 无超限告警），在 [web/src/styles/motion.ts](web/src/styles/motion.ts) 统一弹簧常数，驱动 `StudioSheet`、`PopoverMenu` 与 `ToastBar` 弹性出入场，并通过 `<MotionConfig reducedMotion="user">` 严格尊重系统减弱动态偏好。
 - **验证与回归**：[web/tests/frontend.test.ts](web/tests/frontend.test.ts) 新增 `clampSliderValue` 单测（**5/5 通过**），`tsc --noEmit && vite build` 0 报错通过，全量后端单测 **163/163 通过**。
+
+## 99. v2.3 悬浮岛屿空间骨架重塑与 Recordly 级首屏精致化（2026-12-03）
+
+- **空间骨架重构（`web/src/styles/recordly-craft.css`、`web/src/styles/tokens.css`）**：
+  - 将工作区从零间距直边四格拼贴升级为 Recordly / Screen Studio 风格悬浮岛屿工作台：铺设清透日/夜双色底板（`#eef1f6` / `#090a0e`），侧栏、预览舞台、右侧检查器与底部时间轴均独立为 `14px` 圆角、带 `10px` 呼吸间距与微高光描边的悬浮面板；分隔栏改为悬浮拖拽胶囊。
+  - 放大原片舞台的 `18px` 点阵画布与四周留白，加入柔和氛围光与 `14px` 圆角深弥散投影画框，播控栏升级为圆润主播放钮与胶囊时间码。
+- **首屏与顶栏精简（`web/src/main.tsx`）**：
+  - 顶部栏升级为 `52px` 毛玻璃质感与全圆角工作台切换器；将「工程工具」与「工作区工具」均迁移为 `PopoverMenu` 弹簧弹出菜单，并将「歌词对齐」收纳进工程工具菜单、「查找替换」精简为图标按钮，突出唯一的「导出字幕」高光主 CTA。
+  - 默认「编辑」标签页字幕行升级为圆角卡片流，选中态带左侧强调条与柔和浮起投影；时间轴轨道升级为 `28px` 饱满粉彩胶囊（日文淡靛蓝、中文淡粉紫、待校对虚线柔琥珀）与发光圆帽播放头。
+- **验证**：`npm --prefix web test` 5/5 通过；`npm --prefix web run build`（`tsc --noEmit && vite build`）零报错。

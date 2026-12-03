@@ -1251,51 +1251,51 @@ function App() {
             projectGlossaryOpen,
             timingToolsOpen,
             termDiscoveryOpen,
+            !project.audio_only && lyricsAlignOpen,
           ].filter(Boolean).length
-          const closeMenu = (e: { currentTarget: HTMLButtonElement }) => {
-            const details = e.currentTarget.closest('details')
-            const summary = details?.querySelector<HTMLElement>('summary')
-            if (summary) rememberTrigger(summary)
-            details?.removeAttribute('open')
-          }
-          return <details className="export tools-menu">
-            <summary className={openToolsCount > 0 ? 'secondary active' : 'secondary'}>
-              <SlidersHorizontal size={15}/> 工程工具{openToolsCount > 0 ? <span className="tools-badge">{openToolsCount}</span> : null} <ChevronDown size={14}/>
-            </summary>
-            <div className="export-menu tools-dropdown" role="group" aria-label="工程辅助工具">
-              {project.audio_only && <button type="button" className={episodeOpen ? 'active' : undefined} aria-pressed={episodeOpen} disabled={busy || projectLocked}
-                onClick={(e) => { closeMenu(e); selectProjectTool('episode') }}>
+          return <PopoverMenu
+            triggerClassName={openToolsCount > 0 ? 'secondary active' : 'secondary'}
+            triggerAriaLabel="工程工具"
+            triggerTitle="工程辅助工具"
+            menuAriaLabel="工程辅助工具"
+            disabled={busy || projectLocked}
+            trigger={<><SlidersHorizontal size={14}/> 工程工具{openToolsCount > 0 ? <span className="tools-badge">{openToolsCount}</span> : null} <ChevronDown size={13}/></>}
+          >
+            {(close) => <>
+              {project.audio_only && <button type="button" role="menuitem" className={episodeOpen ? 'active' : undefined} disabled={busy || projectLocked}
+                onClick={() => { close(); selectProjectTool('episode') }}>
                 <span>分集设置</span>{episodeOpen && <Check size={13}/>}
               </button>}
-              {episode && <button type="button" className={glossaryOpen ? 'active' : undefined} aria-pressed={glossaryOpen} disabled={busy || projectLocked}
-                onClick={(e) => { closeMenu(e); selectProjectTool('glossary') }}>
+              {episode && <button type="button" role="menuitem" className={glossaryOpen ? 'active' : undefined} disabled={busy || projectLocked}
+                onClick={() => { close(); selectProjectTool('glossary') }}>
                 <span>系列词表</span>{glossaryOpen && <Check size={13}/>}
               </button>}
-              {project.audio_only && project.media && <button type="button" className={speakerClusterOpen ? 'active' : undefined} aria-pressed={speakerClusterOpen} disabled={busy || projectLocked}
-                onClick={(e) => { closeMenu(e); selectProjectTool('speakerCluster') }}>
+              {project.audio_only && project.media && <button type="button" role="menuitem" className={speakerClusterOpen ? 'active' : undefined} disabled={busy || projectLocked}
+                onClick={() => { close(); selectProjectTool('speakerCluster') }}>
                 <span>角色分组</span>{speakerClusterOpen && <Check size={13}/>}
               </button>}
-              <button type="button" className={projectGlossaryOpen ? 'active' : undefined} aria-pressed={projectGlossaryOpen} disabled={busy || projectLocked}
-                onClick={(e) => { closeMenu(e); selectProjectTool('projectGlossary') }}>
+              <button type="button" role="menuitem" className={projectGlossaryOpen ? 'active' : undefined} disabled={busy || projectLocked}
+                onClick={() => { close(); selectProjectTool('projectGlossary') }}>
                 <span>工程词库{(project.glossary_ids?.length ?? 0) > 0 ? `（${project.glossary_ids?.length}）` : ''}</span>{projectGlossaryOpen && <Check size={13}/>}
               </button>
-              <button type="button" className={timingToolsOpen ? 'active' : undefined} aria-pressed={timingToolsOpen} disabled={busy || projectLocked}
-                onClick={(e) => { closeMenu(e); selectProjectTool('timingTools') }}>
+              <button type="button" role="menuitem" className={timingToolsOpen ? 'active' : undefined} disabled={busy || projectLocked}
+                onClick={() => { close(); selectProjectTool('timingTools') }}>
                 <span>调轴 / 换源</span>{timingToolsOpen && <Check size={13}/>}
               </button>
-              <button type="button" className={termDiscoveryOpen ? 'active' : undefined} aria-pressed={termDiscoveryOpen} disabled={busy || projectLocked}
-                onClick={(e) => { closeMenu(e); selectProjectTool('termDiscovery') }}>
+              <button type="button" role="menuitem" className={termDiscoveryOpen ? 'active' : undefined} disabled={busy || projectLocked}
+                onClick={() => { close(); selectProjectTool('termDiscovery') }}>
                 <span>提取专名</span>{termDiscoveryOpen && <Check size={13}/>}
               </button>
-            </div>
-          </details>
+              {!project.audio_only && <button type="button" role="menuitem" className={lyricsAlignOpen ? 'active' : undefined} disabled={busy || projectLocked}
+                onClick={() => { close(); selectProjectTool('lyricsAlign') }}>
+                <span className="menu-item-lead"><Music2 size={13}/> 歌词对齐</span>{lyricsAlignOpen && <Check size={13}/>}
+              </button>}
+            </>}
+          </PopoverMenu>
         })()}
-        {!project.audio_only && <button className={lyricsAlignOpen ? 'secondary compact-action active' : 'secondary compact-action'} type="button"
-          aria-expanded={lyricsAlignOpen} aria-label="歌词对齐" title="歌词对齐"
-          disabled={busy || projectLocked} onClick={(e) => { rememberTrigger(e.currentTarget); selectProjectTool('lyricsAlign') }}><Music2 size={15}/><span>歌词对齐</span></button>}
-        <button className={searchReplaceOpen ? 'secondary compact-action active' : 'secondary compact-action'} type="button"
+        <button className={searchReplaceOpen ? 'secondary active' : 'secondary'} type="button"
           aria-expanded={searchReplaceOpen} aria-label="查找替换" title="查找替换"
-          disabled={busy || projectLocked} onClick={(e) => { rememberTrigger(e.currentTarget); selectProjectTool('searchReplace') }}><Search size={15}/><span>查找替换</span></button>
+          disabled={busy || projectLocked} onClick={(e) => { rememberTrigger(e.currentTarget); selectProjectTool('searchReplace') }}><Search size={15}/></button>
         {project.audio_only && project.media && <button className={shareOpen ? 'secondary compact-action active' : 'secondary compact-action'} type="button"
           aria-expanded={shareOpen} aria-label="分享视频" title="分享视频"
           disabled={busy || projectLocked} onClick={async (e) => {
@@ -1315,7 +1315,7 @@ function App() {
             finally { setBusy(false) }
           }}><Film size={15}/><span>硬压成品</span></button>}
         <button className="secondary save-action" aria-label="保存" title="保存" disabled={!dirty.length || busy || projectLocked}
-          onClick={async () => { setBusy(true); await save(); setBusy(false) }}><Save size={16}/><span>保存</span></button>
+          onClick={async () => { setBusy(true); await save(); setBusy(false) }}><Save size={15}/><span>保存</span></button>
         <PopoverMenu
           triggerClassName="primary"
           triggerAriaLabel="导出字幕"
@@ -1343,25 +1343,28 @@ function App() {
       {projectToolbar}
       {workspace === 'manga' && <div className="crumb"><ChevronRight size={14}/> 漫画校对工作台</div>}
       <div className="top-tools">
-        <details className="studio-utilities">
-          <summary aria-label="工作区工具" title="工作区工具"><SlidersHorizontal size={15}/><ChevronDown size={11}/></summary>
-          <div className="export-menu" role="group" aria-label="工作区工具">
+        <PopoverMenu
+          triggerClassName="top-tool"
+          triggerAriaLabel="工作区工具"
+          triggerTitle="工作区工具"
+          menuAriaLabel="工作区工具"
+          trigger={<><SlidersHorizontal size={15}/><ChevronDown size={11}/></>}
+        >
+          {(close) => <>
             {(Object.entries(utilityLabels) as [keyof typeof utilityLabels, string][]).map(([key, label]) => {
               const Icon = { glossary: BookMarked, jobs: Activity, llm: KeyRound, doctor: ShieldCheck }[key]
               const badge = key === 'glossary' ? sharedGlossaries.length || null
                 : key === 'jobs' ? pendingJobsCount || null
                 : key === 'llm' && library.cloud_translation ? '已连' : null
-              return <button key={key} type="button" aria-expanded={utilityDrawer === key}
-                onClick={(e) => {
-                  const menu = e.currentTarget.closest('details')
-                  rememberTrigger(menu?.querySelector('summary'))
-                  menu?.removeAttribute('open')
+              return <button key={key} type="button" role="menuitem" className={utilityDrawer === key ? 'active' : undefined}
+                onClick={() => {
+                  close()
                   setProjectTool(null)
                   setUtilityDrawer((current) => current === key ? 'none' : key)
-                }}><Icon size={14}/> {label} {badge && <span>{badge}</span>}</button>
+                }}><span className="menu-item-lead"><Icon size={14}/> {label}</span> {badge && <span className="menu-badge">{badge}</span>}</button>
             })}
-          </div>
-        </details>
+          </>}
+        </PopoverMenu>
         <button type="button" className={theme === 'dark' ? 'top-tool on' : 'top-tool'}
           aria-pressed={theme === 'dark'}
           title={theme === 'dark' ? '切换云母日间模式' : '切换黑曜石夜间模式'}

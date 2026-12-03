@@ -1,45 +1,333 @@
-/* v2.2 Recordly / Screen Studio Optical Craft Layer */
+/* v2.3 Recordly / Screen Studio Floating Island Spatial & Optical Craft Layer */
 
-/* 1. Dotted Studio Mat & Floating Rounded Cinema Stage */
-.subtitle-studio .monitor {
-  background-color: var(--ground);
-  background-image: radial-gradient(rgba(15, 23, 42, 0.085) 1px, transparent 1px);
-  background-size: 16px 16px;
+/* 0. Frosted Top Bar & Minimalist Action Hierarchy */
+.app {
+  --studio-bar-height: 52px;
+  --island-radius: 14px;
+  --island-gap: 10px;
 }
-:root[data-theme="dark"] .subtitle-studio .monitor {
-  background-image: radial-gradient(rgba(255, 255, 255, 0.065) 1px, transparent 1px);
+.app > .top {
+  min-height: var(--studio-bar-height);
+  padding: 0 16px;
+  gap: 12px;
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  border-bottom: 1px solid var(--line);
 }
-.subtitle-studio .monitor .stage {
-  margin: 8px 18px 10px;
-  border-radius: 12px;
-  box-shadow: 0 0 0 1px var(--line), 0 18px 46px -14px rgba(0, 0, 0, 0.45);
+.app > .top .brandmark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 84%, #ffffff 16%), var(--accent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 3px 10px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+.app > .top .brand strong {
+  font-size: 13.5px;
+  font-weight: 720;
+  letter-spacing: -0.015em;
+}
+.app > .top .workspace-switch {
+  border-radius: 999px;
+  padding: 3px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+}
+.app > .top .workspace-switch .segmented-thumb {
+  border-radius: 999px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.app > .top .workspace-switch button {
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.studio-project-bar {
+  gap: 10px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+.studio-project-bar .heading h1 {
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.studio-project-bar .actions {
+  gap: 5px;
+}
+.studio-project-bar .actions .secondary {
+  min-height: 31px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.studio-project-bar .actions .secondary:hover:not(:disabled) {
+  background: var(--neutral-soft);
+  border-color: var(--line);
+  color: var(--ink);
+}
+.studio-project-bar .actions .secondary.active {
+  background: var(--lavender-soft);
+  border-color: var(--lavender-edge);
+  color: var(--lavender-ink);
+}
+.studio-project-bar .actions .save-action:not(:disabled) {
+  background: var(--neutral-soft);
+  border-color: var(--field-line);
+  color: var(--ink);
+}
+.studio-project-bar .actions .primary {
+  min-height: 32px;
+  padding: 0 13px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 640;
+}
+.app > .top .top-tools {
+  gap: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+.app > .top .top-tool {
+  min-height: 31px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* 1. Floating Island Spatial Architecture (Sidebar + Stage + Inspector + Timeline) */
+.subtitle-studio {
+  background: var(--ground);
+}
+.subtitle-studio .shell {
+  padding: var(--island-gap);
+  gap: var(--island-gap);
+  background: var(--ground);
+  grid-template-columns: clamp(176px, 15vw, 228px) minmax(0, 1fr);
+}
+.subtitle-studio .shell.sidebar-collapsed {
+  grid-template-columns: 56px minmax(0, 1fr);
+}
+.subtitle-studio .sidebar {
+  border-radius: var(--island-radius);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  padding: 12px 10px 8px;
+  gap: 9px;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+}
+:root[data-theme="dark"] .subtitle-studio .sidebar {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 8px 24px rgba(0, 0, 0, 0.32);
+}
+.subtitle-studio .new {
+  min-height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--neutral-soft);
+  font-weight: 620;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms var(--ease-out-expo);
+}
+.subtitle-studio .new:hover:not(:disabled) {
+  background: var(--neutral-strong);
+  border-color: var(--field-line);
+}
+.subtitle-studio .project-button {
+  min-height: 46px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+.subtitle-studio .project-button:hover {
+  background: var(--neutral-soft);
+}
+.subtitle-studio .project-button.chosen {
+  background: color-mix(in srgb, var(--accent) 8%, var(--paper));
+  border-color: var(--lavender-edge);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.subtitle-studio .project-button.chosen .folder-icon {
+  color: var(--accent);
+}
+.subtitle-studio .sidebar-bottom {
+  margin-top: auto;
+  padding: 9px 8px;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  background: var(--neutral-soft);
+}
+
+.subtitle-studio .workgrid {
+  grid-template-columns: min(var(--split-left, 58%), calc(100% - 296px)) var(--island-gap) minmax(286px, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  row-gap: var(--island-gap);
+  column-gap: 0;
+}
+.subtitle-studio .workgrid > :is(.monitor, .inspector, .timeline) {
+  border-radius: var(--island-radius);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  box-shadow: 0 2px 14px rgba(15, 23, 42, 0.045);
   overflow: hidden;
 }
-:root:not([data-theme="dark"]) .subtitle-studio .monitor .stage {
-  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.09), 0 18px 42px -14px rgba(15, 23, 42, 0.18);
+:root[data-theme="dark"] .subtitle-studio .workgrid > :is(.monitor, .inspector, .timeline) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 10px 30px rgba(0, 0, 0, 0.36);
+}
+.subtitle-studio .workgrid-splitter {
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+}
+.subtitle-studio .workgrid-splitter::after {
+  content: "";
+  width: 3px;
+  height: 36px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 28%, transparent);
+  transition: background-color 140ms ease, height 160ms var(--ease-out-expo), width 160ms var(--ease-out-expo);
+}
+.subtitle-studio .workgrid-splitter:is(:hover, .dragging, :focus-visible)::after {
+  width: 4px;
+  height: 64px;
+  background: var(--accent);
 }
 
-/* 2. Specular Bevel Primary CTA & Tactile Play Button */
+/* 2. Airy Dotted Studio Mat & Floating Rounded Cinema Stage */
+.subtitle-studio .monitor {
+  background-color: var(--neutral-soft);
+  background-image:
+    radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 62%),
+    radial-gradient(rgba(15, 23, 42, 0.14) 1px, transparent 1px);
+  background-size: 100% 100%, 18px 18px;
+}
+:root[data-theme="dark"] .subtitle-studio .monitor {
+  background-color: #0e1016;
+  background-image:
+    radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 62%),
+    radial-gradient(rgba(255, 255, 255, 0.11) 1px, transparent 1px);
+  background-size: 100% 100%, 18px 18px;
+}
+.subtitle-studio .monitor .panel-head {
+  min-height: 42px;
+  padding: 0 14px;
+  background: color-mix(in srgb, var(--paper) 82%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--line);
+}
+.subtitle-studio .monitor .panel-head .tag {
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.subtitle-studio .monitor .stage {
+  margin: 16px 24px 14px;
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.14),
+    0 24px 54px -16px rgba(15, 23, 42, 0.34);
+  overflow: hidden;
+}
+:root[data-theme="dark"] .subtitle-studio .monitor .stage {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 28px 64px -16px rgba(0, 0, 0, 0.72);
+}
+.subtitle-studio .monitor .transport {
+  min-height: 50px;
+  padding: 0 14px;
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-top: 1px solid var(--line);
+}
+.subtitle-studio .monitor .timecode {
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+/* 3. Specular Bevel Primary CTA & Tactile Play Button */
 .primary {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #ffffff 12%), var(--accent));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 2px rgba(0, 0, 0, 0.22), 0 4px 12px color-mix(in srgb, var(--accent) 26%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 84%, #ffffff 16%), var(--accent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 1px 2px rgba(0, 0, 0, 0.22), 0 5px 14px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 .primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-hover) 90%, #ffffff 10%), var(--accent-hover));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 2px 6px rgba(0, 0, 0, 0.24), 0 6px 16px color-mix(in srgb, var(--accent) 34%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-hover) 88%, #ffffff 12%), var(--accent-hover));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36), 0 2px 6px rgba(0, 0, 0, 0.24), 0 7px 18px color-mix(in srgb, var(--accent) 36%, transparent);
 }
 .subtitle-studio .play {
+  width: 34px;
+  height: 34px;
   border-radius: 999px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #ffffff 12%), var(--accent));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 84%, #ffffff 16%), var(--accent));
   color: #ffffff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 3px 10px color-mix(in srgb, var(--accent) 32%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 4px 12px color-mix(in srgb, var(--accent) 34%, transparent);
+  transition: transform 140ms var(--ease-out-expo), box-shadow 140ms ease;
 }
 .subtitle-studio .play:hover:not(:disabled) {
   background: var(--accent-hover);
-  transform: scale(1.04);
+  transform: scale(1.06);
 }
 
-/* 3. Recordly-style ScrubSlider (Thick Pill Track + Filled Bar + Specular Thumb) */
+/* 4. Right Inspector & Spacious Cue Cards (Default First-Screen Craft) */
+.subtitle-studio .inspector-head {
+  padding: 8px 12px;
+  background: var(--paper);
+}
+.subtitle-studio .inspector .search {
+  min-height: 34px;
+  margin: 10px 12px 8px;
+  padding-inline: 10px;
+  border-radius: 10px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+}
+.subtitle-studio .cue-list {
+  padding: 2px 10px 10px;
+}
+.subtitle-studio .cue {
+  padding: 11px 10px 11px 12px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  margin-bottom: 5px;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms var(--ease-out-expo);
+}
+.subtitle-studio .cue + .cue {
+  border-top: 1px solid transparent;
+}
+.subtitle-studio .cue:hover {
+  background: var(--neutral-soft);
+  border-color: var(--line);
+}
+.subtitle-studio .cue.current {
+  background: color-mix(in srgb, var(--accent) 7%, var(--paper));
+  border-color: var(--lavender-edge);
+  box-shadow:
+    inset 3px 0 0 var(--accent),
+    0 4px 14px color-mix(in srgb, var(--accent) 11%, transparent);
+}
+.subtitle-studio .studio-cue-editor {
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--neutral-soft) 55%, var(--paper));
+}
+.subtitle-studio .studio-cue-editor textarea {
+  border-radius: 9px;
+}
+
+/* 5. Recordly-style ScrubSlider (Thick Pill Track + Filled Bar + Specular Thumb) */
 .caption-sliders {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -100,7 +388,7 @@
   position: relative;
   height: 100%;
   min-width: 8px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 24%, var(--neutral-strong)), color-mix(in srgb, var(--accent) 42%, var(--neutral-strong)));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 24%, var(--neutral-strong)), color-mix(in srgb, var(--accent) 44%, var(--neutral-strong)));
   border-radius: 7px 4px 4px 7px;
   transition: background-color 140ms ease;
 }
@@ -129,7 +417,7 @@
   color: var(--ink);
 }
 
-/* 4. Visual Preset Thumbnail Grid */
+/* 6. Visual Preset Thumbnail Grid */
 .preset-thumb-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -140,7 +428,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 5px;
-  border-radius: 9px;
+  border-radius: 10px;
   border: 1px solid var(--line);
   background: var(--neutral-soft);
   text-align: left;
@@ -200,23 +488,23 @@
   color: var(--muted);
 }
 
-/* 5. Spring Floating PopoverMenu */
+/* 7. Spring Floating PopoverMenu */
 .studio-popover {
   position: relative;
   display: inline-flex;
 }
 .studio-popover-menu {
   position: absolute;
-  top: calc(100% + 6px);
-  z-index: 35;
-  min-width: 176px;
+  top: calc(100% + 7px);
+  z-index: 40;
+  min-width: 186px;
   padding: 5px;
-  border-radius: 10px;
+  border-radius: 11px;
   border: 1px solid var(--field-line);
   background: var(--drawer-surface);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  box-shadow: 0 14px 36px var(--modal-shadow);
+  box-shadow: 0 16px 40px var(--modal-shadow);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -231,22 +519,43 @@
   width: 100%;
   padding: 7px 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--ink);
   font-size: 12px;
   font-weight: 560;
   text-align: left;
   cursor: pointer;
+  white-space: nowrap;
   transition: background-color 120ms ease;
 }
 .studio-popover-menu button:hover:not(:disabled) { background: var(--wash) }
+.studio-popover-menu button.active {
+  background: var(--lavender-soft);
+  color: var(--lavender-ink);
+}
+.studio-popover-menu button .menu-item-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.studio-popover-menu button .menu-badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--neutral-soft);
+  color: var(--muted);
+  font: 600 10px var(--numbers);
+}
 
-/* 6. Recordly-style Dotted Precision Ruler & Soft Pastel Capsule Timeline Clips */
+/* 8. Recordly-style Dotted Precision Ruler & Lush Pastel Capsule Timeline Dock */
+.subtitle-studio .timeline {
+  padding: 10px 14px 12px;
+}
 .subtitle-studio .axis-dots {
   position: absolute;
   inset: auto 0 2px;
-  height: 5px;
+  height: 6px;
   pointer-events: none;
 }
 .subtitle-studio .axis-dots i {
@@ -256,60 +565,73 @@
   background: var(--muted);
 }
 .subtitle-studio .axis-dots i.major {
-  width: 1px;
-  height: 5px;
+  width: 1.5px;
+  height: 6px;
   opacity: 0.45;
 }
 .subtitle-studio .axis-dots i.minor {
   width: 2px;
   height: 2px;
-  bottom: 1px;
-  opacity: 0.28;
+  bottom: 1.5px;
+  opacity: 0.30;
 }
 .subtitle-studio .waveform-lane {
   border-radius: 10px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  background: color-mix(in srgb, var(--neutral-soft) 80%, transparent);
+  border: 1px solid var(--line);
 }
 .subtitle-studio .lane {
-  height: 24px;
-  border-radius: 8px;
+  height: 28px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--neutral-soft) 72%, transparent);
 }
 .subtitle-studio .clip {
-  top: 2px;
-  bottom: 2px;
-  border-radius: 6px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--track-ja) 90%, #ffffff 10%), var(--track-ja));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  top: 3px;
+  bottom: 3px;
+  border-radius: 7px;
+  background: linear-gradient(180deg, #e0e7ff, #c7d2fe);
+  border: 1px solid rgba(99, 102, 241, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
   display: flex;
   align-items: center;
-  padding-inline: 5px;
+  padding-inline: 6px;
   overflow: hidden;
   transition: transform 140ms var(--ease-out-expo), border-color 140ms ease, box-shadow 140ms ease;
 }
+:root[data-theme="dark"] .subtitle-studio .clip {
+  background: linear-gradient(180deg, rgba(129, 140, 248, 0.30), rgba(99, 102, 241, 0.18));
+  border-color: rgba(129, 140, 248, 0.42);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
 .subtitle-studio .lane.zh .clip {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--track-zh) 90%, #ffffff 10%), var(--track-zh));
+  background: linear-gradient(180deg, #fce7f3, #fbcfe8);
+  border-color: rgba(236, 72, 153, 0.34);
+}
+:root[data-theme="dark"] .subtitle-studio .lane.zh .clip {
+  background: linear-gradient(180deg, rgba(244, 114, 182, 0.30), rgba(236, 72, 153, 0.18));
+  border-color: rgba(244, 114, 182, 0.44);
 }
 .subtitle-studio .clip:hover {
   transform: translateY(-1px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 6px rgba(0, 0, 0, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 8px rgba(15, 23, 42, 0.16);
 }
 .subtitle-studio .clip.flagged,
 .subtitle-studio .lane.zh .clip.flagged {
-  background: linear-gradient(180deg, rgba(245, 158, 11, 0.22), rgba(245, 158, 11, 0.12));
-  border-color: rgba(245, 158, 11, 0.48);
+  background: linear-gradient(180deg, rgba(251, 191, 36, 0.28), rgba(245, 158, 11, 0.14));
+  border-color: rgba(217, 119, 6, 0.52);
   border-style: dashed;
 }
 .subtitle-studio .clip.selected,
 .subtitle-studio .lane.zh .clip.selected {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #ffffff 12%), var(--accent));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 84%, #ffffff 16%), var(--accent));
   border-color: var(--accent-hover);
   color: #ffffff;
   transform: translateY(-1px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 2px 10px color-mix(in srgb, var(--accent) 36%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 3px 12px color-mix(in srgb, var(--accent) 42%, transparent);
 }
 .subtitle-studio .clip-label {
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 10.5px;
+  font-weight: 620;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -319,22 +641,31 @@
 .subtitle-studio .clip.selected .clip-label { color: #ffffff }
 
 .subtitle-studio .timeline-playhead-area .playhead {
-  width: 1.5px;
-  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 65%, transparent);
+  width: 2px;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 68%, transparent);
 }
 .subtitle-studio .timeline-playhead-area .playhead::before {
   content: "";
   position: absolute;
-  top: -3px;
+  top: -4px;
   left: 50%;
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
   transform: translateX(-50%);
   border-radius: 999px;
   background: var(--accent);
-  box-shadow: 0 0 0 2px var(--paper), 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: 0 0 0 2.5px var(--paper), 0 0 10px color-mix(in srgb, var(--accent) 60%, transparent);
 }
 
+@media (max-width: 900px) {
+  .subtitle-studio .shell {
+    padding: 6px;
+    gap: 6px;
+  }
+  .subtitle-studio .monitor .stage {
+    margin: 10px 12px;
+  }
+}
 @media (max-width: 620px) {
   .caption-sliders { grid-template-columns: minmax(0, 1fr) }
   .preset-thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
