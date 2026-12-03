@@ -153,7 +153,7 @@ main { padding: 27px 28px 10px; min-width: 0; width: 100%; max-width: 1800px; ma
 .overlay {
   position: absolute;
   width: max-content; max-width: 94%; max-height: 100%; overflow: hidden;
-  line-height: 1.18; white-space: pre-wrap; paint-order: stroke fill;
+  line-height: 1.38; translate: 0 var(--caption-shift-y, 0px); white-space: pre-wrap; paint-order: stroke fill;
   border-radius: 4px; pointer-events: auto; cursor: grab;
   touch-action: none; user-select: none; overflow-wrap: anywhere;
 }
@@ -325,7 +325,6 @@ input[type="checkbox"] { accent-color: var(--accent) }
 .waveform-selection { position: absolute; inset-block: 0; background: var(--lavender-soft); pointer-events: none }
 .waveform-lane input { opacity: .01; cursor: ew-resize; touch-action: pan-y }
 .waveform-lane:focus-within { outline: 2px solid var(--focus); outline-offset: 1px }
-.waveform-track .playhead { inset-block: 0 }
 .waveform-status { color: var(--muted); font-size: 11px; pointer-events: none }
 .waveform-retry { position: relative; z-index: 3 }
 .dialogue-lane { height: 24px }
@@ -341,7 +340,6 @@ input[type="checkbox"] { accent-color: var(--accent) }
 .lane.zh .clip.flagged { background: var(--review-clip); border-color: var(--review-edge) }
 .clip.selected, .lane.zh .clip.selected, .clip:hover { background: var(--track-selection); border-color: var(--track-selection-edge); z-index: 1 }
 .playhead { position: absolute; top: -5px; bottom: -5px; width: 1px; background: var(--accent); z-index: 2; pointer-events: none }
-.lane.ja .playhead::after { content: ""; position: absolute; top: 0; left: -3px; width: 7px; height: 5px; border-radius: 1px; background: var(--accent) }
 .cue-delete-btn { color: var(--error-ink) }
 .cue-timing { display: grid; gap: 6px; padding: 7px 9px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--ground); font-size: 12px }
 .cue-time-field { display: flex; flex-wrap: wrap; align-items: center; gap: 4px }

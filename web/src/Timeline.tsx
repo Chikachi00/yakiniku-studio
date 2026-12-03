@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { CSSProperties, RefObject } from 'react'
 import { Film } from 'lucide-react'
 import { WaveformTrack } from './WaveformTrack'
 
@@ -23,6 +24,7 @@ export interface TimelineGap {
 export interface TimelineProps {
   readonly projectId: string
   readonly media: string | null
+  readonly mediaRef: RefObject<HTMLMediaElement | null>
   readonly audioOnly: boolean
   readonly start: number
   readonly end: number
@@ -49,6 +51,7 @@ export interface TimelineProps {
 export function Timeline({
   projectId,
   media,
+  mediaRef,
   audioOnly,
   start,
   end,
@@ -72,6 +75,7 @@ export function Timeline({
   onInsertRange,
 }: TimelineProps) {
   const [zoom, setZoom] = useState<1 | 2 | 5>(1)
+  const timeline = useRef<HTMLElement>(null)
   const duration = Math.max(1, end - start)
   const percentage = (ms: number) => Math.min(100, Math.max(0, (ms - start) / duration * 100))
   const marker = percentage(clock)
@@ -90,7 +94,47 @@ export function Timeline({
   const tracks = [{ label: '日文', kind: 'ja' }, { label: '简中', kind: 'zh' }] as const
   const tickSegments = 5 * zoom
 
-  return <section className="timeline" aria-label="字幕时间轴">
+  useEffect(() => {
+    const element = mediaRef.current
+    const track = timeline.current
+    if (!element || !track) return
+    let frame = 0
+    const sync = () => {
+      const progress = Math.min(100, Math.max(0, (element.currentTime * 1000 - start) / duration * 100))
+      track.style.setProperty('--media-position', `${progress}%`)
+    }
+    const stop = () => {
+      cancelAnimationFrame(frame)
+      frame = 0
+      sync()
+    }
+    const tick = () => {
+      sync()
+      frame = element.paused || element.ended ? 0 : requestAnimationFrame(tick)
+    }
+    const play = () => { if (!frame) tick() }
+    element.addEventListener('playing', play)
+    element.addEventListener('pause', stop)
+    element.addEventListener('ended', stop)
+    element.addEventListener('waiting', stop)
+    element.addEventListener('seeking', sync)
+    element.addEventListener('seeked', sync)
+    element.addEventListener('loadedmetadata', sync)
+    if (!element.paused && !element.ended) play()
+    return () => {
+      cancelAnimationFrame(frame)
+      track.style.removeProperty('--media-position')
+      element.removeEventListener('playing', play)
+      element.removeEventListener('pause', stop)
+      element.removeEventListener('ended', stop)
+      element.removeEventListener('waiting', stop)
+      element.removeEventListener('seeking', sync)
+      element.removeEventListener('seeked', sync)
+      element.removeEventListener('loadedmetadata', sync)
+    }
+  }, [duration, media, mediaRef, projectId, start])
+
+  return <section className="timeline" ref={timeline} aria-label="字幕时间轴" style={{ '--cue-position': `${marker}%` } as CSSProperties}>
     <div className="panel-head">
       <h2><Film size={17}/> 时间轴</h2>
       <div className="timeline-tools">
@@ -117,6 +161,7 @@ export function Timeline({
     </div>
     <div className="timeline-scroll">
     <div className="timeline-inner" style={zoom > 1 ? { width: `${zoom * 100}%` } : undefined}>
+      <div className="timeline-playhead-area" aria-hidden="true"><div className="playhead"/></div>
       <div className="axis-name">原片时间</div>
       <div className="axis">
         {Array.from({ length: tickSegments + 1 }, (_, i) => (
@@ -131,7 +176,6 @@ export function Timeline({
         end={end}
         clock={clock}
         clockLabel={formatTime(clock, true)}
-        marker={marker}
         seek={seek}
         format={formatTime}
         drawMode={drawMode}
@@ -150,7 +194,6 @@ export function Timeline({
             style={{ left: `${percentage(hit.start)}%`, width: `${percentage(hit.end) - percentage(hit.start)}%` }}
             title={`${findingLabel(hit.kind)} ${formatTime(hit.start, true)}`} aria-label={`回听${findingLabel(hit.kind)} ${formatTime(hit.start, true)}`}
             tabIndex={-1} onClick={() => review(hit)}/>)}
-          <div className="playhead" style={{ left: `${marker}%` }} aria-hidden="true"/>
         </div>
       </div>}
       {tracks.map((track) => <div className="track" key={track.kind}>
@@ -159,7 +202,6 @@ export function Timeline({
           {cues.filter((cue) => cue[track.kind]).map((cue) => <button key={cue.id} className={`clip ${selected === cue.id ? 'selected' : ''} ${isFlagged(cue) ? 'flagged' : ''}`}
             style={{ left: `${percentage(cue.start)}%`, width: `${percentage(cue.end) - percentage(cue.start)}%` }} title={`${formatTime(cue.start)} ${cue[track.kind]}`}
             aria-label={`${track.label}字幕 ${formatTime(cue.start)}`} tabIndex={-1} onClick={() => focus(cue, true)}/>)}
-          <div className="playhead" style={{ left: `${marker}%` }} />
         </div>
       </div>)}
     </div>

@@ -1,9 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, KeyRound, Keyboard, Maximize2, Moon, PanelLeftClose, PanelLeftOpen, Pause, Pencil, Play, Plus, Redo2, RotateCcw, Save, Search, ShieldCheck, SkipBack, SkipForward, SlidersHorizontal, Sun, Trash2, Type, Undo2, Volume2, VolumeX, X } from 'lucide-react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, KeyRound, Keyboard, Maximize2, Moon, Music2, PanelLeftClose, PanelLeftOpen, Pause, Pencil, Play, Plus, Redo2, RotateCcw, Save, Search, Share2, ShieldCheck, SkipBack, SkipForward, SlidersHorizontal, Sun, Trash2, Type, Undo2, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './styles/tokens.css'
 import './style.css'
 import './styles/v2-studio.css'
+import './styles/desktop-studio.css'
 import { createRoot } from 'react-dom/client'
 import { CaptionOverlay } from './CaptionOverlay'
 import { CaptionSettings, defaultLayout, readLayout, resetPositions, storeLayout } from './CaptionSettings'
@@ -25,11 +26,24 @@ import { ProjectGlossaryPanel } from './ProjectGlossaryPanel'
 import { NewProjectDialog } from './NewProjectDialog'
 import type { ImportSubmitPayload, TranscribeSubmitPayload } from './NewProjectDialog'
 import { Timeline } from './Timeline'
+import { StudioSheet } from './StudioSheet'
+import { SegmentedControl } from './SegmentedControl'
 import { StudioModal, ToastBar } from './StudioModal'
 import type { StudioModalRequest } from './StudioModal'
 import { useStudioPreferences } from './hooks/useStudioPreferences'
 import { useCueHistory } from './hooks/useCueHistory'
 import { measureCue } from './subtitleMetrics'
+
+type ProjectTool = 'episode' | 'glossary' | 'speakerCluster' | 'projectGlossary' | 'timingTools' | 'termDiscovery'
+  | 'lyricsAlign' | 'searchReplace' | 'share' | 'burn'
+
+const projectToolLabels: Record<ProjectTool, string> = {
+  episode: '关联剧集', glossary: '系列词表', speakerCluster: '说话人聚类',
+  projectGlossary: '工程词表', timingTools: '调轴 / 换源', termDiscovery: '术语发现',
+  lyricsAlign: '歌词对齐', searchReplace: '查找替换', share: '分享视频', burn: '硬压成品',
+}
+
+const utilityLabels = { glossary: '术语库', jobs: '任务日志', llm: '模型 API', doctor: '环境自检' }
 
 const MangaWorkbench = lazy(() => import('./MangaWorkbench').then((m) => ({ default: m.MangaWorkbench })))
 const GlossaryLibrary = lazy(() => import('./GlossaryLibrary').then((m) => ({ default: m.GlossaryLibrary })))
@@ -133,10 +147,8 @@ function App() {
   const [mangaDraftPending, setMangaDraftPending] = useState(false)
   const [library, setLibrary] = useState<Library>({ projects: [], videos: [], jobs: [] })
   const [seriesFilter, setSeriesFilter] = useState('')
-  const [episodeOpen, setEpisodeOpen] = useState(false)
-  const [glossaryOpen, setGlossaryOpen] = useState(false)
-  const [shareOpen, setShareOpen] = useState(false)
-  const [burnOpen, setBurnOpen] = useState(false)
+  const [projectTool, setProjectTool] = useState<ProjectTool | null>(null)
+  const [projectToolCollapsed, setProjectToolCollapsed] = useState(false)
   const [project, setProject] = useState<Project>()
   const [selected, setSelected] = useState('')
   const [clock, setClock] = useState(0)
@@ -163,12 +175,6 @@ function App() {
   const [volume, setVolume] = useState(100)
   const [touchVolumeOpen, setTouchVolumeOpen] = useState(false)
   const [overlay, setOverlay] = useState(true)
-  const [speakerClusterOpen, setSpeakerClusterOpen] = useState(false)
-  const [searchReplaceOpen, setSearchReplaceOpen] = useState(false)
-  const [termDiscoveryOpen, setTermDiscoveryOpen] = useState(false)
-  const [lyricsAlignOpen, setLyricsAlignOpen] = useState(false)
-  const [projectGlossaryOpen, setProjectGlossaryOpen] = useState(false)
-  const [timingToolsOpen, setTimingToolsOpen] = useState(false)
   const [captionPresets, setCaptionPresets] = useState<CaptionPreset[]>([])
   const [showWaveform, setShowWaveform] = useState(true)
   const [drawCueMode, setDrawCueMode] = useState(false)
@@ -228,14 +234,7 @@ function App() {
 
   function load(data: Project, selectedId?: string) {
     setProject(data)
-    setEpisodeOpen(false)
-    setGlossaryOpen(false)
-    setShareOpen(false)
-    setBurnOpen(false)
-    setSpeakerClusterOpen(false)
-    setSearchReplaceOpen(false)
-    setTermDiscoveryOpen(false)
-    setLyricsAlignOpen(false)
+    setProjectTool(null)
     setDrawCueMode(false)
     setCaptionDraft((current) => current?.project === data.id ? current : {
       project: data.id, layout: readLayout(data.id, data.caption_layout, data.audio_only),
@@ -913,8 +912,7 @@ function App() {
       })
       setLibrary((current) => ({ ...current, radio: updated }))
       if (seriesFilter) setSeriesFilter(updated.episodes[project.id]?.series_id || 'unassigned')
-      setEpisodeOpen(false)
-      setGlossaryOpen(false)
+      setProjectTool((current) => current === 'episode' || current === 'glossary' ? null : current)
       setStatus(value ? '分集已保存' : '已取消分集归属')
       void refreshTermHints(project.id)
     } catch (error) {
@@ -1047,6 +1045,22 @@ function App() {
     }
   }
 
+  function selectProjectTool(tool: ProjectTool) {
+    setUtilityDrawer('none')
+    setProjectToolCollapsed(false)
+    setProjectTool((current) => current === tool ? null : tool)
+  }
+
+  function closeProjectTool() {
+    setProjectTool(null)
+    restoreTriggerFocus()
+  }
+
+  function closeUtilityDrawer() {
+    setUtilityDrawer('none')
+    restoreTriggerFocus()
+  }
+
   const shortcutActions = useRef({
     active: false,
     dismissTopLayer: () => false as boolean,
@@ -1061,28 +1075,15 @@ function App() {
   shortcutActions.current = {
     active: workspace === 'subtitle' && Boolean(project) && !review && !splitInfo,
     dismissTopLayer: () => {
-      const openDetails = document.querySelector<HTMLDetailsElement>('details.export[open]')
+      const openDetails = document.querySelector<HTMLDetailsElement>('.top details[open]')
       if (openDetails) {
         openDetails.removeAttribute('open')
         const summary = openDetails.querySelector<HTMLElement>('summary')
         if (summary) requestAnimationFrame(() => summary.focus())
         return true
       }
-      if (utilityDrawer !== 'none') {
-        setUtilityDrawer('none')
-        restoreTriggerFocus()
-        return true
-      }
-      if (searchReplaceOpen) { setSearchReplaceOpen(false); restoreTriggerFocus(); return true }
-      if (termDiscoveryOpen) { setTermDiscoveryOpen(false); restoreTriggerFocus(); return true }
-      if (lyricsAlignOpen) { setLyricsAlignOpen(false); restoreTriggerFocus(); return true }
-      if (projectGlossaryOpen) { setProjectGlossaryOpen(false); restoreTriggerFocus(); return true }
-      if (timingToolsOpen) { setTimingToolsOpen(false); restoreTriggerFocus(); return true }
-      if (burnOpen) { setBurnOpen(false); restoreTriggerFocus(); return true }
-      if (shareOpen) { setShareOpen(false); restoreTriggerFocus(); return true }
-      if (speakerClusterOpen) { setSpeakerClusterOpen(false); restoreTriggerFocus(); return true }
-      if (glossaryOpen) { setGlossaryOpen(false); restoreTriggerFocus(); return true }
-      if (episodeOpen) { setEpisodeOpen(false); restoreTriggerFocus(); return true }
+      if (utilityDrawer !== 'none') { closeUtilityDrawer(); return true }
+      if (projectTool) { closeProjectTool(); return true }
       return false
     },
     save: () => {
@@ -1147,7 +1148,10 @@ function App() {
       if (key === 'j') { event.preventDefault(); actions.move(1); return }
       if (key === 'k') { event.preventDefault(); actions.move(-1); return }
       if (key === 'r') { event.preventDefault(); actions.replay(); return }
-      if (event.code === 'Space') { event.preventDefault(); actions.togglePlay() }
+      if (event.code === 'Space' && !target?.closest('button, summary, a, [role="button"]')) {
+        event.preventDefault()
+        actions.togglePlay()
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -1173,6 +1177,7 @@ function App() {
       if (!ok) return
     }
     setMangaDraftPending(false)
+    setProjectTool(null)
     setWorkspace(next)
     window.history.replaceState(null, '', next === 'manga' ? '#manga' : '#subtitle')
   }
@@ -1190,58 +1195,184 @@ function App() {
   }
 
   const pendingJobsCount = library.jobs.length
+  const episodeOpen = projectTool === 'episode'
+  const glossaryOpen = projectTool === 'glossary'
+  const speakerClusterOpen = projectTool === 'speakerCluster'
+  const projectGlossaryOpen = projectTool === 'projectGlossary'
+  const timingToolsOpen = projectTool === 'timingTools'
+  const termDiscoveryOpen = projectTool === 'termDiscovery'
+  const lyricsAlignOpen = projectTool === 'lyricsAlign'
+  const searchReplaceOpen = projectTool === 'searchReplace'
+  const shareOpen = projectTool === 'share'
+  const burnOpen = projectTool === 'burn'
 
-  return <div className="app">
+  const projectToolbar = project && workspace === 'subtitle' ?
+    <div className="studio-project-bar">
+      <div className="heading">
+        <div className="heading-row">
+          <h1 title={project.title || episode?.title || titleOf(project.name)}>{project.title || episode?.title || titleOf(project.name)}</h1>
+          {!project.audio_only && <button
+            type="button"
+            className={`mini scene-badge ${project.scene === 'live' ? 'live' : ''}`}
+            title="点击切换视频场景模式（生放送/综艺 ↔ Live 演出）"
+            disabled={busy || projectLocked}
+            onClick={async () => {
+              const nextScene = project.scene === 'live' ? 'livestream' : 'live'
+              setBusy(true)
+              setError('')
+              try {
+                const updated = await api<Summary>(`/api/projects/${project.id}`, 'PATCH', { scene: nextScene })
+                setProject((curr) => curr?.id === project.id ? { ...curr, scene: updated.scene } : curr)
+                setLibrary((curr) => ({
+                  ...curr,
+                  projects: curr.projects.map((item) => item.id === project.id ? { ...item, scene: updated.scene } : item),
+                }))
+                void refreshTermHints(project.id)
+                setStatus(nextScene === 'live' ? '已切换为 Live 演出模式（自动启用 Live 词库与双轨翻译风格）' : '已切换为生放送 / 综艺模式')
+              } catch (e) { setError((e as Error).message) }
+              finally { setBusy(false) }
+            }}
+          >{project.scene === 'live' ? '♪ Live 演出' : '生放送 / 综艺'}</button>}
+          <button type="button" className="icon" title="重命名工程" aria-label="重命名工程" disabled={busy || projectLocked}
+            onClick={() => void renameCurrentProject()}><Pencil size={14}/></button>
+          <button type="button" className="icon cue-delete-btn" title="删除工程" aria-label="删除工程" disabled={busy || projectLocked}
+            onClick={() => void deleteCurrentProject()}><Trash2 size={14}/></button>
+        </div>
+      </div>
+      <div className="actions">
+        {(() => {
+          const openToolsCount = [
+            project.audio_only && episodeOpen,
+            Boolean(episode) && glossaryOpen,
+            project.audio_only && Boolean(project.media) && speakerClusterOpen,
+            projectGlossaryOpen,
+            timingToolsOpen,
+            termDiscoveryOpen,
+          ].filter(Boolean).length
+          const closeMenu = (e: { currentTarget: HTMLButtonElement }) => {
+            const details = e.currentTarget.closest('details')
+            const summary = details?.querySelector<HTMLElement>('summary')
+            if (summary) rememberTrigger(summary)
+            details?.removeAttribute('open')
+          }
+          return <details className="export tools-menu">
+            <summary className={openToolsCount > 0 ? 'secondary active' : 'secondary'}>
+              <SlidersHorizontal size={15}/> 工程工具{openToolsCount > 0 ? <span className="tools-badge">{openToolsCount}</span> : null} <ChevronDown size={14}/>
+            </summary>
+            <div className="export-menu tools-dropdown" role="group" aria-label="工程辅助工具">
+              {project.audio_only && <button type="button" className={episodeOpen ? 'active' : undefined} aria-pressed={episodeOpen} disabled={busy || projectLocked}
+                onClick={(e) => { closeMenu(e); selectProjectTool('episode') }}>
+                <span>分集设置</span>{episodeOpen && <Check size={13}/>}
+              </button>}
+              {episode && <button type="button" className={glossaryOpen ? 'active' : undefined} aria-pressed={glossaryOpen} disabled={busy || projectLocked}
+                onClick={(e) => { closeMenu(e); selectProjectTool('glossary') }}>
+                <span>系列词表</span>{glossaryOpen && <Check size={13}/>}
+              </button>}
+              {project.audio_only && project.media && <button type="button" className={speakerClusterOpen ? 'active' : undefined} aria-pressed={speakerClusterOpen} disabled={busy || projectLocked}
+                onClick={(e) => { closeMenu(e); selectProjectTool('speakerCluster') }}>
+                <span>角色分组</span>{speakerClusterOpen && <Check size={13}/>}
+              </button>}
+              <button type="button" className={projectGlossaryOpen ? 'active' : undefined} aria-pressed={projectGlossaryOpen} disabled={busy || projectLocked}
+                onClick={(e) => { closeMenu(e); selectProjectTool('projectGlossary') }}>
+                <span>工程词库{(project.glossary_ids?.length ?? 0) > 0 ? `（${project.glossary_ids?.length}）` : ''}</span>{projectGlossaryOpen && <Check size={13}/>}
+              </button>
+              <button type="button" className={timingToolsOpen ? 'active' : undefined} aria-pressed={timingToolsOpen} disabled={busy || projectLocked}
+                onClick={(e) => { closeMenu(e); selectProjectTool('timingTools') }}>
+                <span>调轴 / 换源</span>{timingToolsOpen && <Check size={13}/>}
+              </button>
+              <button type="button" className={termDiscoveryOpen ? 'active' : undefined} aria-pressed={termDiscoveryOpen} disabled={busy || projectLocked}
+                onClick={(e) => { closeMenu(e); selectProjectTool('termDiscovery') }}>
+                <span>提取专名</span>{termDiscoveryOpen && <Check size={13}/>}
+              </button>
+            </div>
+          </details>
+        })()}
+        {!project.audio_only && <button className={lyricsAlignOpen ? 'secondary compact-action active' : 'secondary compact-action'} type="button"
+          aria-expanded={lyricsAlignOpen} aria-label="歌词对齐" title="歌词对齐"
+          disabled={busy || projectLocked} onClick={(e) => { rememberTrigger(e.currentTarget); selectProjectTool('lyricsAlign') }}><Music2 size={15}/><span>歌词对齐</span></button>}
+        <button className={searchReplaceOpen ? 'secondary compact-action active' : 'secondary compact-action'} type="button"
+          aria-expanded={searchReplaceOpen} aria-label="查找替换" title="查找替换"
+          disabled={busy || projectLocked} onClick={(e) => { rememberTrigger(e.currentTarget); selectProjectTool('searchReplace') }}><Search size={15}/><span>查找替换</span></button>
+        {project.audio_only && project.media && <button className={shareOpen ? 'secondary compact-action active' : 'secondary compact-action'} type="button"
+          aria-expanded={shareOpen} aria-label="分享视频" title="分享视频"
+          disabled={busy || projectLocked} onClick={async (e) => {
+            rememberTrigger(e.currentTarget)
+            if (shareOpen) { closeProjectTool(); return }
+            setBusy(true)
+            try { if (await save()) selectProjectTool('share') }
+            finally { setBusy(false) }
+          }}><Share2 size={15}/><span>分享视频</span></button>}
+        {!project.audio_only && project.media && <button className={burnOpen ? 'secondary compact-action active' : 'secondary compact-action'} type="button"
+          aria-expanded={burnOpen} aria-label="硬压成品" title="硬压成品"
+          disabled={busy || projectLocked} onClick={async (e) => {
+            rememberTrigger(e.currentTarget)
+            if (burnOpen) { closeProjectTool(); return }
+            setBusy(true)
+            try { if (await save()) selectProjectTool('burn') }
+            finally { setBusy(false) }
+          }}><Film size={15}/><span>硬压成品</span></button>}
+        <button className="secondary save-action" aria-label="保存" title="保存" disabled={!dirty.length || busy || projectLocked}
+          onClick={async () => { setBusy(true); await save(); setBusy(false) }}><Save size={16}/><span>保存</span></button>
+        <details className="export"><summary className="primary"><Download size={16}/> 导出字幕 <ChevronDown size={14}/></summary>
+          <div className="export-menu">{[['ja-zh.srt', '日中双语 SRT'], ['ja-zh.ass', '当前样式 ASS'], ['ja.srt', '日文 SRT'], ['zh-Hans.srt', '简中 SRT']].map(([file, label]) =>
+            <button key={file} disabled={busy || projectLocked} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void download(file) }}>{label}</button>)}</div>
+        </details>
+      </div>
+    </div> : null
+
+  return <div className={workspace === 'subtitle' ? 'app subtitle-studio' : 'app'}>
     <header className="top">
       <div className="brand"><span className="brandmark"><Clapperboard size={20} strokeWidth={2.1}/></span><strong>烤肉工坊</strong></div>
-      <nav className="workspace-switch" aria-label="工作台切换">
-        <button type="button" className={workspace === 'subtitle' ? 'on' : ''} aria-current={workspace === 'subtitle' ? 'page' : undefined} onClick={() => switchWorkspace('subtitle')}>字幕工作台</button>
-        <button type="button" className={workspace === 'manga' ? 'on' : ''} aria-current={workspace === 'manga' ? 'page' : undefined} onClick={() => switchWorkspace('manga')}>漫画工作台</button>
-      </nav>
-      <div className="crumb"><ChevronRight size={14}/> {workspace === 'manga' ? '漫画校对工作台' : '字幕工作台'}</div>
+      <SegmentedControl as="nav" className="workspace-switch" label="工作台切换" active={workspace}>
+        <button type="button" data-option="subtitle" className={workspace === 'subtitle' ? 'on' : ''} aria-current={workspace === 'subtitle' ? 'page' : undefined} onClick={() => switchWorkspace('subtitle')}>字幕工作台</button>
+        <button type="button" data-option="manga" className={workspace === 'manga' ? 'on' : ''} aria-current={workspace === 'manga' ? 'page' : undefined} onClick={() => switchWorkspace('manga')}>漫画工作台</button>
+      </SegmentedControl>
+      {projectToolbar}
+      {workspace === 'manga' && <div className="crumb"><ChevronRight size={14}/> 漫画校对工作台</div>}
       <div className="top-tools">
-        <button type="button" className={utilityDrawer === 'glossary' ? 'top-tool on' : 'top-tool'}
-          aria-expanded={utilityDrawer === 'glossary'}
-          onClick={(e) => { rememberTrigger(e.currentTarget); setUtilityDrawer((cur) => cur === 'glossary' ? 'none' : 'glossary') }}>
-          <BookMarked size={14}/> 术语库{sharedGlossaries.length > 0 && <span>{sharedGlossaries.length}</span>}
-        </button>
-        <button type="button" className={utilityDrawer === 'jobs' ? 'top-tool on' : 'top-tool'}
-          aria-expanded={utilityDrawer === 'jobs'}
-          onClick={(e) => { rememberTrigger(e.currentTarget); setUtilityDrawer((cur) => cur === 'jobs' ? 'none' : 'jobs') }}>
-          <Activity size={14}/> 任务日志{pendingJobsCount > 0 && <span>{pendingJobsCount}</span>}
-        </button>
-        <button type="button" className={utilityDrawer === 'llm' ? 'top-tool on' : 'top-tool'}
-          aria-expanded={utilityDrawer === 'llm'}
-          onClick={(e) => { rememberTrigger(e.currentTarget); setUtilityDrawer((cur) => cur === 'llm' ? 'none' : 'llm') }}>
-          <KeyRound size={14}/> 模型 API{library.cloud_translation && <span>已连</span>}
-        </button>
-        <button type="button" className={utilityDrawer === 'doctor' ? 'top-tool on' : 'top-tool'}
-          aria-expanded={utilityDrawer === 'doctor'}
-          onClick={(e) => { rememberTrigger(e.currentTarget); setUtilityDrawer((cur) => cur === 'doctor' ? 'none' : 'doctor') }}>
-          <ShieldCheck size={14}/> 环境自检
-        </button>
+        <details className="studio-utilities">
+          <summary aria-label="工作区工具" title="工作区工具"><SlidersHorizontal size={15}/><ChevronDown size={11}/></summary>
+          <div className="export-menu" role="group" aria-label="工作区工具">
+            {(Object.entries(utilityLabels) as [keyof typeof utilityLabels, string][]).map(([key, label]) => {
+              const Icon = { glossary: BookMarked, jobs: Activity, llm: KeyRound, doctor: ShieldCheck }[key]
+              const badge = key === 'glossary' ? sharedGlossaries.length || null
+                : key === 'jobs' ? pendingJobsCount || null
+                : key === 'llm' && library.cloud_translation ? '已连' : null
+              return <button key={key} type="button" aria-expanded={utilityDrawer === key}
+                onClick={(e) => {
+                  const menu = e.currentTarget.closest('details')
+                  rememberTrigger(menu?.querySelector('summary'))
+                  menu?.removeAttribute('open')
+                  setProjectTool(null)
+                  setUtilityDrawer((current) => current === key ? 'none' : key)
+                }}><Icon size={14}/> {label} {badge && <span>{badge}</span>}</button>
+            })}
+          </div>
+        </details>
         <button type="button" className={theme === 'dark' ? 'top-tool on' : 'top-tool'}
           aria-pressed={theme === 'dark'}
-          title={theme === 'dark' ? '切换暖纸日间模式' : '切换深梅夜间模式'}
+          title={theme === 'dark' ? '切换云母日间模式' : '切换黑曜石夜间模式'}
           onClick={() => setTheme((cur) => cur === 'dark' ? 'light' : 'dark')}>
           {theme === 'dark' ? <Sun size={14}/> : <Moon size={14}/>} {theme === 'dark' ? '日间' : '夜间'}
         </button>
       </div>
       <div className="mode"><i/> 本地工作区</div>
     </header>
+    {utilityDrawer !== 'none' && <StudioSheet key={utilityDrawer} title={utilityLabels[utilityDrawer]}
+      wide={utilityDrawer === 'glossary' || utilityDrawer === 'jobs'} onClose={closeUtilityDrawer}>
     <Suspense fallback={panelSkeleton}>
       {utilityDrawer === 'llm' && <LlmSettingsDrawer
-        onClose={() => setUtilityDrawer('none')}
+        onClose={closeUtilityDrawer}
         onChanged={(cfg) => setLibrary((curr) => ({ ...curr, cloud_translation: cfg.configured, cloud_model: cfg.configured ? cfg.model : '' }))}/>}
-      {utilityDrawer === 'doctor' && <EnvDoctorPanel onClose={() => setUtilityDrawer('none')}/>}
+      {utilityDrawer === 'doctor' && <EnvDoctorPanel onClose={closeUtilityDrawer}/>}
       {utilityDrawer === 'glossary' && <GlossaryLibrary
-        onClose={() => setUtilityDrawer('none')}
+        onClose={closeUtilityDrawer}
         onChanged={(next) => {
           setSharedGlossaries(next)
           if (project) void refreshTermHints(project.id)
         }}/>}
       {utilityDrawer === 'jobs' && <JobsPanel
-        onClose={() => setUtilityDrawer('none')}
+        onClose={closeUtilityDrawer}
         onRetrySubtitle={(id) => void retryJobById(id)}
         onOpenProject={(kind, projectId) => {
           setUtilityDrawer('none')
@@ -1254,6 +1385,7 @@ function App() {
           }
         }}/>}
     </Suspense>
+    </StudioSheet>}
     {workspace === 'manga' ? <Suspense fallback={panelSkeleton}><MangaWorkbench
       onDraftPendingChange={setMangaDraftPending}
       sharedGlossaries={sharedGlossaries}
@@ -1321,7 +1453,8 @@ function App() {
           <strong>{library.videos.length} 个文件</strong>
         </div>
       </aside>
-      <main>
+      <main className="studio-main">
+        {(job || error) && <div className="studio-notices">
         {job && <div className={`job ${job.state}`} role="status">
           <span><strong>{job.label}</strong>{job.error && <small>{job.error}</small>}</span>
           {job.state === 'running' ? <progress value={job.completed} max={job.total} aria-label="已完成阶段"/> : <>
@@ -1331,120 +1464,16 @@ function App() {
           </>}
         </div>}
         {error && <div className="error" role="alert"><CircleAlert size={17}/><span>{error}</span><button className="icon" aria-label="关闭错误提示" onClick={() => setError('')}><X size={16}/></button></div>}
+        </div>}
         {!project ? <section className="emptyWorkspace"><FileVideo size={37}/><h1>{loading ? '正在打开工作台' : '开始制作字幕'}</h1>
           {!loading && <button className="primary" onClick={() => dialog.current?.showModal()}><Plus size={16}/> 新建工程</button>}</section> :
           <>
-            <div className="head">
-              <div className="heading">
-                <div className="heading-row">
-                  <h1>{project.title || episode?.title || titleOf(project.name)}</h1>
-                  {!project.audio_only && <button
-                    type="button"
-                    className={`mini scene-badge ${project.scene === 'live' ? 'live' : ''}`}
-                    title="点击切换视频场景模式（生放送/综艺 ↔ Live 演出）"
-                    disabled={busy || projectLocked}
-                    onClick={async () => {
-                      const nextScene = project.scene === 'live' ? 'livestream' : 'live'
-                      setBusy(true)
-                      setError('')
-                      try {
-                        const updated = await api<Summary>(`/api/projects/${project.id}`, 'PATCH', { scene: nextScene })
-                        setProject((curr) => curr?.id === project.id ? { ...curr, scene: updated.scene } : curr)
-                        setLibrary((curr) => ({
-                          ...curr,
-                          projects: curr.projects.map((item) => item.id === project.id ? { ...item, scene: updated.scene } : item),
-                        }))
-                        void refreshTermHints(project.id)
-                        setStatus(nextScene === 'live' ? '已切换为 Live 演出模式（自动启用 Live 词库与双轨翻译风格）' : '已切换为生放送 / 综艺模式')
-                      } catch (e) { setError((e as Error).message) }
-                      finally { setBusy(false) }
-                    }}
-                  >{project.scene === 'live' ? '♪ Live 演出' : '生放送 / 综艺'}</button>}
-                  <button type="button" className="icon" title="重命名工程" aria-label="重命名工程" disabled={busy || projectLocked}
-                    onClick={() => void renameCurrentProject()}><Pencil size={14}/></button>
-                  <button type="button" className="icon cue-delete-btn" title="删除工程" aria-label="删除工程" disabled={busy || projectLocked}
-                    onClick={() => void deleteCurrentProject()}><Trash2 size={14}/></button>
-                </div>
-                {episode && <p className="episode-line"><span>{radio.series[episode.series_id]}</span> <span>第 {episode.number} 集</span></p>}
-                <div className="meta"><span>{time(project.start)} 至 {time(project.end)}</span><span className="dot"/><span>日语 / 简体中文</span><span className="dot"/><span>{project.cues.length} 条字幕</span></div>
-              </div>
-              <div className="actions">
-                {(() => {
-                  const openToolsCount = [
-                    project.audio_only && episodeOpen,
-                    Boolean(episode) && glossaryOpen,
-                    project.audio_only && Boolean(project.media) && speakerClusterOpen,
-                    projectGlossaryOpen,
-                    timingToolsOpen,
-                    termDiscoveryOpen,
-                  ].filter(Boolean).length
-                  const closeMenu = (e: { currentTarget: HTMLButtonElement }) => {
-                    const details = e.currentTarget.closest('details')
-                    const summary = details?.querySelector<HTMLElement>('summary')
-                    if (summary) rememberTrigger(summary)
-                    details?.removeAttribute('open')
-                  }
-                  return <details className="export tools-menu">
-                    <summary className={openToolsCount > 0 ? 'secondary active' : 'secondary'}>
-                      <SlidersHorizontal size={15}/> 工程工具{openToolsCount > 0 ? <span className="tools-badge">{openToolsCount}</span> : null} <ChevronDown size={14}/>
-                    </summary>
-                    <div className="export-menu tools-dropdown" role="group" aria-label="工程辅助工具">
-                      {project.audio_only && <button type="button" className={episodeOpen ? 'active' : undefined} aria-pressed={episodeOpen} disabled={busy || projectLocked}
-                        onClick={(e) => { closeMenu(e); setGlossaryOpen(false); setEpisodeOpen((current) => !current) }}>
-                        <span>分集设置</span>{episodeOpen && <Check size={13}/>}
-                      </button>}
-                      {episode && <button type="button" className={glossaryOpen ? 'active' : undefined} aria-pressed={glossaryOpen} disabled={busy || projectLocked}
-                        onClick={(e) => { closeMenu(e); setEpisodeOpen(false); setGlossaryOpen((current) => !current) }}>
-                        <span>系列词表</span>{glossaryOpen && <Check size={13}/>}
-                      </button>}
-                      {project.audio_only && project.media && <button type="button" className={speakerClusterOpen ? 'active' : undefined} aria-pressed={speakerClusterOpen} disabled={busy || projectLocked}
-                        onClick={(e) => { closeMenu(e); setSpeakerClusterOpen((current) => !current) }}>
-                        <span>角色分组</span>{speakerClusterOpen && <Check size={13}/>}
-                      </button>}
-                      <button type="button" className={projectGlossaryOpen ? 'active' : undefined} aria-pressed={projectGlossaryOpen} disabled={busy || projectLocked}
-                        onClick={(e) => { closeMenu(e); setProjectGlossaryOpen((current) => !current) }}>
-                        <span>工程词库{(project.glossary_ids?.length ?? 0) > 0 ? `（${project.glossary_ids?.length}）` : ''}</span>{projectGlossaryOpen && <Check size={13}/>}
-                      </button>
-                      <button type="button" className={timingToolsOpen ? 'active' : undefined} aria-pressed={timingToolsOpen} disabled={busy || projectLocked}
-                        onClick={(e) => { closeMenu(e); setTimingToolsOpen((current) => !current) }}>
-                        <span>调轴 / 换源</span>{timingToolsOpen && <Check size={13}/>}
-                      </button>
-                      <button type="button" className={termDiscoveryOpen ? 'active' : undefined} aria-pressed={termDiscoveryOpen} disabled={busy || projectLocked}
-                        onClick={(e) => { closeMenu(e); setTermDiscoveryOpen((current) => !current) }}>
-                        <span>提取专名</span>{termDiscoveryOpen && <Check size={13}/>}
-                      </button>
-                    </div>
-                  </details>
-                })()}
-                {!project.audio_only && <button className={lyricsAlignOpen ? 'secondary active' : project.scene === 'live' ? 'secondary live-btn' : 'secondary'} type="button" aria-expanded={lyricsAlignOpen}
-                  disabled={busy || projectLocked} onClick={(e) => { rememberTrigger(e.currentTarget); setLyricsAlignOpen((current) => !current) }}>歌词对齐</button>}
-                <button className={searchReplaceOpen ? 'secondary active' : 'secondary'} type="button" aria-expanded={searchReplaceOpen}
-                  disabled={busy || projectLocked} onClick={(e) => { rememberTrigger(e.currentTarget); setSearchReplaceOpen((current) => !current) }}>查找替换</button>
-                {project.audio_only && project.media && <button className={shareOpen ? 'secondary active' : 'secondary'} type="button" aria-expanded={shareOpen}
-                  disabled={busy || projectLocked} onClick={async (e) => {
-                    rememberTrigger(e.currentTarget)
-                    if (shareOpen) { setShareOpen(false); return }
-                    setBusy(true)
-                    try { if (await save()) setShareOpen(true) }
-                    finally { setBusy(false) }
-                  }}>分享视频</button>}
-                {!project.audio_only && project.media && <button className={burnOpen ? 'secondary active' : 'secondary'} type="button" aria-expanded={burnOpen}
-                  disabled={busy || projectLocked} onClick={async (e) => {
-                    rememberTrigger(e.currentTarget)
-                    if (burnOpen) { setBurnOpen(false); return }
-                    setBusy(true)
-                    try { if (await save()) setBurnOpen(true) }
-                    finally { setBusy(false) }
-                  }}>硬压成品</button>}
-                <button className="secondary" disabled={!dirty.length || busy || projectLocked} onClick={async () => { setBusy(true); await save(); setBusy(false) }}><Save size={16}/><span>保存</span></button>
-                <details className="export"><summary className="primary"><Download size={16}/> 导出字幕 <ChevronDown size={14}/></summary>
-                  <div className="export-menu">{[['ja-zh.srt', '日中双语 SRT'], ['ja-zh.ass', '当前样式 ASS'], ['ja.srt', '日文 SRT'], ['zh-Hans.srt', '简中 SRT']].map(([file, label]) =>
-                    <button key={file} disabled={busy || projectLocked} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void download(file) }}>{label}</button>)}</div>
-                </details>
-              </div>
-            </div>
+            {projectTool && <StudioSheet key={projectTool} title={projectToolLabels[projectTool]}
+              wide={shareOpen || burnOpen || searchReplaceOpen || lyricsAlignOpen}
+              collapsed={projectToolCollapsed} onToggle={() => setProjectToolCollapsed((current) => !current)}
+              onClose={closeProjectTool}>
             {episodeOpen && <EpisodeEditor key={project.id} series={radio.series} episode={episode}
-              close={() => setEpisodeOpen(false)} save={saveEpisode}/>}
+              close={closeProjectTool} save={saveEpisode}/>}
             {glossaryOpen && episode && <SeriesGlossary key={episode.series_id} series={episode.series_id}
               title={radio.series[episode.series_id]} onSaved={() => void refreshTermHints(project.id)}/>}
             <Suspense fallback={panelSkeleton}>
@@ -1482,15 +1511,16 @@ function App() {
                 }
                 return changedIds.length
               }}
-              onClose={() => setSpeakerClusterOpen(false)}
+              onClose={closeProjectTool}
             />}
             {shareOpen && <ShareVideo key={project.id} projectId={project.id} start={project.start} end={project.end}
               clock={clock} revision={project.revision} layout={caption} format={time}
               onChangeLayout={changeCaption}
               openCaptionSettings={() => {
+                setProjectToolCollapsed(true)
                 setCaptionOpen(true)
                 setOverlay(true)
-                window.requestAnimationFrame(() => document.getElementById('caption-settings')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+                window.requestAnimationFrame(() => document.getElementById('caption-settings')?.querySelector<HTMLElement>('button')?.focus())
               }}
               listen={(first, last) => void previewWindow(first, last)}
               saveSubtitles={async () => {
@@ -1504,9 +1534,10 @@ function App() {
               clock={clock} layout={caption} format={time}
               onChangeLayout={changeCaption}
               openCaptionSettings={() => {
+                setProjectToolCollapsed(true)
                 setCaptionOpen(true)
                 setOverlay(true)
-                window.requestAnimationFrame(() => document.getElementById('caption-settings')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+                window.requestAnimationFrame(() => document.getElementById('caption-settings')?.querySelector<HTMLElement>('button')?.focus())
               }}
               previewRange={(first, last) => void previewWindow(first, last)}
               saveSubtitles={async () => {
@@ -1523,7 +1554,7 @@ function App() {
               videos={library.videos}
               busy={busy || projectLocked}
               formatTitle={titleOf}
-              onClose={() => setTimingToolsOpen(false)}
+              onClose={closeProjectTool}
               onShiftTiming={async (offsetMs, scope) => {
                 setBusy(true)
                 setError('')
@@ -1567,7 +1598,7 @@ function App() {
               sharedGlossaries={sharedGlossaries}
               busy={busy || projectLocked}
               onManageGlossaries={() => setUtilityDrawer('glossary')}
-              onClose={() => setProjectGlossaryOpen(false)}
+              onClose={closeProjectTool}
               onUpdateGlossaries={async (nextIds) => {
                 setBusy(true)
                 setError('')
@@ -1719,7 +1750,7 @@ function App() {
                 } catch (e) { setError((e as Error).message) }
                 finally { setBusy(false) }
               }}
-              onClose={() => setLyricsAlignOpen(false)}
+              onClose={closeProjectTool}
             />}
             {termDiscoveryOpen && <TermDiscoveryPanel
               mode="subtitle"
@@ -1769,7 +1800,7 @@ function App() {
                 } catch (e) { setError((e as Error).message) }
                 finally { setBusy(false) }
               }}
-              onClose={() => setTermDiscoveryOpen(false)}
+              onClose={closeProjectTool}
             />}
             {searchReplaceOpen && <SubtitleSearchReplace
               key={`search-${project.id}`}
@@ -1785,9 +1816,10 @@ function App() {
               }}
               onApply={(updates, options) => applyBatchReplace(updates, options)}
               onRetranslate={(ids, provider) => runPartialRetranslate(ids, provider)}
-              onClose={() => setSearchReplaceOpen(false)}
+              onClose={closeProjectTool}
             />}
             </Suspense>
+            </StudioSheet>}
             <div
               ref={workgridRef}
               className={`workgrid ${splitDragging ? 'resizing' : ''}`}
@@ -1898,10 +1930,12 @@ function App() {
               />
               <section className="inspector" aria-label={captionOpen ? '字幕样式与应援色' : '字幕审校'}>
                 <div className="panel-head inspector-head">
-                  <div className="inspector-mode-tabs" role="tablist" aria-label="检视器模式">
+                  <SegmentedControl className="inspector-mode-tabs" role="tablist" label="检视器模式" active={captionOpen ? 'style' : 'review'}>
                     <button
                       type="button"
                       role="tab"
+                      data-option="review"
+                      tabIndex={captionOpen ? -1 : 0}
                       aria-selected={!captionOpen}
                       className={!captionOpen ? 'inspector-mode-tab on' : 'inspector-mode-tab'}
                       onClick={() => setCaptionOpen(false)}
@@ -1911,13 +1945,15 @@ function App() {
                     <button
                       type="button"
                       role="tab"
+                      data-option="style"
+                      tabIndex={captionOpen ? 0 : -1}
                       aria-selected={captionOpen}
                       className={captionOpen ? 'inspector-mode-tab on' : 'inspector-mode-tab'}
                       onClick={() => { setCaptionOpen(true); setOverlay(true) }}
                     >
                       <Type size={15}/> 字幕样式{Object.keys(caption.speaker_colors ?? {}).length > 0 ? ` · ${Object.keys(caption.speaker_colors ?? {}).length}色` : ''}
                     </button>
-                  </div>
+                  </SegmentedControl>
                   {!captionOpen && <div className="inspector-head-right">
                     <button type="button" className="mini" disabled={!undoStack.length || busy || projectLocked}
                       title="撤销编辑（非输入焦点时可按 Ctrl+Z）" onClick={() => undoEdit()}><Undo2 size={12}/> 撤销</button>
@@ -1968,7 +2004,7 @@ function App() {
                   <span><kbd>Space</kbd> 播放/暂停</span>
                 </div>}
                 <div className="inspector-body">
-                  <div className="tabs" role="group" aria-label="字幕过滤">
+                  <SegmentedControl className="tabs" role="group" label="字幕过滤" active={view}>
                     {([
                       ['all', '全部字幕'],
                       ['flagged', '待复核'],
@@ -1978,13 +2014,13 @@ function App() {
                         : []),
                       ['gaps', project.audio_only ? '对白疑点' : '漏句候选'],
                     ] as const).map(([key, label]) =>
-                      <button key={key} className={view === key ? 'on' : ''} aria-pressed={view === key} onClick={() => { setView(key); setEditing(false); setSplitInfo(undefined); list.current?.scrollTo(0, 0) }}>
+                      <button key={key} data-option={key} className={view === key ? 'on' : ''} aria-pressed={view === key} onClick={() => { setView(key); setEditing(false); setSplitInfo(undefined); list.current?.scrollTo(0, 0) }}>
                         {label}
                         {key === 'pacing' && pacingCount > 0 && <span>{pacingCount}</span>}
                         {key === 'lyric' && lyricCount > 0 && <span>{lyricCount}</span>}
                         {key === 'gaps' && findings.length > 0 && <span>{findings.length}</span>}
                       </button>)}
-                  </div>
+                  </SegmentedControl>
                   {project.audio_only && view === 'gaps' && <div className="dialogue-tools">
                     <button type="button" className="mini" disabled={busy || projectLocked || running || analysisRunning || !project.media}
                       onClick={() => void analyzeDialogue()}>{analysisRunning ? '正在分析对白' : project.dialogue_scan?.state === 'done' ? '重新分析对白' : '分析对白'}</button>
@@ -2014,7 +2050,7 @@ function App() {
                       onSelect={handleSelectCue}
                     /> : <div className="list-empty">未找到符合条件的字幕</div>}
                   </div>
-                  {editing && current && view !== 'gaps' && (splitInfo ? <SplitEditor key={current.id}
+                  {editing && current && view !== 'gaps' && <div className="studio-cue-editor">{splitInfo ? <SplitEditor key={current.id}
                     cue={current} info={splitInfo} clock={clock} busy={busy || projectLocked} format={time}
                     onPreview={(at) => void previewWindow(Math.max(current.start, at - 900), Math.min(current.end, at + 1000))}
                     onApply={(payload) => void commitSplit(current, payload)}
@@ -2047,7 +2083,7 @@ function App() {
                     onResolveAndNext={() => resolveAndJumpNextFlagged()}
                     onOpenGeminiReview={(cue) => openReview(cue as Cue)}
                     onClose={() => setEditing(false)}
-                  />)}
+                  />}</div>}
                   {Boolean(project.deleted_cues?.length) && view !== 'gaps' && <details className="deleted-cues">
                     <summary><RotateCcw size={12}/> 已删除字幕（{project.deleted_cues?.length}）</summary>
                     <ul>{project.deleted_cues?.map((item) => <li key={item.id}>
@@ -2063,6 +2099,7 @@ function App() {
               <Timeline
                 projectId={project.id}
                 media={project.media}
+                mediaRef={video}
                 audioOnly={project.audio_only}
                 start={project.start}
                 end={project.end}
@@ -2086,7 +2123,10 @@ function App() {
                 onInsertRange={(first, last) => void insertCueRange(first, last)}
               />
             </div>
-            <footer className="workspace-foot"><span>{status ? <Check size={14}/> : <span className="footdot"/>}{status || (dirty.length ? `${dirty.length} 条未保存修改` : '本地文件')}</span><span>{project.model}</span></footer>
+            <footer className="workspace-foot"><span>{status ? <Check size={14}/> : <span className="footdot"/>}{status || (dirty.length ? `${dirty.length} 条未保存修改` : '本地文件')}</span><span className="studio-foot-meta">
+              {episode && <span>{radio.series[episode.series_id]} · 第 {episode.number} 集</span>}
+              <span>{project.cues.length} 条字幕</span><span>{project.model}</span>
+            </span></footer>
           </>}
       </main>
     </div>

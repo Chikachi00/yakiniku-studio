@@ -17,7 +17,6 @@ type Props = {
   end: number
   clock: number
   clockLabel: string
-  marker: number
   selection?: { left: number; width: number }
   activeCue?: ActiveCueRange
   drawMode?: boolean
@@ -34,7 +33,7 @@ const MIN_CUE_MS = 100
 const MIN_DRAW_MS = 200
 
 export function WaveformTrack({
-  projectId, start, end, clock, clockLabel, marker, selection,
+  projectId, start, end, clock, clockLabel, selection,
   activeCue, drawMode = false, disabled = false, format,
   seek, onRetimeStart, onRetime, onInsertRange,
 }: Props) {
@@ -263,7 +262,6 @@ export function WaveformTrack({
         aria-valuetext={clockLabel}
         onChange={(event) => seek(Number(event.target.value))}
       />
-      <div className="playhead" style={{ left: `${marker}%` }} aria-hidden="true"/>
       {!data && <span className="waveform-status" role="status">正在读取波形</span>}
       {data && 'failed' in data && <button type="button" className="mini waveform-retry" title={data.reason || '点击重新加载波形'} onClick={() => {
         setData(undefined)

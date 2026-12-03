@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 
 export type StudioTheme = 'light' | 'dark'
 
@@ -13,7 +13,10 @@ export function clampSplitPct(value: number): number {
 
 export function useStudioPreferences() {
   const [theme, setTheme] = useState<StudioTheme>(() => {
-    try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light' } catch { return 'light' }
+    try {
+      const saved = localStorage.getItem(THEME_KEY)
+      return saved === 'light' ? 'light' : 'dark'
+    } catch { return 'dark' }
   })
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try { return localStorage.getItem(SIDEBAR_KEY) === '1' } catch { return false }
@@ -26,7 +29,7 @@ export function useStudioPreferences() {
   })
   const [splitDragging, setSplitDragging] = useState(false)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme
     try { localStorage.setItem(THEME_KEY, theme) } catch { /* ignore */ }
   }, [theme])

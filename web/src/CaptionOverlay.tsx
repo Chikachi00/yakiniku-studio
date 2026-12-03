@@ -5,16 +5,17 @@ import type { Anchor, CaptionLayer, CaptionLayout } from './CaptionSettings'
 
 type Dialogue = { start: number; end: number; ja: string; zh: string; speaker?: string; segment_type?: 'dialogue' | 'lyric' }
 type Size = { width: number; height: number }
-type Drag = { id: number; x: number; y: number; position: Anchor; text: string }
+type Drag = { id: number; x: number; y: number; position: Anchor; text: string; moved?: boolean }
 
 const empty: Size = { width: 0, height: 0 }
 const alignOffset = { left: 0, center: 0.5, right: 1 }
 const within = (value: number, max: number) => Math.min(Math.max(0, value), Math.max(0, max))
 
-function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onMove }: {
+function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onMove, onDrag }: {
   layer: CaptionLayer; text: string; size: Size; order: number
   fillOverride?: string; strokeOverride?: string
   onMove: (id: string, position: Anchor) => void
+  onDrag: (id: string | null) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   const drag = useRef<Drag | null>(null)
@@ -46,10 +47,13 @@ function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onM
   function start(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || !event.isPrimary || drag.current) return
     const rect = event.currentTarget.getBoundingClientRect()
+    const frame = event.currentTarget.parentElement?.getBoundingClientRect()
+    if (!frame) return
     const session = { id: event.pointerId, x: event.clientX - rect.left, y: event.clientY - rect.top,
-      position: { x: layer.x, y: layer.y }, text: visibleText }
+      position: normalized(rect.left - frame.left, rect.top - frame.top, rect.width, rect.height), text: visibleText }
     drag.current = session
     setDragView(session)
+    onDrag(layer.id)
     event.currentTarget.focus({ preventScroll: true })
     event.currentTarget.setPointerCapture(event.pointerId)
   }
@@ -62,7 +66,7 @@ function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onM
     const item = event.currentTarget.getBoundingClientRect()
     const position = normalized(event.clientX - bounds.x - session.x, event.clientY - bounds.y - session.y,
       item.width, item.height)
-    drag.current = { ...session, position }
+    drag.current = { ...session, position, moved: true }
     setDragView(drag.current)
   }
 
@@ -71,7 +75,8 @@ function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onM
     if (session?.id !== event.pointerId) return
     drag.current = null
     setDragView(undefined)
-    if (session.position.x !== layer.x || session.position.y !== layer.y) onMove(layer.id, session.position)
+    onDrag(null)
+    if (session.moved && (session.position.x !== layer.x || session.position.y !== layer.y)) onMove(layer.id, session.position)
   }
 
   function key(event: KeyboardEvent<HTMLDivElement>) {
@@ -93,7 +98,7 @@ function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onM
   if (!visibleText) return null
   return <div className={'overlay' + (dragView ? ' dragging' : '')} ref={box} role="group" tabIndex={0}
     aria-label={layer.name + '，按方向键调整位置'} title="可拖动字幕"
-    lang={layer.kind === 'ja' ? 'ja' : 'zh-Hans'} data-caption-id={layer.id}
+    lang={layer.kind === 'ja' ? 'ja' : 'zh-Hans'} data-caption-id={layer.id} data-caption-kind={layer.kind}
     style={{
       left: within(position.x * size.width - horizontal * extent.width, size.width - extent.width),
       top: within(position.y * size.height - extent.height / 2, size.height - extent.height),
@@ -114,6 +119,7 @@ export function CaptionOverlay({ layout, dialogue, offset, aspect, onMove }: {
 }) {
   const frame = useRef<HTMLDivElement>(null)
   const [stage, setStage] = useState(empty)
+  const [dragging, setDragging] = useState<string | null>(null)
   useLayoutEffect(() => {
     const parent = frame.current?.parentElement
     if (!parent) return
@@ -156,6 +162,37 @@ export function CaptionOverlay({ layout, dialogue, offset, aspect, onMove }: {
     }
   })
   const hasCard = layout.layers.some((layer, index) => layer.kind === 'card' && active[index].text)
+  const visibleDialogue = JSON.stringify(active.map((entry) => entry.text))
+
+  useLayoutEffect(() => {
+    const parent = frame.current
+    if (!parent) return
+    const layers = Array.from(parent.querySelectorAll<HTMLDivElement>('.overlay:is([data-caption-kind="ja"], [data-caption-kind="zh"])'))
+    const ja = layers.find((layer) => layer.dataset.captionKind === 'ja')
+    const zh = layers.find((layer) => layer.dataset.captionKind === 'zh')
+    const clear = () => layers.forEach((layer) => layer.style.removeProperty('--caption-shift-y'))
+    if (!ja || !zh || dragging) {
+      clear()
+      return
+    }
+    const adjust = () => {
+      const [upper, lower] = ja.offsetTop <= zh.offsetTop ? [ja, zh] : [zh, ja]
+      const horizontalOverlap = upper.offsetLeft < lower.offsetLeft + lower.offsetWidth
+        && lower.offsetLeft < upper.offsetLeft + upper.offsetWidth
+      const gap = Math.max(3, height * 0.008)
+      const overlap = upper.offsetTop + upper.offsetHeight + gap - lower.offsetTop
+      const raise = horizontalOverlap ? within(overlap, upper.offsetTop) : 0
+      const drop = horizontalOverlap ? within(overlap - raise, height - lower.offsetTop - lower.offsetHeight) : 0
+      upper.style.setProperty('--caption-shift-y', `${-raise}px`)
+      lower.style.setProperty('--caption-shift-y', `${drop}px`)
+    }
+    const observer = new ResizeObserver(adjust)
+    observer.observe(ja)
+    observer.observe(zh)
+    adjust()
+    return () => { observer.disconnect(); clear() }
+  }, [dragging, hasCard, height, width, layout.layers, visibleDialogue])
+
   return <div className="caption-space" ref={frame}
     style={{ width, height, left: (stage.width - width) / 2, top: (stage.height - height) / 2 }}>
     {hasCard && <div className="caption-matte" aria-hidden="true"/>}
@@ -163,6 +200,6 @@ export function CaptionOverlay({ layout, dialogue, offset, aspect, onMove }: {
       text={hasCard && layer.kind !== 'card' ? '' : active[order].text}
       fillOverride={active[order].fillOverride}
       strokeOverride={active[order].strokeOverride}
-      size={{ width, height }} order={order} onMove={onMove}/>)}
+      size={{ width, height }} order={order} onMove={onMove} onDrag={setDragging}/>)}
   </div>
 }

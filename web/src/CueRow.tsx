@@ -53,8 +53,8 @@ export const CueRow = memo(function CueRow({
           {cue.speaker}
         </span>
       )}
-      <span lang="ja">{cue.ja}</span>
       <strong>{cue.zh || '待填中文'}</strong>
+      <span lang="ja">{cue.ja}</span>
     </span>
     {selected && <Play size={12} className="cue-play" fill="currentColor"/>}
   </button>
