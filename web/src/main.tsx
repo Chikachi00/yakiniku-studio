@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
-import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, KeyRound, Keyboard, Maximize2, Music, Pause, Pencil, Play, Plus, Redo2, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Sparkles, Trash2, Type, Undo2, Upload, Volume2, VolumeX, X } from 'lucide-react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, KeyRound, Keyboard, Maximize2, Music, Pause, Pencil, Play, Plus, Redo2, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Sparkles, Trash2, Type, Undo2, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -9,27 +8,36 @@ import { CaptionSettings, defaultLayout, readLayout, resetPositions, storeLayout
 import type { CaptionLayout, CaptionPreset } from './CaptionSettings'
 import { SplitEditor } from './SplitEditor'
 import type { SplitInfo, SplitPayload } from './SplitEditor'
-import { GeminiReview } from './GeminiReview'
 import type { ReviewPreview } from './GeminiReview'
-import { WaveformTrack } from './WaveformTrack'
 import { EpisodeEditor } from './EpisodeEditor'
 import type { EpisodeDraft, RadioCatalog } from './EpisodeEditor'
-import { ShareVideo } from './ShareVideo'
-import { BurnVideo } from './BurnVideo'
-import { SpeakerClusterPanel } from './SpeakerClusterPanel'
-import { SubtitleSearchReplace } from './SubtitleSearchReplace'
 import type { SubtitleReplaceItem } from './SubtitleSearchReplace'
 import { SeriesGlossary } from './SeriesGlossary'
-import { MangaWorkbench } from './MangaWorkbench'
-import { GlossaryLibrary } from './GlossaryLibrary'
 import type { SharedGlossary } from './GlossaryLibrary'
-import { JobsPanel } from './JobsPanel'
-import { EnvDoctorPanel } from './EnvDoctorPanel'
-import { LlmSettingsDrawer } from './LlmSettingsDrawer'
-import { TermDiscoveryPanel } from './TermDiscoveryPanel'
-import { LyricsAlignPanel } from './LyricsAlignPanel'
 import type { SongTitleCard } from './LyricsAlignPanel'
+import { CueRow } from './CueRow'
+import type { CueRowItem } from './CueRow'
+import { TimingToolsPanel } from './TimingToolsPanel'
+import { ProjectGlossaryPanel } from './ProjectGlossaryPanel'
+import { NewProjectDialog } from './NewProjectDialog'
+import type { ImportSubmitPayload, TranscribeSubmitPayload } from './NewProjectDialog'
+import { Timeline } from './Timeline'
 import { autoWrapSubtitle, measureCue, unwrapSubtitle } from './subtitleMetrics'
+
+const MangaWorkbench = lazy(() => import('./MangaWorkbench').then((m) => ({ default: m.MangaWorkbench })))
+const GlossaryLibrary = lazy(() => import('./GlossaryLibrary').then((m) => ({ default: m.GlossaryLibrary })))
+const JobsPanel = lazy(() => import('./JobsPanel').then((m) => ({ default: m.JobsPanel })))
+const EnvDoctorPanel = lazy(() => import('./EnvDoctorPanel').then((m) => ({ default: m.EnvDoctorPanel })))
+const LlmSettingsDrawer = lazy(() => import('./LlmSettingsDrawer').then((m) => ({ default: m.LlmSettingsDrawer })))
+const ShareVideo = lazy(() => import('./ShareVideo').then((m) => ({ default: m.ShareVideo })))
+const BurnVideo = lazy(() => import('./BurnVideo').then((m) => ({ default: m.BurnVideo })))
+const SpeakerClusterPanel = lazy(() => import('./SpeakerClusterPanel').then((m) => ({ default: m.SpeakerClusterPanel })))
+const SubtitleSearchReplace = lazy(() => import('./SubtitleSearchReplace').then((m) => ({ default: m.SubtitleSearchReplace })))
+const LyricsAlignPanel = lazy(() => import('./LyricsAlignPanel').then((m) => ({ default: m.LyricsAlignPanel })))
+const TermDiscoveryPanel = lazy(() => import('./TermDiscoveryPanel').then((m) => ({ default: m.TermDiscoveryPanel })))
+const GeminiReview = lazy(() => import('./GeminiReview').then((m) => ({ default: m.GeminiReview })))
+
+const panelSkeleton = <div className="panel-skeleton" aria-busy="true" aria-label="正在加载面板"><span/><span/><span/></div>
 
 type Media = { id: string; name: string; audio_only: boolean }
 type Summary = { id: string; media: string | null; name: string; title?: string; scene?: 'livestream' | 'live'; has_reference_lyrics?: boolean; start: number; end: number; model: string; audio_only: boolean; audio_track: number }
@@ -135,7 +143,6 @@ function App() {
   const [uploadingMedia, setUploadingMedia] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const lastEditMeta = useRef<{ cueId: string; ts: number }>({ cueId: '', ts: 0 })
-  const mediaInputRef = useRef<HTMLInputElement>(null)
   const [editing, setEditing] = useState(false)
   const [splitInfo, setSplitInfo] = useState<SplitInfo>()
   const [review, setReview] = useState<{ target: Gap; candidate: boolean }>()
@@ -150,16 +157,7 @@ function App() {
   const [lyricsAlignOpen, setLyricsAlignOpen] = useState(false)
   const [projectGlossaryOpen, setProjectGlossaryOpen] = useState(false)
   const [timingToolsOpen, setTimingToolsOpen] = useState(false)
-  const [shiftSeconds, setShiftSeconds] = useState('0')
-  const [shiftScope, setShiftScope] = useState<'all' | 'from-current'>('all')
-  const [rebindMediaId, setRebindMediaId] = useState('')
   const [captionPresets, setCaptionPresets] = useState<CaptionPreset[]>([])
-  const [newMode, setNewMode] = useState<'transcribe' | 'import'>('transcribe')
-  const [newPresetId, setNewPresetId] = useState('')
-  const [importSubFilename, setImportSubFilename] = useState('')
-  const [importSubContent, setImportSubContent] = useState('')
-  const [importTitle, setImportTitle] = useState('')
-  const importSubInputRef = useRef<HTMLInputElement>(null)
   const [showWaveform, setShowWaveform] = useState(true)
   const [drawCueMode, setDrawCueMode] = useState(false)
   const [captionOpen, setCaptionOpen] = useState(false)
@@ -170,14 +168,6 @@ function App() {
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [job, setJob] = useState<Job>()
-  const [newMedia, setNewMedia] = useState('')
-  const [entireAudio, setEntireAudio] = useState(false)
-  const [newSeries, setNewSeries] = useState('')
-  const [newScene, setNewScene] = useState<'livestream' | 'live'>('livestream')
-  const [newGlossaryIds, setNewGlossaryIds] = useState<string[]>([])
-  const [newRefLyrics, setNewRefLyrics] = useState('')
-  const [newDefaultLyric, setNewDefaultLyric] = useState(false)
-  const [newVocalSep, setNewVocalSep] = useState(false)
   const [sharedGlossaries, setSharedGlossaries] = useState<SharedGlossary[]>([])
   const [utilityDrawer, setUtilityDrawer] = useState<'none' | 'glossary' | 'jobs' | 'doctor' | 'llm'>('none')
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
@@ -231,7 +221,6 @@ function App() {
         if (ignore) return
         setLibrary(data)
         setJob(data.jobs[0])
-        setNewMedia(data.videos[0]?.id || '')
         if (data.projects[0]) {
           const first = await api<Project>(`/api/projects/${data.projects[0].id}`)
           if (!ignore) load(first)
@@ -451,8 +440,8 @@ function App() {
     finally { setBusy(false) }
   }
 
-  async function uploadMediaFile(file: File) {
-    if (uploadingMedia) return
+  async function uploadMediaFile(file: File): Promise<string | null> {
+    if (uploadingMedia) return null
     setUploadingMedia(true)
     setError('')
     try {
@@ -467,9 +456,9 @@ function App() {
       const uploaded = await response.json() as Media & { size: number }
       const nextLib = await api<Library>('/api/library')
       setLibrary(nextLib)
-      setNewMedia(uploaded.id)
       setStatus(`素材已导入：${uploaded.name}`)
-    } catch (e) { setError((e as Error).message) }
+      return uploaded.id
+    } catch (e) { setError((e as Error).message); return null }
     finally { setUploadingMedia(false) }
   }
 
@@ -818,62 +807,30 @@ function App() {
     finally { setBusy(false) }
   }
 
-  async function start(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const values = new FormData(event.currentTarget)
-    if (dirty.length && !window.confirm('当前工程有未保存的修改。仍要生成新工程吗？')) return
+  async function submitTranscribe(payload: TranscribeSubmitPayload): Promise<boolean> {
+    if (dirty.length && !window.confirm('当前工程有未保存的修改。仍要生成新工程吗？')) return false
     setBusy(true)
     setError('')
     try {
-      if (newMode === 'import') {
-        if (!importSubContent.trim()) throw new Error('请先选择要导入的 .srt 或 .ass 字幕文件。')
-        const imported = await api<{ id: string; imported_cues: number; project: Project }>('/api/projects/import-subtitles', 'POST', {
-          media: newMedia,
-          filename: importSubFilename || 'import.srt',
-          content: importSubContent,
-          title: importTitle.trim(),
-          scene: newAudio ? 'livestream' : newScene,
-          glossary_ids: newGlossaryIds,
-          caption_preset_id: newPresetId || null,
-        })
-        const nextLib = await api<Library>('/api/library')
-        setLibrary(nextLib)
-        load(imported.project)
-        setNewGlossaryIds([])
-        setNewPresetId('')
-        setImportSubFilename('')
-        setImportSubContent('')
-        setImportTitle('')
-        setNewMode('transcribe')
-        setStatus(`已导入外部字幕（共 ${imported.imported_cues} 条）并打开工程`)
-        dialog.current?.close()
-        return
-      }
-      const next = await api<Job>('/api/jobs', 'POST', {
-        media: newMedia, start: entireAudio ? 0 : Number(values.get('start')),
-        duration: entireAudio ? 60 : Number(values.get('duration')), entire_audio: entireAudio,
-        asr_model: String(values.get('asr_model') || 'small'),
-        scene: newAudio ? 'livestream' : newScene,
-        neon: values.get('translation') === 'neon',
-        local_translation: values.get('translation') === 'local',
-        cloud_translation: values.get('translation') === 'cloud',
-        radio_episode: newSeries ? { series_id: newSeries, number: Number(values.get('episode-number')),
-          title: String(values.get('episode-title') || '') } : null,
-        glossary_ids: newGlossaryIds,
-        reference_lyrics: !newAudio && newScene === 'live' ? newRefLyrics : '',
-        default_lyric: !newAudio && newScene === 'live' ? newDefaultLyric : false,
-        vocal_sep: !newAudio && newScene === 'live' && Boolean(library.vocal_sep) ? newVocalSep : false,
-        caption_preset_id: newPresetId || null,
-      })
+      const next = await api<Job>('/api/jobs', 'POST', payload)
       setJob(next)
-      setNewSeries('')
-      setNewGlossaryIds([])
-      setNewRefLyrics('')
-      setNewDefaultLyric(false)
-      setNewVocalSep(false)
-      setNewPresetId('')
-      dialog.current?.close()
-    } catch (e) { setError((e as Error).message) }
+      return true
+    } catch (e) { setError((e as Error).message); return false }
+    finally { setBusy(false) }
+  }
+
+  async function submitImport(payload: ImportSubmitPayload): Promise<boolean> {
+    if (dirty.length && !window.confirm('当前工程有未保存的修改。仍要导入新工程吗？')) return false
+    setBusy(true)
+    setError('')
+    try {
+      const imported = await api<{ id: string; imported_cues: number; project: Project }>('/api/projects/import-subtitles', 'POST', payload)
+      const nextLib = await api<Library>('/api/library')
+      setLibrary(nextLib)
+      load(imported.project)
+      setStatus(`已导入外部字幕（共 ${imported.imported_cues} 条）并打开工程`)
+      return true
+    } catch (e) { setError((e as Error).message); return false }
     finally { setBusy(false) }
   }
 
@@ -923,7 +880,16 @@ function App() {
   const semanticHints = current && !current.resolved ? project?.semantic?.[current.id] ?? [] : []
   const termHint = current && project?.term_hints?.[current.id]
   const visibleTermHint = termHint?.source === current?.ja ? termHint : undefined
-  const newAudio = library.videos.some((media) => media.id === newMedia && media.audio_only)
+
+  const handleSelectCue = useCallback((cue: CueRowItem) => {
+    setSelected(cue.id)
+    setEditing(true)
+    setSplitInfo(undefined)
+    previewEnd.current = null
+    setClock(cue.start)
+    pendingSeek.current = cue.start / 1000
+    if (video.current && video.current.readyState >= 1) video.current.currentTime = cue.start / 1000
+  }, [])
 
   async function refreshTermHints(id: string) {
     try {
@@ -1148,36 +1114,38 @@ function App() {
       </div>
       <div className="mode"><i/> 本地工作区</div>
     </header>
-    {utilityDrawer === 'llm' && <LlmSettingsDrawer
-      onClose={() => setUtilityDrawer('none')}
-      onChanged={(cfg) => setLibrary((curr) => ({ ...curr, cloud_translation: cfg.configured, cloud_model: cfg.configured ? cfg.model : '' }))}/>}
-    {utilityDrawer === 'doctor' && <EnvDoctorPanel onClose={() => setUtilityDrawer('none')}/>}
-    {utilityDrawer === 'glossary' && <GlossaryLibrary
-      onClose={() => setUtilityDrawer('none')}
-      onChanged={(next) => {
-        setSharedGlossaries(next)
-        if (project) void refreshTermHints(project.id)
-      }}/>}
-    {utilityDrawer === 'jobs' && <JobsPanel
-      onClose={() => setUtilityDrawer('none')}
-      onRetrySubtitle={(id) => void retryJobById(id)}
-      onOpenProject={(kind, projectId) => {
-        setUtilityDrawer('none')
-        if (kind === 'manga') {
-          setMangaTargetProject(projectId)
-          switchWorkspace('manga')
-        } else {
-          switchWorkspace('subtitle')
-          void open(projectId)
-        }
-      }}/>}
-    {workspace === 'manga' ? <MangaWorkbench
+    <Suspense fallback={panelSkeleton}>
+      {utilityDrawer === 'llm' && <LlmSettingsDrawer
+        onClose={() => setUtilityDrawer('none')}
+        onChanged={(cfg) => setLibrary((curr) => ({ ...curr, cloud_translation: cfg.configured, cloud_model: cfg.configured ? cfg.model : '' }))}/>}
+      {utilityDrawer === 'doctor' && <EnvDoctorPanel onClose={() => setUtilityDrawer('none')}/>}
+      {utilityDrawer === 'glossary' && <GlossaryLibrary
+        onClose={() => setUtilityDrawer('none')}
+        onChanged={(next) => {
+          setSharedGlossaries(next)
+          if (project) void refreshTermHints(project.id)
+        }}/>}
+      {utilityDrawer === 'jobs' && <JobsPanel
+        onClose={() => setUtilityDrawer('none')}
+        onRetrySubtitle={(id) => void retryJobById(id)}
+        onOpenProject={(kind, projectId) => {
+          setUtilityDrawer('none')
+          if (kind === 'manga') {
+            setMangaTargetProject(projectId)
+            switchWorkspace('manga')
+          } else {
+            switchWorkspace('subtitle')
+            void open(projectId)
+          }
+        }}/>}
+    </Suspense>
+    {workspace === 'manga' ? <Suspense fallback={panelSkeleton}><MangaWorkbench
       onDraftPendingChange={setMangaDraftPending}
       sharedGlossaries={sharedGlossaries}
       openProjectRequest={mangaTargetProject}
       cloudTranslationReady={Boolean(library.cloud_translation)}
       cloudModel={library.cloud_model}
-    /> : <><div className="shell">
+    /></Suspense> : <><div className="shell">
       <aside className="sidebar">
         <div className="library-heading"><h2>字幕工程</h2><span>{library.projects.length}</span></div>
         <button className="new" onClick={() => { setError(''); dialog.current?.showModal() }} disabled={running}><Plus size={17}/> 新建工程</button>
@@ -1287,10 +1255,7 @@ function App() {
                   工程词库{(project.glossary_ids?.length ?? 0) > 0 ? `（${project.glossary_ids?.length}）` : ''}
                 </button>
                 <button className={timingToolsOpen ? 'secondary active' : 'secondary'} type="button" aria-expanded={timingToolsOpen}
-                  disabled={busy || projectLocked} onClick={() => {
-                    setTimingToolsOpen((current) => !current)
-                    setRebindMediaId(project.media || '')
-                  }}>调轴 / 换源</button>
+                  disabled={busy || projectLocked} onClick={() => setTimingToolsOpen((current) => !current)}>调轴 / 换源</button>
                 <button className="secondary" type="button" aria-expanded={termDiscoveryOpen}
                   disabled={busy || projectLocked} onClick={() => setTermDiscoveryOpen((current) => !current)}>提取专名</button>
                 <button className="secondary" type="button" aria-expanded={searchReplaceOpen}
@@ -1320,6 +1285,7 @@ function App() {
               close={() => setEpisodeOpen(false)} save={saveEpisode}/>}
             {glossaryOpen && episode && <SeriesGlossary key={episode.series_id} series={episode.series_id}
               title={radio.series[episode.series_id]} onSaved={() => void refreshTermHints(project.id)}/>}
+            <Suspense fallback={panelSkeleton}>
             {speakerClusterOpen && project.audio_only && <SpeakerClusterPanel
               key={project.id}
               projectId={project.id}
@@ -1387,128 +1353,75 @@ function App() {
                 finally { setBusy(false) }
               }}
               saveLayout={saveCaption}/>}
-            {timingToolsOpen && <section className="series-glossary timing-tools-panel" aria-label="时间轴平移与换绑原片">
-              <div className="panel-head" style={{ padding: 0, marginBottom: 8 }}>
-                <h2 style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0, fontSize: 15 }}>
-                  <Film size={16}/> 时间轴整体平移 &amp; 重新绑定高清原片
-                </h2>
-                <button type="button" className="icon" aria-label="关闭调轴与换源面板" onClick={() => setTimingToolsOpen(false)}><X size={16}/></button>
-              </div>
-              <div className="timing-tools-grid">
-                <div className="timing-tool-box">
-                  <strong>1. 时间轴整体 / 区间平移</strong>
-                  <div className="timing-shift-row">
-                    <label>偏移（秒）
-                      <input type="number" step="0.05" value={shiftSeconds} disabled={busy || projectLocked}
-                        onChange={(e) => setShiftSeconds(e.target.value)}/>
-                    </label>
-                    <label>作用范围
-                      <select value={shiftScope} disabled={busy || projectLocked} onChange={(e) => setShiftScope(e.target.value as 'all' | 'from-current')}>
-                        <option value="all">全部字幕（{project.cues.length} 条）</option>
-                        <option value="from-current" disabled={!selected}>从当前选中句起往后所有字幕</option>
-                      </select>
-                    </label>
-                    <div className="timing-quick-steps">
-                      {[-1, -0.5, -0.1, 0.1, 0.5, 1].map((delta) => <button key={delta} type="button" className="mini" disabled={busy || projectLocked}
-                        onClick={() => setShiftSeconds(String(Math.round(((Number(shiftSeconds) || 0) + delta) * 100) / 100))}>
-                        {delta > 0 ? `+${delta}s` : `${delta}s`}
-                      </button>)}
-                    </div>
-                    <button type="button" className="primary" disabled={busy || projectLocked || !Number(shiftSeconds)}
-                      onClick={async () => {
-                        const offsetMs = Math.round((Number(shiftSeconds) || 0) * 1000)
-                        if (!offsetMs) return
-                        setBusy(true)
-                        setError('')
-                        try {
-                          const revision = await saveRevision()
-                          if (!revision) return
-                          let targetIds: string[] | null = null
-                          if (shiftScope === 'from-current' && selected) {
-                            const idx = project.cues.findIndex((c) => c.id === selected)
-                            if (idx >= 0) targetIds = project.cues.slice(idx).map((c) => c.id)
-                          }
-                          const res = await api<{ shifted: number; project: Project }>(`/api/projects/${project.id}/shift-timing`, 'POST', {
-                            revision, offset_ms: offsetMs, ids: targetIds,
-                          })
-                          setProject(res.project)
-                          setShiftSeconds('0')
-                          setStatus(`已将 ${res.shifted} 条字幕整体平移 ${offsetMs > 0 ? '+' : ''}${(offsetMs / 1000).toFixed(2)} 秒`)
-                        } catch (e) { setError((e as Error).message) }
-                        finally { setBusy(false) }
-                      }}>应用平移</button>
-                  </div>
-                </div>
-                <div className="timing-tool-box">
-                  <strong>2. 重新绑定原片（如生放送录屏换 BD 蓝光高清源）</strong>
-                  <div className="timing-shift-row">
-                    <select aria-label="选择新的本地原片" value={rebindMediaId} disabled={busy || projectLocked}
-                      onChange={(e) => setRebindMediaId(e.target.value)}>
-                      <option value="">选择本地媒体库中的素材…</option>
-                      {library.videos.map((item) => <option key={item.id} value={item.id}>{item.audio_only ? `音频 · ${item.name}` : titleOf(item.name)}</option>)}
-                    </select>
-                    <button type="button" className="secondary" disabled={busy || projectLocked || !rebindMediaId || rebindMediaId === project.media}
-                      onClick={async () => {
-                        setBusy(true)
-                        setError('')
-                        try {
-                          const res = await api<{ project: Project }>(`/api/projects/${project.id}/media`, 'PUT', { media: rebindMediaId })
-                          setProject(res.project)
-                          const nextLib = await api<Library>('/api/library')
-                          setLibrary(nextLib)
-                          setStatus(`已重新绑定原片：${res.project.name}（播放器、波形与硬压均已切换）`)
-                        } catch (e) { setError((e as Error).message) }
-                        finally { setBusy(false) }
-                      }}>绑定此原片</button>
-                  </div>
-                </div>
-              </div>
-            </section>}
-            {projectGlossaryOpen && <section className="series-glossary project-glossary-panel" aria-label="工程叠加词库设置">
-              <div className="panel-head" style={{ padding: 0, marginBottom: 6 }}>
-                <h2 style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0, fontSize: 15 }}>
-                  <BookMarked size={16}/> 工程叠加术语库
-                </h2>
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  <button type="button" className="mini" onClick={() => setUtilityDrawer('glossary')}>管理术语库</button>
-                  <button type="button" className="icon" aria-label="关闭工程词库" onClick={() => setProjectGlossaryOpen(false)}><X size={16}/></button>
-                </div>
-              </div>
-              <p className="episode-editor-note" style={{ marginBottom: 8 }}>
-                已自动内置「<strong>{project.scene === 'live' ? 'Live 演出内置词库' : '生放送 / 综艺内置词库'}</strong>」。勾选通用术语库后将即时生效于术语提示、局部重译与 API 润色。
-              </p>
-              {sharedGlossaries.length === 0 ? <p className="fineprint">暂无自定义通用术语库，可点右上角「管理术语库」新建或复制内置场景词库。</p> : <div className="multi-glossary-chips">
-                {sharedGlossaries.map((item) => {
-                  const activeIds = project.glossary_ids ?? []
-                  const checked = activeIds.includes(item.id)
-                  return <label key={item.id} className={`glossary-chip ${checked ? 'on' : ''}`}>
-                    <input
-                      type="checkbox"
-                      disabled={busy || projectLocked}
-                      checked={checked}
-                      onChange={async (e) => {
-                        const nextIds = e.target.checked
-                          ? [...activeIds, item.id]
-                          : activeIds.filter((id) => id !== item.id)
-                        setBusy(true)
-                        setError('')
-                        try {
-                          const res = await api<{ glossary_ids: string[]; term_hints: TermHints }>(
-                            `/api/projects/${project.id}/glossaries`, 'PUT', { glossary_ids: nextIds },
-                          )
-                          setProject((curr) => curr?.id === project.id
-                            ? { ...curr, glossary_ids: res.glossary_ids, term_hints: res.term_hints }
-                            : curr)
-                          setStatus(`已更新工程叠加词库（当前 ${res.glossary_ids.length} 个通用词库 + 内置场景词库）`)
-                        } catch (err) { setError((err as Error).message) }
-                        finally { setBusy(false) }
-                      }}
-                    />
-                    <span>{item.name}（{item.count}）</span>
-                  </label>
-                })}
-              </div>}
-            </section>}
+            </Suspense>
+            {timingToolsOpen && <TimingToolsPanel
+              cueCount={project.cues.length}
+              hasSelectedCue={Boolean(selected)}
+              currentMediaId={project.media}
+              videos={library.videos}
+              busy={busy || projectLocked}
+              formatTitle={titleOf}
+              onClose={() => setTimingToolsOpen(false)}
+              onShiftTiming={async (offsetMs, scope) => {
+                setBusy(true)
+                setError('')
+                try {
+                  const revision = await saveRevision()
+                  if (!revision) return false
+                  let targetIds: string[] | null = null
+                  if (scope === 'from-current' && selected) {
+                    const idx = project.cues.findIndex((c) => c.id === selected)
+                    if (idx >= 0) targetIds = project.cues.slice(idx).map((c) => c.id)
+                  }
+                  const res = await api<{ shifted: number; project: Project }>(`/api/projects/${project.id}/shift-timing`, 'POST', {
+                    revision, offset_ms: offsetMs, ids: targetIds,
+                  })
+                  setProject(res.project)
+                  setStatus(`已将 ${res.shifted} 条字幕整体平移 ${offsetMs > 0 ? '+' : ''}${(offsetMs / 1000).toFixed(2)} 秒`)
+                  return true
+                } catch (e) {
+                  setError((e as Error).message)
+                  return false
+                } finally {
+                  setBusy(false)
+                }
+              }}
+              onRebindMedia={async (mediaId) => {
+                setBusy(true)
+                setError('')
+                try {
+                  const res = await api<{ project: Project }>(`/api/projects/${project.id}/media`, 'PUT', { media: mediaId })
+                  setProject(res.project)
+                  const nextLib = await api<Library>('/api/library')
+                  setLibrary(nextLib)
+                  setStatus(`已重新绑定原片：${res.project.name}（播放器、波形与硬压均已切换）`)
+                } catch (e) { setError((e as Error).message) }
+                finally { setBusy(false) }
+              }}
+            />}
+            {projectGlossaryOpen && <ProjectGlossaryPanel
+              scene={project.scene}
+              activeIds={project.glossary_ids ?? []}
+              sharedGlossaries={sharedGlossaries}
+              busy={busy || projectLocked}
+              onManageGlossaries={() => setUtilityDrawer('glossary')}
+              onClose={() => setProjectGlossaryOpen(false)}
+              onUpdateGlossaries={async (nextIds) => {
+                setBusy(true)
+                setError('')
+                try {
+                  const res = await api<{ glossary_ids: string[]; term_hints: TermHints }>(
+                    `/api/projects/${project.id}/glossaries`, 'PUT', { glossary_ids: nextIds },
+                  )
+                  setProject((curr) => curr?.id === project.id
+                    ? { ...curr, glossary_ids: res.glossary_ids, term_hints: res.term_hints }
+                    : curr)
+                  setStatus(`已更新工程叠加词库（当前 ${res.glossary_ids.length} 个通用词库 + 内置场景词库）`)
+                } catch (err) { setError((err as Error).message) }
+                finally { setBusy(false) }
+              }}
+            />}
+            <Suspense fallback={panelSkeleton}>
             {lyricsAlignOpen && !project.audio_only && <LyricsAlignPanel
               key={`lyrics-${project.id}`}
               projectId={project.id}
@@ -1712,6 +1625,7 @@ function App() {
               onRetranslate={(ids, provider) => runPartialRetranslate(ids, provider)}
               onClose={() => setSearchReplaceOpen(false)}
             />}
+            </Suspense>
             <div className="workgrid" aria-busy={loading}>
               <section className="monitor" aria-label="原片预览">
                 <div className="panel-head"><h2>{project.audio_only ? <AudioLines size={17}/> : <Clapperboard size={17}/>} {project.audio_only ? '音频预览' : '原片预览'}</h2>
@@ -1871,25 +1785,18 @@ function App() {
                           <button className="mini" disabled={busy || projectLocked} onClick={() => openReview(gap, true)}>Gemini 校对</button>}
                       </div>
                     </article>) : <div className="list-empty">{project.audio_only ? '暂无对白疑点' : '暂无漏句候选'}</div>) :
-                    visible.length ? visible.map((cue) => {
-                      const metric = readabilityMap.get(cue.id)
-                      return <button id={`cue-${cue.id}`} className={`cue ${cue.id === selected ? 'current' : ''}`} key={cue.id}
-                        title="跳到原片并编辑字幕" onClick={() => focusCue(cue, true)}>
-                        <span className="cue-time">
-                          {time(cue.start)}
-                          {cue.segment_type === 'lyric' && <span className="cue-lyric-badge" title="歌词唱段">♪</span>}
-                          {flagged(cue, project.semantic) && <Flag size={12} aria-label="待复核"/>}
-                          {metric?.isLongLine && <span className="cue-metric-badge" title={`单行最宽 ${metric.maxLineChars} 字`}>{Math.round(metric.maxLineChars)}字</span>}
-                          {metric?.isFastCps && <span className={`cue-metric-badge ${metric.isSevereCps ? 'severe' : ''}`} title={`语速 ${metric.cps} 字/秒`}>{metric.cps}/s</span>}
-                        </span>
-                        <span className="cue-text">{cue.speaker && (() => {
-                          const oshi = caption.speaker_colors?.[cue.speaker.trim()]?.stroke
-                          return <span className="cue-speaker" style={oshi ? { borderLeft: `3px solid ${oshi}`, paddingLeft: 6 } : undefined}>{cue.speaker}</span>
-                        })()}
-                          <span lang="ja">{cue.ja}</span><strong>{cue.zh || '待填中文'}</strong></span>
-                        {cue.id === selected && <Play size={12} className="cue-play" fill="currentColor"/>}
-                      </button>
-                    }) : <div className="list-empty">未找到符合条件的字幕</div>}
+                    visible.length ? visible.map((cue) => (
+                      <CueRow
+                        key={cue.id}
+                        cue={cue}
+                        selected={cue.id === selected}
+                        isFlagged={flagged(cue, project.semantic)}
+                        metric={readabilityMap.get(cue.id)}
+                        oshiColor={cue.speaker ? caption.speaker_colors?.[cue.speaker.trim()]?.stroke : undefined}
+                        timeLabel={time(cue.start)}
+                        onSelect={handleSelectCue}
+                      />
+                    )) : <div className="list-empty">未找到符合条件的字幕</div>}
                   </div>
                   {editing && current && view !== 'gaps' && (splitInfo ? <SplitEditor key={current.id}
                     cue={current} info={splitInfo} clock={clock} busy={busy || projectLocked} format={time}
@@ -2033,18 +1940,26 @@ function App() {
                 </div>
               </section>
               <Timeline
-                project={project}
-                selected={selected}
+                projectId={project.id}
+                media={project.media}
+                audioOnly={project.audio_only}
+                start={project.start}
+                end={project.end}
+                cues={project.cues}
                 clock={clock}
+                selected={selected}
+                findings={findings}
+                showWaveform={showWaveform}
+                drawMode={drawCueMode}
+                busy={busy || projectLocked}
+                formatTime={time}
+                findingLabel={findingLabel}
+                isFlagged={(cue) => flagged(cue as Cue, project.semantic)}
                 seek={seek}
                 focus={focusCue}
-                findings={findings}
                 review={reviewAt}
-                showWaveform={showWaveform}
                 onToggleWaveform={() => setShowWaveform((v) => !v)}
-                drawMode={drawCueMode}
                 onToggleDrawMode={() => setDrawCueMode((v) => !v)}
-                busy={busy || projectLocked}
                 onRetimeStart={() => pushUndoSnapshot(project.cues, dirty)}
                 onRetime={(cueId, field, nextMs) => dragCueEdge(cueId, field, nextMs)}
                 onInsertRange={(first, last) => void insertCueRange(first, last)}
@@ -2054,287 +1969,51 @@ function App() {
           </>}
       </main>
     </div>
-    <dialog ref={dialog} aria-labelledby="new-title">
-      <form onSubmit={(event) => void start(event)}>
-        <div className="dialog-title"><h2 id="new-title">新建字幕工程</h2><button type="button" aria-label="关闭" className="icon" onClick={() => dialog.current?.close()}><X size={20}/></button></div>
-        <div className="dialog-mode-tabs" role="tablist" aria-label="创建方式">
-          <button type="button" role="tab" aria-selected={newMode === 'transcribe'} className={newMode === 'transcribe' ? 'on' : ''}
-            onClick={() => { setNewMode('transcribe'); setError('') }}>AI 转写新建</button>
-          <button type="button" role="tab" aria-selected={newMode === 'import'} className={newMode === 'import' ? 'on' : ''}
-            onClick={() => { setNewMode('import'); setError('') }}>导入已有 SRT / ASS</button>
-        </div>
-        <div
-          className={`media-dropzone ${dragOver ? 'drag-over' : ''}`}
-          onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault()
-            setDragOver(false)
-            const file = e.dataTransfer.files?.[0]
-            if (file) void uploadMediaFile(file)
-          }}
-        >
-          <input ref={mediaInputRef} type="file" hidden accept="video/*,audio/*,.mp4,.webm,.m4v,.mp3,.wav,.m4a,.flac,.ogg,.opus,.aac"
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              e.target.value = ''
-              if (file) void uploadMediaFile(file)
-            }}/>
-          <Upload size={16}/>
-          <span>{uploadingMedia ? '正在校验并导入本地素材...' : '拖拽音视频到此导入，或点击选择本地文件'}</span>
-          <button type="button" className="mini" disabled={uploadingMedia} onClick={() => mediaInputRef.current?.click()}>选择文件</button>
-        </div>
-        <label>本地素材<select required value={newMedia} onChange={(e) => { setNewMedia(e.target.value); setNewSeries(''); setEntireAudio(false) }}>
-          <option value="" disabled>从本地媒体库选择</option>{library.videos.map((item) => <option key={item.id} value={item.id}>{item.audio_only ? `音频 · ${item.name}` : titleOf(item.name)}</option>)}</select></label>
-        <p className="fineprint">将音频放入 data/input/audio，或将视频放入 data/input/videos，然后重新加载。</p>
-        {Boolean(library.unreadable_audio?.length) && <details className="fineprint">
-          <summary>{library.unreadable_audio?.length} 个文件未能解码</summary>
-          <ul>{library.unreadable_audio?.map((file) => <li key={file}>{file}</li>)}</ul>
-        </details>}
-        {newMode === 'import' ? <>
-          <div className="import-sub-picker">
-            <input ref={importSubInputRef} type="file" hidden accept=".srt,.ass,.ssa,text/plain"
-              onChange={async (e) => {
-                const file = e.target.files?.[0]
-                e.target.value = ''
-                if (!file) return
-                try {
-                  const text = await file.text()
-                  setImportSubFilename(file.name)
-                  setImportSubContent(text)
-                  setError('')
-                } catch {
-                  setError('读取字幕文件失败，请确认文件为 UTF-8 编码的 .srt 或 .ass。')
-                }
-              }}/>
-            <button type="button" className="secondary" onClick={() => importSubInputRef.current?.click()}>
-              <Upload size={14}/> {importSubFilename ? `已选：${importSubFilename}` : '选择本地 .srt / .ass 字幕文件'}
-            </button>
-            {importSubContent && <small className="fineprint">已读取 {importSubContent.length} 字符，导入后立即打开工作台精校</small>}
-          </div>
-          <label>工程标题（选填）
-            <input type="text" maxLength={120} placeholder="留空则使用原片文件名" value={importTitle}
-              onChange={(e) => setImportTitle(e.target.value)}/>
-          </label>
-          {!newAudio && <label>视频场景模式
-            <select aria-label="视频场景模式" value={newScene} onChange={(e) => setNewScene(e.target.value as 'livestream' | 'live')}>
-              <option value="livestream">生放送 / 综艺（内置生放送词库）</option>
-              <option value="live">Live 演出（内置 Live 词库与歌词样式）</option>
-            </select>
-          </label>}
-        </> : <>
-        {newAudio && <label>处理范围<select value={entireAudio ? 'full' : 'clip'} onChange={(e) => setEntireAudio(e.target.value === 'full')}>
-          <option value="clip">手动选段</option><option value="full">处理完整音频（最长 2 小时）</option>
-        </select></label>}
-        <div className="form-row" hidden={entireAudio} style={entireAudio ? { display: 'none' } : undefined}>
-          <label>起始时间（秒）<input name="start" type="number" min="0" step="0.1" defaultValue="0" required disabled={entireAudio}/></label>
-          <label>处理时长（秒）<input name="duration" type="number" min="10" max={7200} step="0.1" defaultValue="60" required disabled={entireAudio}/></label>
-        </div>
-        {newAudio && seriesOptions.length > 0 && <>
-          <label>所属系列（选填）<select aria-label="所属系列（选填）" value={newSeries} onChange={(e) => setNewSeries(e.target.value)}>
-            <option value="">独立音频工程</option>{seriesOptions.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-          </select></label>
-          {newSeries && <div className="form-row new-episode-fields">
-            <label>集号<input type="number" name="episode-number" min={0} max={9999} step={1} defaultValue={1} required/></label>
-            <label>分集标题（选填）<input name="episode-title" type="text" maxLength={120}/></label>
-          </div>}
-        </>}
-        {!newAudio && <label>视频场景模式
-          <select aria-label="视频场景模式" value={newScene} onChange={(e) => setNewScene(e.target.value as 'livestream' | 'live')}>
-            <option value="livestream">生放送 / 综艺（口语对话 · 内置生放送词库）</option>
-            <option value="live">Live 演出（歌曲 + 舞台 MC · 内置 Live 词库与幻觉过滤）</option>
-          </select>
-        </label>}
-        {!newAudio && newScene === 'live' && <>
-          <label className="neon-check">
-            <input type="checkbox" checked={newDefaultLyric} onChange={(e) => setNewDefaultLyric(e.target.checked)}/>
-            <span>默认按单曲歌词模式处理（整段标为「♪ 歌词」，适合 3–6 分钟单曲切片）</span>
-          </label>
-          <label className="neon-check">
-            <input
-              type="checkbox"
-              checked={Boolean(library.vocal_sep) && newVocalSep}
-              disabled={!library.vocal_sep}
-              onChange={(e) => setNewVocalSep(e.target.checked)}
-            />
-            <span>
-              {library.vocal_sep
-                ? '转写前先离线分离伴奏与人声（UVR-MDX-NET，仅用于 Live 听写，不改动原片音轨）'
-                : '转写前先离线分离伴奏与人声（未安装模型，需运行 .\\download-models.ps1 --only vocal-sep）'}
-            </span>
-          </label>
-          <label>参考官方日文歌词（选填，支持单曲或 === 曲名 === 多曲目）
-            <textarea rows={3} lang="ja" value={newRefLyrics}
-              placeholder="粘贴官方日文歌词后，转写阶段将注入提示词并在翻译前自动纠偏高匹配唱词"
-              onChange={(e) => setNewRefLyrics(e.target.value)}/>
-          </label>
-        </>}
-        </>}
-        {sharedGlossaries.length > 0 && <fieldset className="multi-glossary-picker">
-          <legend>通用术语库（可多选叠加，已自动内置场景基础词库）</legend>
-          <div className="multi-glossary-chips">
-            {sharedGlossaries.map((item) => {
-              const checked = newGlossaryIds.includes(item.id)
-              return <label key={item.id} className={`glossary-chip ${checked ? 'on' : ''}`}>
-                <input type="checkbox" checked={checked} onChange={(e) => setNewGlossaryIds((prev) =>
-                  e.target.checked ? [...prev, item.id] : prev.filter((id) => id !== item.id))}
-                />
-                <span>{item.name}（{item.count}）</span>
-              </label>
-            })}
-          </div>
-        </fieldset>}
-        {captionPresets.length > 0 && <label>套用字幕样式与应援色预设（选填）
-          <select value={newPresetId} onChange={(e) => setNewPresetId(e.target.value)}>
-            <option value="">使用默认样式</option>
-            {captionPresets.map((p) => <option key={p.id} value={p.id}>{p.name}（{p.speaker_count} 色）</option>)}
-          </select>
-        </label>}
-        {newMode === 'transcribe' && <>
-        <label>转写精度<select key={`asr-${library.whisper_turbo}`} name="asr_model" defaultValue="small">
-          <option value="small">标准速度（Whisper small · 推荐日常使用）</option>
-          <option value="large-v3-turbo" disabled={!library.whisper_turbo}>
-            {library.whisper_turbo
-              ? '高精度（Whisper large-v3-turbo · 专名与叠话更准）'
-              : '高精度（Whisper large-v3-turbo · 需运行 .\\download-models.ps1 --only whisper-turbo）'}
-          </option>
-        </select></label>
-        <label>翻译方式<select key={`${library.local_translation}-${library.cloud_translation}`} name="translation"
-          defaultValue={library.local_translation ? 'local' : library.cloud_translation ? 'cloud' : 'none'}>
-          <option value="local" disabled={!library.local_translation}>
-            {library.local_translation ? '本地翻译并导出双语字幕（离线 HY-MT）' : '本地翻译（尚未安装模型）'}
-          </option>
-          <option value="cloud" disabled={!library.cloud_translation}>
-            {library.cloud_translation ? `在线 API 上下文翻译（${library.cloud_model || '已配置'}）` : '在线 API 上下文翻译（请先在顶栏配置模型 API）'}
-          </option>
-          <option value="none">仅生成日语底稿</option>
-          <option value="neon">Neon 翻译（发送日文、时间码和命中词表）</option>
-        </select></label>
-        </>}
-        {error && <p className="form-error" role="alert">{error}</p>}
-        <div className="dialog-actions"><button type="button" className="secondary" onClick={() => dialog.current?.close()}>取消</button><button className="primary" disabled={busy || !newMedia || (newMode === 'import' && !importSubContent.trim())}><Play size={15}/> {newMode === 'import' ? '导入并打开工程' : '开始生成'}</button></div>
-      </form>
-    </dialog>
-    {review && project && <GeminiReview time={time(review.target.start, true)} mediaAvailable={Boolean(project.media)}
-      frameAvailable={Boolean(project.media && !project.audio_only && /\.(mp4|webm|m4v)$/i.test(project.name))}
-      onClose={() => setReview(undefined)}
-      onDownload={async (frame) => {
-        const response = await request(`/api/projects/${project.id}/gemini-review/packet`, 'POST', {
-          revision: project.revision, id: review.target.id, candidate: review.candidate, frame,
-        })
-        await downloadFile(response, `gemini-review-${review.target.start}.zip`)
-      }}
-      onPreview={(text) => api<ReviewPreview>(`/api/projects/${project.id}/gemini-review/import`, 'POST', {
-        revision: project.revision, id: review.target.id, candidate: review.candidate, text,
-      })}
-      onApply={async (text) => {
-        const saved = await api<{ project: Project; id: string }>(`/api/projects/${project.id}/gemini-review/import`, 'POST', {
-          revision: project.revision, id: review.target.id, candidate: review.candidate, text, apply: true,
-        })
-        load(saved.project, saved.id)
-        seek(review.target.start)
-        setStatus('已保存 Gemini 校对建议')
-      }}/>}
+    <NewProjectDialog
+      dialogRef={dialog}
+      videos={library.videos}
+      unreadableAudio={library.unreadable_audio}
+      seriesOptions={seriesOptions}
+      sharedGlossaries={sharedGlossaries}
+      captionPresets={captionPresets}
+      whisperTurbo={Boolean(library.whisper_turbo)}
+      vocalSep={Boolean(library.vocal_sep)}
+      localTranslation={Boolean(library.local_translation)}
+      cloudTranslation={Boolean(library.cloud_translation)}
+      cloudModel={library.cloud_model}
+      uploadingMedia={uploadingMedia}
+      busy={busy}
+      error={error}
+      formatTitle={titleOf}
+      onUploadMedia={uploadMediaFile}
+      onSubmitTranscribe={submitTranscribe}
+      onSubmitImport={submitImport}
+      onClearError={() => setError('')}
+    />
+    <Suspense fallback={panelSkeleton}>
+      {review && project && <GeminiReview time={time(review.target.start, true)} mediaAvailable={Boolean(project.media)}
+        frameAvailable={Boolean(project.media && !project.audio_only && /\.(mp4|webm|m4v)$/i.test(project.name))}
+        onClose={() => setReview(undefined)}
+        onDownload={async (frame) => {
+          const response = await request(`/api/projects/${project.id}/gemini-review/packet`, 'POST', {
+            revision: project.revision, id: review.target.id, candidate: review.candidate, frame,
+          })
+          await downloadFile(response, `gemini-review-${review.target.start}.zip`)
+        }}
+        onPreview={(text) => api<ReviewPreview>(`/api/projects/${project.id}/gemini-review/import`, 'POST', {
+          revision: project.revision, id: review.target.id, candidate: review.candidate, text,
+        })}
+        onApply={async (text) => {
+          const saved = await api<{ project: Project; id: string }>(`/api/projects/${project.id}/gemini-review/import`, 'POST', {
+            revision: project.revision, id: review.target.id, candidate: review.candidate, text, apply: true,
+          })
+          load(saved.project, saved.id)
+          seek(review.target.start)
+          setStatus('已保存 Gemini 校对建议')
+        }}/>}
+    </Suspense>
     </>}
   </div>
-}
-
-function Timeline({
-  project, clock, seek, selected, focus, findings, review,
-  showWaveform, onToggleWaveform, drawMode, onToggleDrawMode, busy,
-  onRetimeStart, onRetime, onInsertRange,
-}: {
-  project: Project
-  clock: number
-  selected: string
-  seek: (ms: number) => void
-  focus: (cue: Gap, edit?: boolean) => void
-  findings: Gap[]
-  review: (hit: Gap) => void
-  showWaveform: boolean
-  onToggleWaveform: () => void
-  drawMode: boolean
-  onToggleDrawMode: () => void
-  busy: boolean
-  onRetimeStart: () => void
-  onRetime: (cueId: string, field: 'start' | 'end', nextMs: number) => void
-  onInsertRange: (startMs: number, endMs: number) => void
-}) {
-  const duration = Math.max(1, project.end - project.start)
-  const percentage = (ms: number) => Math.min(100, Math.max(0, (ms - project.start) / duration * 100))
-  const marker = percentage(clock)
-  const hasMedia = Boolean(project.media)
-  const audio = project.audio_only && hasMedia
-  const waveformVisible = hasMedia && (audio || showWaveform)
-  const activeIdx = project.cues.findIndex((cue) => cue.id === selected)
-  const active = activeIdx >= 0 ? project.cues[activeIdx] : undefined
-  const activeRange = active ? {
-    id: active.id,
-    start: active.start,
-    end: active.end,
-    minStart: activeIdx > 0 ? Math.max(project.start, project.cues[activeIdx - 1].end) : project.start,
-    maxEnd: activeIdx + 1 < project.cues.length ? Math.min(project.end, project.cues[activeIdx + 1].start) : project.end,
-  } : undefined
-  const tracks = [{ label: '日文', kind: 'ja' }, { label: '简中', kind: 'zh' }] as const
-  return <section className="timeline" aria-label="字幕时间轴">
-    <div className="panel-head">
-      <h2><Film size={17}/> 时间轴</h2>
-      <div className="timeline-tools">
-        {hasMedia && !audio && <button type="button" className={showWaveform ? 'tag active' : 'tag'}
-          aria-pressed={showWaveform} onClick={onToggleWaveform}>波形</button>}
-        {waveformVisible && <button type="button" className={drawMode ? 'tag active' : 'tag'}
-          aria-pressed={drawMode} disabled={busy}
-          title="开启后在波形上拖选任意区间新建字幕（平时按住 Shift 拖选同样生效）"
-          onClick={onToggleDrawMode}>{drawMode ? '正在框选加句（取消）' : '框选加句'}</button>}
-        <span className="timeline-range">{time(project.start)} 至 {time(project.end)}</span>
-      </div>
-    </div>
-    <div className="timeline-inner">
-      <div className="axis-name">原片时间</div>
-      <div className="axis">
-        {Array.from({ length: 6 }, (_, i) => <span key={i} style={{ left: `${i * 20}%` }}>{time(project.start + duration * i / 5)}</span>)}
-        {!waveformVisible && <input type="range" min={project.start} max={project.end} step={50} value={Math.min(project.end, Math.max(project.start, clock))} aria-label="跳转原片时间" aria-valuetext={time(clock, true)} onChange={(e) => seek(Number(e.target.value))}/>}
-      </div>
-      {waveformVisible && <WaveformTrack
-        key={project.id}
-        projectId={project.id}
-        start={project.start}
-        end={project.end}
-        clock={clock}
-        clockLabel={time(clock, true)}
-        marker={marker}
-        seek={seek}
-        format={time}
-        drawMode={drawMode}
-        disabled={busy}
-        selection={active && { left: percentage(active.start), width: Math.max(0.25, percentage(active.end) - percentage(active.start)) }}
-        activeCue={activeRange}
-        onRetimeStart={onRetimeStart}
-        onRetime={active ? (field, nextMs) => onRetime(active.id, field, nextMs) : undefined}
-        onInsertRange={onInsertRange}
-      />}
-      {audio && findings.length > 0 && <div className="track">
-        <span>疑点</span>
-        <div className="lane dialogue-lane">
-          {findings.map((hit) => <button type="button" key={hit.id}
-            className={`dialogue-marker ${hit.kind || 'gap'} ${hit.id === selected ? 'selected' : ''}`}
-            style={{ left: `${percentage(hit.start)}%`, width: `${percentage(hit.end) - percentage(hit.start)}%` }}
-            title={`${findingLabel(hit.kind)} ${time(hit.start, true)}`} aria-label={`回听${findingLabel(hit.kind)} ${time(hit.start, true)}`}
-            tabIndex={-1} onClick={() => review(hit)}/>)}
-          <div className="playhead" style={{ left: `${marker}%` }} aria-hidden="true"/>
-        </div>
-      </div>}
-      {tracks.map((track) => <div className="track" key={track.kind}>
-        <span>{track.label}</span>
-        <div className={`lane ${track.kind}`}>
-          {project.cues.filter((cue) => cue[track.kind]).map((cue) => <button key={cue.id} className={`clip ${selected === cue.id ? 'selected' : ''} ${flagged(cue, project.semantic) ? 'flagged' : ''}`}
-            style={{ left: `${percentage(cue.start)}%`, width: `${percentage(cue.end) - percentage(cue.start)}%` }} title={`${time(cue.start)} ${cue[track.kind]}`}
-            aria-label={`${track.label}字幕 ${time(cue.start)}`} tabIndex={-1} onClick={() => focus(cue, true)}/>)}
-          <div className="playhead" style={{ left: `${marker}%` }} />
-        </div>
-      </div>)}
-    </div>
-  </section>
 }
 
 createRoot(document.getElementById('root')!).render(<App/>)

@@ -226,8 +226,8 @@ export function GlossaryLibrary({ onClose, onChanged }: {
       {selectedBuiltin ? <div className="glossary-lib-editor">
         <div className="glossary-lib-name-row">
           <div>
-            <strong style={{ fontSize: 15 }}>{selectedBuiltin.name}</strong>
-            <p className="episode-editor-note" style={{ margin: '4px 0 0' }}>{selectedBuiltin.description}</p>
+            <strong className="builtin-title">{selectedBuiltin.name}</strong>
+            <p className="episode-editor-note builtin-desc">{selectedBuiltin.description}</p>
           </div>
           <button type="button" className="primary" onClick={() => copyBuiltinToCustom(selectedBuiltin)}>
             <Copy size={13}/> 复制为自定义术语库

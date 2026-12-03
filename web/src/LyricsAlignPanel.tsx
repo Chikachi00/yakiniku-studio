@@ -158,13 +158,13 @@ export function LyricsAlignPanel({
   const rangeIds = rangeCueIds()
 
   return <section className="series-glossary lyrics-align-panel" aria-label="Live 歌词对齐与 MC/歌词分轨">
-    <div className="panel-head" style={{ padding: 0, marginBottom: 8 }}>
-      <h2 style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0, fontSize: 15 }}>
+    <div className="panel-head inline-panel-head">
+      <h2 className="inline-panel-title">
         <Music size={16}/> Live 官方歌词对齐与唱段管理
       </h2>
       <button type="button" className="icon" aria-label="关闭歌词对齐面板" onClick={onClose}><X size={16}/></button>
     </div>
-    <p className="episode-editor-note" style={{ marginBottom: 8 }}>
+    <p className="episode-editor-note inline-panel-note">
       支持单曲直接粘贴、<code>=== 曲名 ===</code> 多曲目歌单、<strong>中日双语对照</strong>（交替行或 <code>日文 || 中文</code>）及带时间戳的 <strong>.lrc</strong> 文件；命中后保留 Whisper 毫秒时间码并可直接填入对照中文译文。
     </p>
     <div className="lyrics-quick-bar">
@@ -234,7 +234,7 @@ export function LyricsAlignPanel({
       </>}
     </div>}
 
-    <label className="manga-field" style={{ marginTop: 8 }}>
+    <label className="manga-field inline-panel-field">
       <span>官方歌词（支持日文单语、中日对照或 .lrc 时间轴）</span>
       <textarea
         rows={5}
@@ -267,7 +267,7 @@ export function LyricsAlignPanel({
         <span>
           匹配到 {matches.length} 条唱词（已勾选 {selectedIds.length} 条{bilingualCount > 0 ? ` · ${bilingualCount} 条含对照中文` : ''}）
         </span>
-        <div style={{ display: 'flex', gap: 6 }}>
+        <div className="inline-btn-row">
           <button type="button" className="mini" onClick={() => {
             const all: Record<string, boolean> = {}
             for (const m of matches) all[m.id] = true

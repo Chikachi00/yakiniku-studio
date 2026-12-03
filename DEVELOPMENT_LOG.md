@@ -946,3 +946,21 @@
   - 新增纯标准库 `subtitle_import.py` 与 `POST /api/projects/import-subtitles`：支持导入双语 SRT 与双轨/单轨 ASS（自动合并同时间双轨、保留 `Name` 演唱者与 `♪` 歌词标记），在「新建字幕工程」弹窗切至「导入已有 SRT / ASS」即可跳过转写零等待进入工作台。
   - 新增 `POST /api/projects/{project}/shift-timing`（支持全部字幕或从当前句往后批量平移，保留 `source.ja.json` 不可变）与 `PUT /api/projects/{project}/media`（通过 `meta.json` 覆盖媒体绑定，播放器、波形、预览、硬压与分享视频同步切至新蓝光/高清原片），前端工程顶栏新增「调轴 / 换源」面板。
 - **验收与回归**：新增 [tests/test_v16_productivity.py](tests/test_v16_productivity.py)，全量后端单元测试 **159/159 通过**（`17.21s`），前端 `tsc --noEmit && vite build` 通过（`2.15s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。
+
+## 90. Wave 1 前端架构瘦身、`React.lazy` 按需分包与 `CueRow` 渲染优化
+
+为提升首屏加载速度、消除长工程（900+ 字幕）播放时的列表重渲染抖动并降低单文件维护成本，按工程质量与前端现代化整改计划完成 Wave 1 架构升级：
+
+- **组件拆分与 `main.tsx` 瘦身**：
+  - 从 [web/src/main.tsx](web/src/main.tsx) 拆出 5 个独立强类型（`readonly` Props）组件：
+    - [web/src/CueRow.tsx](web/src/CueRow.tsx)：`React.memo` 包裹的单条字幕行组件，配合 `useCallback` 化的 `handleSelectCue`，避免播放期间每 250ms `timeupdate` 触发整张字幕列表全量 diff。
+    - [web/src/TimingToolsPanel.tsx](web/src/TimingToolsPanel.tsx)：封装时间轴整体/区间平移与高清原片换绑面板及其表单状态。
+    - [web/src/ProjectGlossaryPanel.tsx](web/src/ProjectGlossaryPanel.tsx)：封装工程叠加术语库快捷开关面板。
+    - [web/src/NewProjectDialog.tsx](web/src/NewProjectDialog.tsx)：封装「AI 转写新建 / 导入已有 SRT·ASS」双模式对话框与 13 项弹窗表单状态、素材拖拽上传与表单校验逻辑。
+    - [web/src/Timeline.tsx](web/src/Timeline.tsx)：独立时间轴与双语轨道组件，消除 `main.tsx` 底部内联组件定义。
+  - `web/src/main.tsx` 由 **2,340 行 / 64 个 `useState`** 精简至 **2,016 行 / 48 个 `useState`**（`-324` 行、`-16` 个状态钩子）。
+- **`React.lazy` + `Suspense` 路由与面板分包**：
+  - 对 `MangaWorkbench`（`61.26 kB`）、`ShareVideo`（`11.43 kB`）、`LyricsAlignPanel`（`10.20 kB`）、`BurnVideo`（`8.04 kB`）、`GlossaryLibrary`（`6.94 kB`）、`SubtitleSearchReplace`（`6.22 kB`）、`TermDiscoveryPanel`（`5.74 kB`）、`LlmSettingsDrawer`（`5.51 kB`）、`SpeakerClusterPanel`（`5.30 kB`）、`JobsPanel`（`4.31 kB`）、`GeminiReview`（`3.77 kB`）、`EnvDoctorPanel`（`2.58 kB`）共 12 个次级抽屉/工作台启用 `React.lazy` 懒加载，并配以暖纸风格 `.panel-skeleton` 骨架屏占位。
+  - 主 JS 包 `web/dist/assets/index-*.js` 由 **471.87 kB**（gzip `142.91 kB`）降至 **344.68 kB**（gzip `108.64 kB`），主包体积减少 **127.19 kB（-27.0%）**、gzip 减少 **34.27 kB（-24.0%）**。
+- **静态内联样式清理**：清理 [web/src/LyricsAlignPanel.tsx](web/src/LyricsAlignPanel.tsx)、[web/src/GlossaryLibrary.tsx](web/src/GlossaryLibrary.tsx)、[web/src/TimingToolsPanel.tsx](web/src/TimingToolsPanel.tsx)、[web/src/ProjectGlossaryPanel.tsx](web/src/ProjectGlossaryPanel.tsx) 与 `main.tsx` 中的静态 `style={{ ... }}`，统一收口至 [web/src/style.css](web/src/style.css) 语义类名（`.inline-panel-head`、`.inline-panel-title`、`.inline-panel-actions`、`.inline-panel-note`、`.inline-panel-field`、`.inline-btn-row`、`.builtin-title`、`.builtin-desc`、`.hidden-row`、`.panel-skeleton`）。
+- **验证与回归**：前端 `tsc --noEmit && vite build` 0 报错通过（`2.15s`），全量后端单元测试 **159/159 通过**（`9.53s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。

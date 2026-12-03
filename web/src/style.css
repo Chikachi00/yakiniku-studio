@@ -1046,3 +1046,18 @@ dialog .neon-check { display: flex; align-items: flex-start; gap: 7px }
 .timing-shift-row input[type="number"] { width: 84px; height: 28px; padding: 0 6px; border: 1px solid var(--field-line); border-radius: 6px; background: var(--paper) }
 .timing-shift-row select { height: 28px; padding: 0 8px; border: 1px solid var(--field-line); border-radius: 6px; background: var(--paper); max-width: 280px }
 .timing-quick-steps { display: inline-flex; flex-wrap: wrap; gap: 4px }
+.inline-panel-head { padding: 0; margin-bottom: 8px }
+.inline-panel-title { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 15px }
+.inline-panel-actions { display: flex; gap: 6px; align-items: center }
+.inline-panel-note { margin-bottom: 8px }
+.inline-panel-field { margin-top: 8px }
+.inline-btn-row { display: flex; gap: 6px }
+.builtin-title { font-size: 15px }
+.builtin-desc { margin: 4px 0 0 }
+.hidden-row { display: none }
+.panel-skeleton { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 10px; background: var(--paper); border: 1px solid var(--line); margin-bottom: 10px }
+.panel-skeleton span { display: block; height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--ground) 0%, var(--light-shell) 50%, var(--ground) 100%); background-size: 200% 100%; animation: skeleton-shimmer 1.2s ease-in-out infinite }
+.panel-skeleton span:first-child { width: 38%; height: 16px }
+.panel-skeleton span:nth-child(2) { width: 82% }
+.panel-skeleton span:last-child { width: 64% }
+@keyframes skeleton-shimmer { 0% { background-position: 200% 0 } 100% { background-position: -200% 0 } }

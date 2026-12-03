@@ -1,0 +1,149 @@
+import { Film } from 'lucide-react'
+import { WaveformTrack } from './WaveformTrack'
+
+export interface TimelineCue {
+  id: string
+  start: number
+  end: number
+  ja: string
+  zh: string
+  flag: string
+  resolved: boolean
+}
+
+export interface TimelineGap {
+  id: string
+  start: number
+  end: number
+  ja: string
+  kind?: 'gap' | 'short-gap' | 'in-cue' | 'overlap' | 'turn' | 'disagreement'
+}
+
+export interface TimelineProps {
+  readonly projectId: string
+  readonly media: string | null
+  readonly audioOnly: boolean
+  readonly start: number
+  readonly end: number
+  readonly cues: TimelineCue[]
+  readonly clock: number
+  readonly selected: string
+  readonly findings: TimelineGap[]
+  readonly showWaveform: boolean
+  readonly drawMode: boolean
+  readonly busy: boolean
+  readonly formatTime: (ms: number, fractions?: boolean) => string
+  readonly findingLabel: (kind?: TimelineGap['kind']) => string
+  readonly isFlagged: (cue: TimelineCue) => boolean
+  readonly seek: (ms: number) => void
+  readonly focus: (cue: TimelineGap, edit?: boolean) => void
+  readonly review: (hit: TimelineGap) => void
+  readonly onToggleWaveform: () => void
+  readonly onToggleDrawMode: () => void
+  readonly onRetimeStart: () => void
+  readonly onRetime: (cueId: string, field: 'start' | 'end', nextMs: number) => void
+  readonly onInsertRange: (startMs: number, endMs: number) => void
+}
+
+export function Timeline({
+  projectId,
+  media,
+  audioOnly,
+  start,
+  end,
+  cues,
+  clock,
+  selected,
+  findings,
+  showWaveform,
+  drawMode,
+  busy,
+  formatTime,
+  findingLabel,
+  isFlagged,
+  seek,
+  focus,
+  review,
+  onToggleWaveform,
+  onToggleDrawMode,
+  onRetimeStart,
+  onRetime,
+  onInsertRange,
+}: TimelineProps) {
+  const duration = Math.max(1, end - start)
+  const percentage = (ms: number) => Math.min(100, Math.max(0, (ms - start) / duration * 100))
+  const marker = percentage(clock)
+  const hasMedia = Boolean(media)
+  const audio = audioOnly && hasMedia
+  const waveformVisible = hasMedia && (audio || showWaveform)
+  const activeIdx = cues.findIndex((cue) => cue.id === selected)
+  const active = activeIdx >= 0 ? cues[activeIdx] : undefined
+  const activeRange = active ? {
+    id: active.id,
+    start: active.start,
+    end: active.end,
+    minStart: activeIdx > 0 ? Math.max(start, cues[activeIdx - 1].end) : start,
+    maxEnd: activeIdx + 1 < cues.length ? Math.min(end, cues[activeIdx + 1].start) : end,
+  } : undefined
+  const tracks = [{ label: '日文', kind: 'ja' }, { label: '简中', kind: 'zh' }] as const
+
+  return <section className="timeline" aria-label="字幕时间轴">
+    <div className="panel-head">
+      <h2><Film size={17}/> 时间轴</h2>
+      <div className="timeline-tools">
+        {hasMedia && !audio && <button type="button" className={showWaveform ? 'tag active' : 'tag'}
+          aria-pressed={showWaveform} onClick={onToggleWaveform}>波形</button>}
+        {waveformVisible && <button type="button" className={drawMode ? 'tag active' : 'tag'}
+          aria-pressed={drawMode} disabled={busy}
+          title="开启后在波形上拖选任意区间新建字幕（平时按住 Shift 拖选同样生效）"
+          onClick={onToggleDrawMode}>{drawMode ? '正在框选加句（取消）' : '框选加句'}</button>}
+        <span className="timeline-range">{formatTime(start)} 至 {formatTime(end)}</span>
+      </div>
+    </div>
+    <div className="timeline-inner">
+      <div className="axis-name">原片时间</div>
+      <div className="axis">
+        {Array.from({ length: 6 }, (_, i) => <span key={i} style={{ left: `${i * 20}%` }}>{formatTime(start + duration * i / 5)}</span>)}
+        {!waveformVisible && <input type="range" min={start} max={end} step={50} value={Math.min(end, Math.max(start, clock))} aria-label="跳转原片时间" aria-valuetext={formatTime(clock, true)} onChange={(e) => seek(Number(e.target.value))}/>}
+      </div>
+      {waveformVisible && <WaveformTrack
+        key={projectId}
+        projectId={projectId}
+        start={start}
+        end={end}
+        clock={clock}
+        clockLabel={formatTime(clock, true)}
+        marker={marker}
+        seek={seek}
+        format={formatTime}
+        drawMode={drawMode}
+        disabled={busy}
+        selection={active && { left: percentage(active.start), width: Math.max(0.25, percentage(active.end) - percentage(active.start)) }}
+        activeCue={activeRange}
+        onRetimeStart={onRetimeStart}
+        onRetime={active ? (field, nextMs) => onRetime(active.id, field, nextMs) : undefined}
+        onInsertRange={onInsertRange}
+      />}
+      {audio && findings.length > 0 && <div className="track">
+        <span>疑点</span>
+        <div className="lane dialogue-lane">
+          {findings.map((hit) => <button type="button" key={hit.id}
+            className={`dialogue-marker ${hit.kind || 'gap'} ${hit.id === selected ? 'selected' : ''}`}
+            style={{ left: `${percentage(hit.start)}%`, width: `${percentage(hit.end) - percentage(hit.start)}%` }}
+            title={`${findingLabel(hit.kind)} ${formatTime(hit.start, true)}`} aria-label={`回听${findingLabel(hit.kind)} ${formatTime(hit.start, true)}`}
+            tabIndex={-1} onClick={() => review(hit)}/>)}
+          <div className="playhead" style={{ left: `${marker}%` }} aria-hidden="true"/>
+        </div>
+      </div>}
+      {tracks.map((track) => <div className="track" key={track.kind}>
+        <span>{track.label}</span>
+        <div className={`lane ${track.kind}`}>
+          {cues.filter((cue) => cue[track.kind]).map((cue) => <button key={cue.id} className={`clip ${selected === cue.id ? 'selected' : ''} ${isFlagged(cue) ? 'flagged' : ''}`}
+            style={{ left: `${percentage(cue.start)}%`, width: `${percentage(cue.end) - percentage(cue.start)}%` }} title={`${formatTime(cue.start)} ${cue[track.kind]}`}
+            aria-label={`${track.label}字幕 ${formatTime(cue.start)}`} tabIndex={-1} onClick={() => focus(cue, true)}/>)}
+          <div className="playhead" style={{ left: `${marker}%` }} />
+        </div>
+      </div>)}
+    </div>
+  </section>
+}
