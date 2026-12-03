@@ -1,7 +1,9 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, KeyRound, Keyboard, Maximize2, Moon, PanelLeftClose, PanelLeftOpen, Pause, Pencil, Play, Plus, Redo2, RotateCcw, Save, Search, ShieldCheck, SkipBack, SkipForward, SlidersHorizontal, Sun, Trash2, Type, Undo2, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
+import './styles/tokens.css'
 import './style.css'
+import './styles/v2-studio.css'
 import { createRoot } from 'react-dom/client'
 import { CaptionOverlay } from './CaptionOverlay'
 import { CaptionSettings, defaultLayout, readLayout, resetPositions, storeLayout } from './CaptionSettings'
@@ -15,8 +17,8 @@ import type { SubtitleReplaceItem } from './SubtitleSearchReplace'
 import { SeriesGlossary } from './SeriesGlossary'
 import type { SharedGlossary } from './GlossaryLibrary'
 import type { SongTitleCard } from './LyricsAlignPanel'
-import { CueRow } from './CueRow'
 import type { CueRowItem } from './CueRow'
+import { VirtualCueList } from './VirtualCueList'
 import { CueEditor } from './CueEditor'
 import { TimingToolsPanel } from './TimingToolsPanel'
 import { ProjectGlossaryPanel } from './ProjectGlossaryPanel'
@@ -2001,18 +2003,16 @@ function App() {
                           <button className="mini" disabled={busy || projectLocked} onClick={() => openReview(gap, true)}>Gemini 校对</button>}
                       </div>
                     </article>) : <div className="list-empty">{project.audio_only ? '暂无对白疑点' : '暂无漏句候选'}</div>) :
-                    visible.length ? visible.map((cue) => (
-                      <CueRow
-                        key={cue.id}
-                        cue={cue}
-                        selected={cue.id === selected}
-                        isFlagged={flagged(cue, project.semantic)}
-                        metric={readabilityMap.get(cue.id)}
-                        oshiColor={cue.speaker ? caption.speaker_colors?.[cue.speaker.trim()]?.stroke : undefined}
-                        timeLabel={time(cue.start)}
-                        onSelect={handleSelectCue}
-                      />
-                    )) : <div className="list-empty">未找到符合条件的字幕</div>}
+                    visible.length ? <VirtualCueList
+                      cues={visible}
+                      selectedId={selected}
+                      containerRef={list}
+                      isFlagged={(cue) => flagged(cue, project.semantic)}
+                      getMetric={(cueId) => readabilityMap.get(cueId)}
+                      getOshiColor={(cue) => cue.speaker ? caption.speaker_colors?.[cue.speaker.trim()]?.stroke : undefined}
+                      formatTime={time}
+                      onSelect={handleSelectCue}
+                    /> : <div className="list-empty">未找到符合条件的字幕</div>}
                   </div>
                   {editing && current && view !== 'gaps' && (splitInfo ? <SplitEditor key={current.id}
                     cue={current} info={splitInfo} clock={clock} busy={busy || projectLocked} format={time}

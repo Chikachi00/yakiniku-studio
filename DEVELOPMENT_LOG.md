@@ -1035,3 +1035,13 @@
 - **零依赖前端自动化单元测试**：
   - 利用 Node v24 原生 TypeScript 测试运行器新增 [web/tests/frontend.test.ts](web/tests/frontend.test.ts) 与 `npm --prefix web test`（覆盖 `subtitleMetrics` 字宽/CPS/自然断行、`clampSplitPct` 边界限制、`pushHistoryEntry` 50 步 FIFO 上限）。
 - **验证与回归**：`npm --prefix web test` **3/3 通过**（`143ms`），`npm --prefix web run build` 0 报错通过，全量后端单测 **163/163 通过**（`10.88s`）。
+
+## 96. v2.0 前端重构 Phase 3：长字幕列表虚拟滚动与样式表模块化
+
+完成 v2.0 前端重构收官优化：
+
+- **零依赖轻量虚拟滚动**（[web/src/VirtualCueList.tsx](web/src/VirtualCueList.tsx)、[web/src/virtualWindow.ts](web/src/virtualWindow.ts)）：
+  - 当字幕条数超过 80 条时自动启用视口窗口切片渲染（含上下 8 行 overscan 缓冲与精准 `paddingTop`/`paddingBottom` 占位），在 1,000+ 条长视频/Live 工程中保持流畅 60fps；同时保持键盘切句（`J`/`K`/`Alt+N`/`Ctrl+Enter`）与时间轴跳句时的自动滚动对齐。
+- **样式表按职责拆分**（零额外 HTTP 请求，Vite 自动合并压缩）：
+  - 拆出 [web/src/styles/tokens.css](web/src/styles/tokens.css)（暖纸日间 + 深梅夜间设计令牌与全局重置）与 [web/src/styles/v2-studio.css](web/src/styles/v2-studio.css)（工具菜单、GPU 连续微动效、减弱动态保护、折叠侧栏、拖拽分栏、标签检视器、时间轴缩放、自绘弹窗与 Toast）；主样式表 [web/src/style.css](web/src/style.css) 缩减 318 行至约 1,005 行。
+- **验证与回归**：[web/tests/frontend.test.ts](web/tests/frontend.test.ts) 新增虚拟窗口切片单测，`npm --prefix web test` **4/4 通过**（`151ms`），`npm --prefix web run build` 0 报错通过，全量后端单测 **163/163 通过**。

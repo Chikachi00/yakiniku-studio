@@ -1,0 +1,105 @@
+/* Hallmark · scope: app · genre: editorial · redesign: polish · built: 烤肉工坊 */
+/* Review: separate video and editing surfaces, keep review states readable at working density. */
+:root {
+  font-family: var(--type-ui);
+  color: var(--ink);
+  background: var(--ground);
+  font-synthesis: none;
+  --type-ui: "DM Sans Variable", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --type-ja: "DM Sans Variable", "Yu Gothic UI", "Meiryo", "Microsoft YaHei UI", sans-serif;
+  --ink: #261b26;
+  --muted: #6e6067;
+  --plum: #342335;
+  --accent: #842b37;
+  --paper: #fffcf6;
+  --ground: #f6f2e9;
+  --line: #e5dcd1;
+  --wash: #f5e6e5;
+  --numbers: "DM Sans Variable", "Microsoft YaHei UI", sans-serif;
+  --accent-hover: #6e1c2c;
+  --accent-pressed: #581725;
+  --focus: #a34057;
+  --lavender-ink: #6b344e;
+  --lavender-edge: #e2c7d1;
+  --lavender-soft: #f7e8ed;
+  --lavender-strong: #eacdd7;
+  --light-shell: #eee7de;
+  --neutral-strong: #e6dcd3;
+  --neutral-soft: #f8f0e8;
+  --field-line: #9a828b;
+  --disabled-bg: #eee6df;
+  --disabled-ink: #75666d;
+  --scroll-thumb: #cec0bd;
+  --on-dark: #fff8ef;
+  --on-dark-muted: #e5cfda;
+  --video-ground: #261e29;
+  --caption-ink: #211824e6;
+  --caption-hover: #21182466;
+  --caption-outline: #f2d1ae;
+  --marker-soft: #9a7b87;
+  --play-hover: #523650;
+  --brand-tile: #e7b49d;
+  --online: #b8cf96;
+  --review-ink: #79501e;
+  --review-bg: #f6ebd5;
+  --review-clip: #eab969;
+  --review-edge: #c48944;
+  --track-ja: #dfc9d9;
+  --track-ja-edge: #d0b7cb;
+  --track-zh: #edc6b1;
+  --track-zh-edge: #dcb199;
+  --track-selection: #9b4b69;
+  --track-selection-edge: #7d2d4c;
+  --error-ink: #7f2c35;
+  --error-bg: #f9e4e1;
+  --modal-shadow: #271a2844;
+  --modal-backdrop: #291e29a3;
+  --ease-out-expo: cubic-bezier(0.32, 0.72, 0, 1);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #f2ebe2;
+  --muted: #a99bb0;
+  --plum: #16101a;
+  --accent: #d95367;
+  --paper: #211a26;
+  --ground: #161119;
+  --line: #34293b;
+  --wash: #302234;
+  --accent-hover: #e56679;
+  --accent-pressed: #c24256;
+  --focus: #eb7a8d;
+  --lavender-ink: #f2b4c4;
+  --lavender-edge: #5d354a;
+  --lavender-soft: #351f2d;
+  --lavender-strong: #492a3d;
+  --light-shell: #1b1520;
+  --neutral-strong: #2c2332;
+  --neutral-soft: #28202e;
+  --field-line: #574861;
+  --disabled-bg: #261f2b;
+  --disabled-ink: #7d6f85;
+  --scroll-thumb: #4b3d54;
+  --on-dark: #fff8ef;
+  --on-dark-muted: #d8c3d0;
+  --video-ground: #0e0a11;
+  --marker-soft: #856d80;
+  --play-hover: #3b2a42;
+  --review-ink: #f0c27b;
+  --review-bg: #342818;
+  --review-clip: #b38036;
+  --review-edge: #8e6329;
+  --track-ja: #4c354c;
+  --track-ja-edge: #684968;
+  --track-zh: #5a3c33;
+  --track-zh-edge: #7c5246;
+  --track-selection: #c95d75;
+  --track-selection-edge: #e2788f;
+  --error-ink: #f3a1ab;
+  --error-bg: #3b1c24;
+  --modal-shadow: #00000080;
+  --modal-backdrop: #0a070cc2;
+}
+* { box-sizing: border-box }
+html, body { overflow-x: clip }
+body { margin: 0; min-width: 315px }

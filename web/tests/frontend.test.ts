@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { autoWrapSubtitle, measureCue, unwrapSubtitle, visibleCharWeight } from '../src/subtitleMetrics.ts'
 import { clampSplitPct } from '../src/hooks/useStudioPreferences.ts'
 import { MAX_HISTORY_ENTRIES, pushHistoryEntry } from '../src/hooks/useCueHistory.ts'
+import { computeVirtualWindow, VIRTUAL_THRESHOLD } from '../src/virtualWindow.ts'
 
 test('subtitleMetrics measures CJK width, CPS, and natural wrapping', () => {
   assert.equal(visibleCharWeight('你好世界'), 4)
@@ -38,4 +39,15 @@ test('pushHistoryEntry caps undo stack at 50 entries FIFO', () => {
   assert.equal(stack.length, MAX_HISTORY_ENTRIES)
   assert.deepEqual(stack[0].cues, [10])
   assert.deepEqual(stack[stack.length - 1].cues, [59])
+})
+
+test('computeVirtualWindow bypasses small lists and slices large cue lists accurately', () => {
+  const small = computeVirtualWindow(VIRTUAL_THRESHOLD, 300, 420)
+  assert.deepEqual(small, { startIndex: 0, endIndex: VIRTUAL_THRESHOLD, padTop: 0, padBottom: 0 })
+
+  const mid = computeVirtualWindow(1000, 7600, 456, 76, 8)
+  assert.equal(mid.startIndex, 92)
+  assert.equal(mid.endIndex, 114)
+  assert.equal(mid.padTop, 92 * 76)
+  assert.equal(mid.padBottom, (1000 - 114) * 76)
 })
