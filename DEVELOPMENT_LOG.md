@@ -1004,3 +1004,19 @@
   2. **生产力三件套**（`4ab6de3`）：跨工程字幕样式与应援色企划预设库、官方双语歌词行首演唱者自动识别、外部 `.srt`/`.ass` 直接导入、时间轴整体/区间平移与 BD 高清原片换绑。
   3. **Wave 1–3 全栈架构与安全升级**（`158b042`、`1d84bf1`、`be5836d`）：前端 5 组件拆分 + 12 个次级抽屉 `React.lazy` 分包（主 JS 包 `-27.0%`）+ `CueRow` `React.memo` 渲染优化；工程顶栏「工程工具 ▾」分组降噪 + 5 处 GPU-only 微动效 + WCAG 2.2 AA（`24×24px` 应援色点 + `Escape` 焦点返还）+ `.stitch/DESIGN.md`；后端拆分 `glossary_presets_web.py` 与 `lyrics_timing_web.py`（`studio_web.py` `-366` 行）+ 安全响应头中间件 + 路径边界校验 + 外呼 URL `http/https` 白名单。
 - **发布前终检**：前端 `tsc --noEmit && vite build` 0 报错通过，后端单元测试 **163/163 通过**，`npm audit --omit=dev` **0 vulnerabilities**，`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**，随后打标签 `v1.6.0` 并发布 GitHub Latest Release。
+
+## 94. v2.0 前端重构 Phase 1：双主题、折叠侧栏、可拖拽分栏、检视器标签化与波形缩放
+
+按 v2.0 交互原型完成首期前端布局与体验大改：
+
+- **暖纸日间 ↔ 深梅夜间双主题**：
+  - 在 [web/src/style.css](web/src/style.css) 新增完整的 `:root[data-theme="dark"]` 深梅夜间令牌体系（覆盖底色、卡片、表单控件、双语轨与告警色），在顶栏新增一键 `夜间 / 日间` 切换按钮并持久化至 `localStorage['yakiniku-theme']`；[web/src/WaveformTrack.tsx](web/src/WaveformTrack.tsx) 通过 `MutationObserver` 监听 `data-theme` 变化实时重绘波形画布。
+- **左侧工程侧栏一键折叠**：
+  - 在 [web/src/main.tsx](web/src/main.tsx) 侧栏标题行新增折叠/展开按钮（`PanelLeftClose` / `PanelLeftOpen`），折叠后收缩为 `58px` 紧凑图标轨并持久化偏好，将横向空间还给原片预览与字幕精校。
+- **右侧检视器标签化（`字幕审校` / `字幕样式`）+ 内部滚动限高**：
+  - 将 `<CaptionSettings />` 从播放器下方迁入右侧检视器的独立「`字幕样式`」标签（显示已配置应援色数量徽章），并将 `.inspector` 改为 Flex 纵排 + `max-height: max(480px, calc(100svh - 320px))` 内部滚动，彻底解决打开样式面板把波形时间轴顶出屏幕及多行表头重叠问题。
+- **中间可拖拽分栏手柄**：
+  - 在 `.workgrid` 的「原片预览」与右侧检视器之间新增 `.workgrid-splitter`（支持指针拖拽 `40%–72%`、双击复位 `58%` 与键盘左右方向键微调，持久化至 `localStorage['yakiniku-split-pct']`）。
+- **底部波形时间轴 `1× / 2× / 5×` 缩放 & 中窄屏排版修复**：
+  - 在 [web/src/Timeline.tsx](web/src/Timeline.tsx) 新增 `1× / 2× / 5×` 缩放切换与横向滚动容器 `.timeline-scroll`，放大时自动加密时间标尺刻度并由 `ResizeObserver` 高清重绘波形与双语色块；同步修复 `900px–1180px` 窄分屏下标题与面包屑竖排换行。
+- **验证与实机验收**：前端 `tsc --noEmit && vite build` 0 报错通过，全量后端单测 **163/163 通过**，并在 `http://127.0.0.1:8765` 实机完成日/夜双主题、侧栏折叠、`2×` 波形缩放与右侧字幕样式同屏验收。

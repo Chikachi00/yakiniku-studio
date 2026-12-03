@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Film } from 'lucide-react'
 import { WaveformTrack } from './WaveformTrack'
 
@@ -70,6 +71,7 @@ export function Timeline({
   onRetime,
   onInsertRange,
 }: TimelineProps) {
+  const [zoom, setZoom] = useState<1 | 2 | 5>(1)
   const duration = Math.max(1, end - start)
   const percentage = (ms: number) => Math.min(100, Math.max(0, (ms - start) / duration * 100))
   const marker = percentage(clock)
@@ -86,6 +88,7 @@ export function Timeline({
     maxEnd: activeIdx + 1 < cues.length ? Math.min(end, cues[activeIdx + 1].start) : end,
   } : undefined
   const tracks = [{ label: '日文', kind: 'ja' }, { label: '简中', kind: 'zh' }] as const
+  const tickSegments = 5 * zoom
 
   return <section className="timeline" aria-label="字幕时间轴">
     <div className="panel-head">
@@ -97,13 +100,28 @@ export function Timeline({
           aria-pressed={drawMode} disabled={busy}
           title="开启后在波形上拖选任意区间新建字幕（平时按住 Shift 拖选同样生效）"
           onClick={onToggleDrawMode}>{drawMode ? '正在框选加句（取消）' : '框选加句'}</button>}
+        <div className="timeline-zoom-group" role="group" aria-label="时间轴缩放">
+          {([1, 2, 5] as const).map((level) => (
+            <button
+              key={level}
+              type="button"
+              className={zoom === level ? 'tag active' : 'tag'}
+              aria-pressed={zoom === level}
+              title={`时间轴缩放 ${level} 倍`}
+              onClick={() => setZoom(level)}
+            >{level}×</button>
+          ))}
+        </div>
         <span className="timeline-range">{formatTime(start)} 至 {formatTime(end)}</span>
       </div>
     </div>
-    <div className="timeline-inner">
+    <div className="timeline-scroll">
+    <div className="timeline-inner" style={zoom > 1 ? { width: `${zoom * 100}%` } : undefined}>
       <div className="axis-name">原片时间</div>
       <div className="axis">
-        {Array.from({ length: 6 }, (_, i) => <span key={i} style={{ left: `${i * 20}%` }}>{formatTime(start + duration * i / 5)}</span>)}
+        {Array.from({ length: tickSegments + 1 }, (_, i) => (
+          <span key={i} style={{ left: `${(i / tickSegments) * 100}%` }}>{formatTime(start + duration * i / tickSegments)}</span>
+        ))}
         {!waveformVisible && <input type="range" min={start} max={end} step={50} value={Math.min(end, Math.max(start, clock))} aria-label="跳转原片时间" aria-valuetext={formatTime(clock, true)} onChange={(e) => seek(Number(e.target.value))}/>}
       </div>
       {waveformVisible && <WaveformTrack
@@ -144,6 +162,7 @@ export function Timeline({
           <div className="playhead" style={{ left: `${marker}%` }} />
         </div>
       </div>)}
+    </div>
     </div>
   </section>
 }

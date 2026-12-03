@@ -109,8 +109,13 @@ export function WaveformTrack({
 
     const observer = new ResizeObserver(draw)
     observer.observe(element)
+    const themeObserver = new MutationObserver(draw)
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     draw()
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      themeObserver.disconnect()
+    }
   }, [peaks])
 
   const duration = Math.max(1, end - start)

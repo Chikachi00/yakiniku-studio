@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, KeyRound, Keyboard, Maximize2, Music, Pause, Pencil, Play, Plus, Redo2, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, SlidersHorizontal, Sparkles, Trash2, Type, Undo2, Volume2, VolumeX, X } from 'lucide-react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, KeyRound, Keyboard, Maximize2, Moon, Music, PanelLeftClose, PanelLeftOpen, Pause, Pencil, Play, Plus, Redo2, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, SlidersHorizontal, Sparkles, Sun, Trash2, Type, Undo2, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -177,8 +177,35 @@ function App() {
   const stage = useRef<HTMLDivElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const workgridRef = useRef<HTMLDivElement>(null)
   const pendingSeek = useRef(0)
   const previewEnd = useRef<number | null>(null)
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try { return localStorage.getItem('yakiniku-theme') === 'dark' ? 'dark' : 'light' } catch { return 'light' }
+  })
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try { return localStorage.getItem('yakiniku-sidebar-collapsed') === '1' } catch { return false }
+  })
+  const [splitPct, setSplitPct] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem('yakiniku-split-pct'))
+      return Number.isFinite(n) && n >= 40 && n <= 72 ? n : 58
+    } catch { return 58 }
+  })
+  const [splitDragging, setSplitDragging] = useState(false)
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    try { localStorage.setItem('yakiniku-theme', theme) } catch { /* ignore */ }
+  }, [theme])
+
+  useEffect(() => {
+    try { localStorage.setItem('yakiniku-sidebar-collapsed', sidebarCollapsed ? '1' : '0') } catch { /* ignore */ }
+  }, [sidebarCollapsed])
+
+  useEffect(() => {
+    try { localStorage.setItem('yakiniku-split-pct', String(Math.round(splitPct * 10) / 10)) } catch { /* ignore */ }
+  }, [splitPct])
 
   function load(data: Project, selectedId?: string) {
     setProject(data)
@@ -1156,6 +1183,12 @@ function App() {
           onClick={(e) => { rememberTrigger(e.currentTarget); setUtilityDrawer((cur) => cur === 'doctor' ? 'none' : 'doctor') }}>
           <ShieldCheck size={14}/> 环境自检
         </button>
+        <button type="button" className={theme === 'dark' ? 'top-tool on' : 'top-tool'}
+          aria-pressed={theme === 'dark'}
+          title={theme === 'dark' ? '切换暖纸日间模式' : '切换深梅夜间模式'}
+          onClick={() => setTheme((cur) => cur === 'dark' ? 'light' : 'dark')}>
+          {theme === 'dark' ? <Sun size={14}/> : <Moon size={14}/>} {theme === 'dark' ? '日间' : '夜间'}
+        </button>
       </div>
       <div className="mode"><i/> 本地工作区</div>
     </header>
@@ -1190,10 +1223,22 @@ function App() {
       openProjectRequest={mangaTargetProject}
       cloudTranslationReady={Boolean(library.cloud_translation)}
       cloudModel={library.cloud_model}
-    /></Suspense> : <><div className="shell">
-      <aside className="sidebar">
-        <div className="library-heading"><h2>字幕工程</h2><span>{library.projects.length}</span></div>
-        <button className="new" onClick={() => { setError(''); dialog.current?.showModal() }} disabled={running}><Plus size={17}/> 新建工程</button>
+    /></Suspense> : <><div className={sidebarCollapsed ? 'shell sidebar-collapsed' : 'shell'}>
+      <aside className="sidebar" aria-label="字幕工程侧栏">
+        <div className="library-heading">
+          {!sidebarCollapsed && <><h2>字幕工程</h2><span>{library.projects.length}</span></>}
+          <button
+            type="button"
+            className="icon sidebar-toggle-btn"
+            aria-label={sidebarCollapsed ? '展开工程侧栏' : '折叠工程侧栏'}
+            title={sidebarCollapsed ? '展开工程侧栏' : '折叠工程侧栏'}
+            aria-expanded={!sidebarCollapsed}
+            onClick={() => setSidebarCollapsed((v) => !v)}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen size={16}/> : <PanelLeftClose size={16}/>}
+          </button>
+        </div>
+        <button className="new" title="新建或导入字幕工程" aria-label="新建工程" onClick={() => { setError(''); dialog.current?.showModal() }} disabled={running}><Plus size={17}/>{!sidebarCollapsed && ' 新建工程'}</button>
         {library.jobs.length > 0 && (!job || library.jobs.length > 1) && <select className="job-picker" aria-label="未完成任务"
           disabled={running}
           value={library.jobs.some((item) => item.id === job?.id) ? job?.id : ''} onChange={(event) => {
@@ -1706,7 +1751,12 @@ function App() {
               onClose={() => setSearchReplaceOpen(false)}
             />}
             </Suspense>
-            <div className="workgrid" aria-busy={loading}>
+            <div
+              ref={workgridRef}
+              className={`workgrid ${splitDragging ? 'resizing' : ''}`}
+              style={{ ['--split-left' as string]: `${splitPct}%` }}
+              aria-busy={loading}
+            >
               <section className="monitor" aria-label="原片预览">
                 <div className="panel-head"><h2>{project.audio_only ? <AudioLines size={17}/> : <Clapperboard size={17}/>} {project.audio_only ? '音频预览' : '原片预览'}</h2>
                   <div className="preview-actions">
@@ -1779,48 +1829,99 @@ function App() {
                     <button className="icon" aria-label="全屏播放" disabled={!project.media} onClick={() => void stage.current?.requestFullscreen().catch(() => setError('当前浏览器无法进入全屏。'))}><Maximize2 size={16}/></button>
                   </div>
                 </div>
-                {captionOpen && <CaptionSettings id="caption-settings" key={project.id} layout={caption}
-                  duration={project.end - project.start} pending={busy || projectLocked} audioOnly={project.audio_only}
-                  speakers={speakers}
-                  presets={captionPresets}
-                  onSavePreset={async (name, currentLayout) => {
-                    setBusy(true)
-                    setError('')
-                    try {
-                      const created = await api<CaptionPreset>('/api/caption-presets', 'POST', { name, layout: currentLayout })
-                      setCaptionPresets((prev) => [created, ...prev.filter((p) => p.id !== created.id)])
-                      setStatus(`已保存企划样式预设「${created.name}」（含 ${created.speaker_count} 个成员应援色）`)
-                    } catch (e) { setError((e as Error).message) }
-                    finally { setBusy(false) }
-                  }}
-                  onDeletePreset={async (presetId) => {
-                    setBusy(true)
-                    setError('')
-                    try {
-                      await request(`/api/caption-presets/${presetId}`, 'DELETE')
-                      setCaptionPresets((prev) => prev.filter((p) => p.id !== presetId))
-                      setStatus('已删除样式预设')
-                    } catch (e) { setError((e as Error).message) }
-                    finally { setBusy(false) }
-                  }}
-                  onChange={changeCaption}
-                  onSave={() => void saveCaption()} onPreview={(offset) => {
-                    video.current?.pause()
-                    seek(project.start + Math.min(project.end - project.start, Math.max(0, offset)))
-                    setOverlay(true)
-                  }}/>}
               </section>
-              <section className="inspector" aria-label="字幕审校">
-                <div className="panel-head"><h2><AudioLines size={17}/> 字幕审校</h2>
-                  <div className="inspector-head-right">
+              <div
+                className={`workgrid-splitter ${splitDragging ? 'dragging' : ''}`}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="拖动调整原片预览与右侧检视器宽度（双击复位）"
+                aria-valuenow={Math.round(splitPct)}
+                aria-valuemin={40}
+                aria-valuemax={72}
+                tabIndex={0}
+                title="拖动调整左右分栏比例（双击复位）"
+                onDoubleClick={() => setSplitPct(58)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowLeft') { e.preventDefault(); setSplitPct((p) => Math.max(40, p - 2)) }
+                  else if (e.key === 'ArrowRight') { e.preventDefault(); setSplitPct((p) => Math.min(72, p + 2)) }
+                }}
+                onPointerDown={(e) => {
+                  setSplitDragging(true)
+                  e.currentTarget.setPointerCapture(e.pointerId)
+                }}
+                onPointerMove={(e) => {
+                  if (!splitDragging || !workgridRef.current) return
+                  const rect = workgridRef.current.getBoundingClientRect()
+                  if (rect.width <= 0) return
+                  const next = Math.min(72, Math.max(40, ((e.clientX - rect.left) / rect.width) * 100))
+                  setSplitPct(next)
+                }}
+                onPointerUp={() => setSplitDragging(false)}
+                onPointerCancel={() => setSplitDragging(false)}
+              />
+              <section className="inspector" aria-label={captionOpen ? '字幕样式与应援色' : '字幕审校'}>
+                <div className="panel-head inspector-head">
+                  <div className="inspector-mode-tabs" role="tablist" aria-label="检视器模式">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={!captionOpen}
+                      className={!captionOpen ? 'inspector-mode-tab on' : 'inspector-mode-tab'}
+                      onClick={() => setCaptionOpen(false)}
+                    >
+                      <AudioLines size={15}/> 字幕审校
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={captionOpen}
+                      className={captionOpen ? 'inspector-mode-tab on' : 'inspector-mode-tab'}
+                      onClick={() => { setCaptionOpen(true); setOverlay(true) }}
+                    >
+                      <Type size={15}/> 字幕样式{Object.keys(caption.speaker_colors ?? {}).length > 0 ? ` · ${Object.keys(caption.speaker_colors ?? {}).length}色` : ''}
+                    </button>
+                  </div>
+                  {!captionOpen && <div className="inspector-head-right">
                     <button type="button" className="mini" disabled={!undoStack.length || busy || projectLocked}
                       title="撤销编辑（非输入焦点时可按 Ctrl+Z）" onClick={() => undoEdit()}><Undo2 size={12}/> 撤销</button>
                     <button type="button" className="mini" disabled={!redoStack.length || busy || projectLocked}
                       title="重做编辑（Ctrl+Shift+Z / Ctrl+Y）" onClick={() => redoEdit()}><Redo2 size={12}/> 重做</button>
                     <button type="button" className="mini" aria-expanded={shortcutsOpen} onClick={() => setShortcutsOpen((v) => !v)}><Keyboard size={12}/> 快捷键</button>
                     <span className="check-count"><Flag size={13}/> {count} 条待复核</span>
-                  </div>
+                  </div>}
                 </div>
+                {captionOpen ? <div className="inspector-style-body">
+                  <CaptionSettings id="caption-settings" key={project.id} layout={caption}
+                    duration={project.end - project.start} pending={busy || projectLocked} audioOnly={project.audio_only}
+                    speakers={speakers}
+                    presets={captionPresets}
+                    onSavePreset={async (name, currentLayout) => {
+                      setBusy(true)
+                      setError('')
+                      try {
+                        const created = await api<CaptionPreset>('/api/caption-presets', 'POST', { name, layout: currentLayout })
+                        setCaptionPresets((prev) => [created, ...prev.filter((p) => p.id !== created.id)])
+                        setStatus(`已保存企划样式预设「${created.name}」（含 ${created.speaker_count} 个成员应援色）`)
+                      } catch (e) { setError((e as Error).message) }
+                      finally { setBusy(false) }
+                    }}
+                    onDeletePreset={async (presetId) => {
+                      setBusy(true)
+                      setError('')
+                      try {
+                        await request(`/api/caption-presets/${presetId}`, 'DELETE')
+                        setCaptionPresets((prev) => prev.filter((p) => p.id !== presetId))
+                        setStatus('已删除样式预设')
+                      } catch (e) { setError((e as Error).message) }
+                      finally { setBusy(false) }
+                    }}
+                    onChange={changeCaption}
+                    onSave={() => void saveCaption()} onPreview={(offset) => {
+                      video.current?.pause()
+                      seek(project.start + Math.min(project.end - project.start, Math.max(0, offset)))
+                      setOverlay(true)
+                    }}/>
+                </div> : <>
                 {shortcutsOpen && <div className="shortcut-bar" role="note">
                   <span><kbd>Ctrl+S</kbd> 保存</span>
                   <span><kbd>Ctrl+Z</kbd>/<kbd>Y</kbd> 撤销/重做</span>
@@ -2018,6 +2119,7 @@ function App() {
                     </li>)}</ul>
                   </details>}
                 </div>
+                </>}
               </section>
               <Timeline
                 projectId={project.id}
