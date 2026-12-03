@@ -72,7 +72,7 @@
   /* Obsidian Pro Dark Mode (Pure neutral zinc/charcoal, zero purple cast) */
   color-scheme: dark;
   --ink: #f3f4f6;
-  --muted: #8b93a2;
+  --muted: #9ca4b4;
   --plum: #0b0d11;
   --accent: #e11d48;
   --accent-hover: #f43f5e;
@@ -86,8 +86,8 @@
   --neutral-soft: #1c1f26;
   --neutral-strong: #222732;
   --field-line: rgba(255, 255, 255, 0.12);
-  --disabled-bg: rgba(255, 255, 255, 0.04);
-  --disabled-ink: #525b6b;
+  --disabled-bg: rgba(255, 255, 255, 0.05);
+  --disabled-ink: #848e9f;
   --scroll-thumb: rgba(148, 163, 184, 0.25);
 
   --lavender-ink: #fda4af;
