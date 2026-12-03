@@ -978,3 +978,18 @@
   - 新增全局 `Escape` 逐层关闭机制（优先关闭展开的 `<details className="export">` 菜单，其次顶栏 `utilityDrawer`，再次行内工程面板，不干扰 `<dialog>` 原生关闭与 `<select>` 下拉），并在关闭后将键盘焦点自动返还至原触发按钮。
 - **设计系统令牌文档**：新增 [.stitch/DESIGN.md](.stitch/DESIGN.md)，完整沉淀暖纸手工场刊风色彩令牌、排版层级、版式与动效/无障碍契约，便于后续本地迭代及 Google Stitch MCP 复用。
 - **验证与回归**：前端 `tsc --noEmit && vite build` 0 报错通过，全量后端单元测试 **159/159 通过**（`9.07s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。
+
+## 92. Wave 3 后端路由模块化拆分与安全加固
+
+按代码审查与安全加固路线完成 Wave 3 后端工程化升级：
+
+- **`studio_web.py` 路由模块化拆分**（沿用 `video_export_web.py` 的 `register_*_routes` 模式，零破坏接口契约）：
+  - 新增 [glossary_presets_web.py](glossary_presets_web.py)：承载跨工程通用术语库 CRUD、工程叠加词库绑定与跨工程字幕样式/应援色预设库共 9 条路由及对应 Pydantic 请求模型。
+  - 新增 [lyrics_timing_web.py](lyrics_timing_web.py)：承载外部 `.srt`/`.ass` 字幕导入、高清原片换绑、时间轴整体/区间平移，以及 Live 官方歌词对齐、唱段批量标记与标点清洗共 7 条路由及对应请求模型。
+  - [studio_web.py](studio_web.py) 由 **2,225 行** 精简至 **1,859 行**（`-366` 行，`-16.4%`）。
+- **纵深安全加固**：
+  - **安全响应头中间件**：在 `create_app()` 中统一为所有 HTTP 响应添加 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=()`。
+  - **路径边界校验**：在 [studio_web.py](studio_web.py) 新增 `ensure_within(base, target)`（基于 `.resolve().is_relative_to(...)`），并在 `get_project()` 与 `upload_media()` 中强制校验，阻断越界路径访问。
+  - **外呼 URL 协议白名单**：在 [cloud_translation.py](cloud_translation.py) 新增 `_validate_http_url()`（`urllib.parse.urlparse` 校验 `http`/`https` scheme、非空 `netloc` 及禁止控制字符/空白注入），同时在 `validate_config()` 与 `_http_post_json()` 双重兜底拦截 `file://`、`ftp://`、`javascript:` 等非 HTTP(S) 协议。
+  - **前端生产依赖审计**：执行 `npm --prefix web audit --omit=dev`，结果 **0 vulnerabilities**。
+- **验收与回归**：新增 [tests/test_wave3_security_and_modules.py](tests/test_wave3_security_and_modules.py)，全量后端单元测试 **163/163 通过**（`13.01s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。

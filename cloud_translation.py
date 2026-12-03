@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 from glossary import matching_terms
@@ -43,6 +43,16 @@ def config_path(cache) -> Path:
     return Path(cache) / "llm-api.json"
 
 
+def _validate_http_url(url: str) -> str:
+    cleaned = str(url or "").strip()
+    if not cleaned or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        raise ValueError("Base URL 必须以 http:// 或 https:// 开头。")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Base URL 必须以 http:// 或 https:// 开头。")
+    return cleaned
+
+
 def validate_config(data: dict) -> dict:
     if not isinstance(data, dict):
         raise ValueError("模型 API 配置格式无效。")
@@ -52,8 +62,7 @@ def validate_config(data: dict) -> dict:
     base_url = str(data.get("base_url") or "").strip().rstrip("/")
     if not base_url:
         base_url = PRESETS["gemini"]["base_url"] if provider == "gemini" else PRESETS["openai"]["base_url"]
-    if not re.match(r"^https?://[^\s/]+", base_url, re.IGNORECASE):
-        raise ValueError("Base URL 必须以 http:// 或 https:// 开头。")
+    base_url = _validate_http_url(base_url)
     model = str(data.get("model") or "").strip()
     if not model or len(model) > 120 or any(ch.isspace() for ch in model):
         raise ValueError("请填写有效的模型名称（不含空白字符，最多 120 字）。")
@@ -142,6 +151,7 @@ def _extract_json_object(text: str) -> dict:
 
 
 def _http_post_json(url: str, headers: dict, payload: dict, timeout_s: int) -> dict:
+    url = _validate_http_url(url)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     last_error = None
     for attempt in range(3):
