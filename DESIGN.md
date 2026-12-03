@@ -95,6 +95,9 @@ flowchart LR
 | --- | --- |
 | `main.tsx` | 顶层应用壳、顶栏工作台切换（字幕 ↔ `#manga`）、字幕工作台三栏编排、12 个次级抽屉/工作台的 `React.lazy` + `Suspense` 按需加载、50 步编辑撤销/重做栈、倍速播放与任务轮询控制 |
 | `CueRow.tsx` | `React.memo` 包裹的字幕列表单行组件（时间码、歌词/CPS/行宽徽章、成员应援色条与选中高亮），避免播放期 `timeupdate` 引发长列表全量重渲染 |
+| `CueEditor.tsx` | 独立单句字幕精校编辑器（起止时间微调、可读性/CPS 实时徽章、自然断行、术语提示、演唱者输入、语义告警与 Gemini 建议采纳） |
+| `StudioModal.tsx` | 暖纸/深梅双主题统一的 `<dialog>` 确认与输入模态框（全面替换原生 `prompt`/`confirm`）及右下角自动消隐 `ToastBar` 轻提示 |
+| `hooks/useStudioPreferences.ts` / `hooks/useCueHistory.ts` | 封装双主题、侧栏折叠、分栏比例持久化与 50 步字幕编辑撤销/重做栈的自定义 Hook |
 | `Timeline.tsx` | 底部双语分轨时间轴组件，整合 `WaveformTrack`、对白疑点标记、日/中双轨色块点击跳句与播放头同步 |
 | `NewProjectDialog.tsx` | 「AI 转写新建 / 导入已有 SRT·ASS」双模式新建工程弹窗，管理素材拖拽导入、场景模式、人声分离、参考歌词与预设选择 |
 | `TimingToolsPanel.tsx` | 行内时间轴整体/区间平移与高清原片重新绑定面板 |

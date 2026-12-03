@@ -3,7 +3,10 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "scripts": { "build": "tsc --noEmit && vite build" },
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "node --test tests/frontend.test.ts"
+  },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.2.8",
     "lucide-react": "^0.468.0",

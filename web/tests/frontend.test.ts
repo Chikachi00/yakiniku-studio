@@ -1,0 +1,41 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { autoWrapSubtitle, measureCue, unwrapSubtitle, visibleCharWeight } from '../src/subtitleMetrics.ts'
+import { clampSplitPct } from '../src/hooks/useStudioPreferences.ts'
+import { MAX_HISTORY_ENTRIES, pushHistoryEntry } from '../src/hooks/useCueHistory.ts'
+
+test('subtitleMetrics measures CJK width, CPS, and natural wrapping', () => {
+  assert.equal(visibleCharWeight('你好世界'), 4)
+  assert.ok(visibleCharWeight('Hi 世界') < 4)
+
+  const longFast = measureCue({
+    start: 0,
+    end: 1000,
+    zh: '这是一句特别长而且语速非常快的中文字幕测试用来验证超宽和高速告警',
+  })
+  assert.equal(longFast.isLongLine, true)
+  assert.equal(longFast.isFastCps, true)
+  assert.equal(longFast.isSevereCps, true)
+  assert.equal(longFast.hasWarning, true)
+
+  const wrapped = autoWrapSubtitle('今天天气真不错，我们一起去海边散步吧！', 12)
+  assert.equal(wrapped.includes('\n'), true)
+  assert.equal(unwrapSubtitle(wrapped), '今天天气真不错，我们一起去海边散步吧！')
+})
+
+test('clampSplitPct keeps split pane ratio within 40-72%', () => {
+  assert.equal(clampSplitPct(10), 40)
+  assert.equal(clampSplitPct(95), 72)
+  assert.equal(clampSplitPct(Number.NaN), 58)
+  assert.equal(clampSplitPct(54.34), 54.3)
+})
+
+test('pushHistoryEntry caps undo stack at 50 entries FIFO', () => {
+  let stack: { cues: number[]; dirty: string[] }[] = []
+  for (let i = 0; i < 60; i++) {
+    stack = pushHistoryEntry(stack, { cues: [i], dirty: [`u${i}`] })
+  }
+  assert.equal(stack.length, MAX_HISTORY_ENTRIES)
+  assert.deepEqual(stack[0].cues, [10])
+  assert.deepEqual(stack[stack.length - 1].cues, [59])
+})

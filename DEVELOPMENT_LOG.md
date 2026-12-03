@@ -1020,3 +1020,18 @@
 - **底部波形时间轴 `1× / 2× / 5×` 缩放 & 中窄屏排版修复**：
   - 在 [web/src/Timeline.tsx](web/src/Timeline.tsx) 新增 `1× / 2× / 5×` 缩放切换与横向滚动容器 `.timeline-scroll`，放大时自动加密时间标尺刻度并由 `ResizeObserver` 高清重绘波形与双语色块；同步修复 `900px–1180px` 窄分屏下标题与面包屑竖排换行。
 - **验证与实机验收**：前端 `tsc --noEmit && vite build` 0 报错通过，全量后端单测 **163/163 通过**，并在 `http://127.0.0.1:8765` 实机完成日/夜双主题、侧栏折叠、`2×` 波形缩放与右侧字幕样式同屏验收。
+
+## 95. v2.0 前端重构 Phase 2：自绘模态弹窗、Toast 轻提示、自定义 Hooks 与前端单元测试
+
+进一步提升交互质感并深化前端模块化与自动化测试覆盖：
+
+- **全面替换浏览器原生 `prompt` / `confirm`**：
+  - 新增 [web/src/StudioModal.tsx](web/src/StudioModal.tsx)（支持 `confirm` / `prompt` 双模式、危险操作强调按钮、自动聚焦选中、Escape 取消与 Enter 确认），将 [web/src/main.tsx](web/src/main.tsx) 中全部 7 处原生 `window.prompt` / `window.confirm`（重命名工程、永久删除工程、未保存切换工程/工作台/新建/导入）全部升级为暖纸/深梅双主题一致的自绘原生 `<dialog>` 模态框。
+- **右下角浮动 `ToastBar` 轻提示**：
+  - 在 [web/src/StudioModal.tsx](web/src/StudioModal.tsx) 新增自动消隐（`3.6s`）且支持手动关闭的浮动 `.studio-toast`（GPU-only 入场动效 + `prefers-reduced-motion` 兼容），保存、平移时间轴、重命名、保存企划预设等操作反馈更清晰。
+- **自定义 Hooks 与独立 `CueEditor` 解耦**：
+  - 新增 [web/src/hooks/useStudioPreferences.ts](web/src/hooks/useStudioPreferences.ts)（统一管理主题、侧栏折叠、分栏比例与 `localStorage` 持久化）与 [web/src/hooks/useCueHistory.ts](web/src/hooks/useCueHistory.ts)（封装 50 步撤销/重做栈与 600ms 连续输入合并窗口）。
+  - 新增 [web/src/CueEditor.tsx](web/src/CueEditor.tsx)，将约 125 行内联字幕编辑器（起止时间微调、可读性徽章、自然断行、词表提示、成员/角色输入、语义复核与 Gemini 建议）彻底抽离为强类型独立组件。
+- **零依赖前端自动化单元测试**：
+  - 利用 Node v24 原生 TypeScript 测试运行器新增 [web/tests/frontend.test.ts](web/tests/frontend.test.ts) 与 `npm --prefix web test`（覆盖 `subtitleMetrics` 字宽/CPS/自然断行、`clampSplitPct` 边界限制、`pushHistoryEntry` 50 步 FIFO 上限）。
+- **验证与回归**：`npm --prefix web test` **3/3 通过**（`143ms`），`npm --prefix web run build` 0 报错通过，全量后端单测 **163/163 通过**（`10.88s`）。

@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, KeyRound, Keyboard, Maximize2, Moon, Music, PanelLeftClose, PanelLeftOpen, Pause, Pencil, Play, Plus, Redo2, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, SlidersHorizontal, Sparkles, Sun, Trash2, Type, Undo2, Volume2, VolumeX, X } from 'lucide-react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, KeyRound, Keyboard, Maximize2, Moon, PanelLeftClose, PanelLeftOpen, Pause, Pencil, Play, Plus, Redo2, RotateCcw, Save, Search, ShieldCheck, SkipBack, SkipForward, SlidersHorizontal, Sun, Trash2, Type, Undo2, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -17,12 +17,17 @@ import type { SharedGlossary } from './GlossaryLibrary'
 import type { SongTitleCard } from './LyricsAlignPanel'
 import { CueRow } from './CueRow'
 import type { CueRowItem } from './CueRow'
+import { CueEditor } from './CueEditor'
 import { TimingToolsPanel } from './TimingToolsPanel'
 import { ProjectGlossaryPanel } from './ProjectGlossaryPanel'
 import { NewProjectDialog } from './NewProjectDialog'
 import type { ImportSubmitPayload, TranscribeSubmitPayload } from './NewProjectDialog'
 import { Timeline } from './Timeline'
-import { autoWrapSubtitle, measureCue, unwrapSubtitle } from './subtitleMetrics'
+import { StudioModal, ToastBar } from './StudioModal'
+import type { StudioModalRequest } from './StudioModal'
+import { useStudioPreferences } from './hooks/useStudioPreferences'
+import { useCueHistory } from './hooks/useCueHistory'
+import { measureCue } from './subtitleMetrics'
 
 const MangaWorkbench = lazy(() => import('./MangaWorkbench').then((m) => ({ default: m.MangaWorkbench })))
 const GlossaryLibrary = lazy(() => import('./GlossaryLibrary').then((m) => ({ default: m.GlossaryLibrary })))
@@ -41,7 +46,6 @@ const panelSkeleton = <div className="panel-skeleton" aria-busy="true" aria-labe
 
 type Media = { id: string; name: string; audio_only: boolean }
 type Summary = { id: string; media: string | null; name: string; title?: string; scene?: 'livestream' | 'live'; has_reference_lyrics?: boolean; start: number; end: number; model: string; audio_only: boolean; audio_track: number }
-type HistoryEntry = { cues: Cue[]; dirty: string[] }
 const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5] as const
 type Correction = { ja: string; zh: string }
 type Cue = Correction & { id: string; start: number; end: number; note: string; speaker: string; segment_type?: 'dialogue' | 'lyric'; flag: string; resolved: boolean; suggestion?: Correction | null }
@@ -137,12 +141,18 @@ function App() {
   const [view, setView] = useState<View>('all')
   const [query, setQuery] = useState('')
   const [dirty, setDirty] = useState<string[]>([])
-  const [undoStack, setUndoStack] = useState<HistoryEntry[]>([])
-  const [redoStack, setRedoStack] = useState<HistoryEntry[]>([])
+  const {
+    undoStack,
+    redoStack,
+    pushUndoSnapshot,
+    recordCueEdit,
+    clearHistory,
+    popUndo,
+    popRedo,
+  } = useCueHistory<Cue>()
   const [playbackRate, setPlaybackRate] = useState<number>(1)
   const [uploadingMedia, setUploadingMedia] = useState(false)
   const [dragOver, setDragOver] = useState(false)
-  const lastEditMeta = useRef<{ cueId: string; ts: number }>({ cueId: '', ts: 0 })
   const [editing, setEditing] = useState(false)
   const [splitInfo, setSplitInfo] = useState<SplitInfo>()
   const [review, setReview] = useState<{ target: Gap; candidate: boolean }>()
@@ -180,32 +190,39 @@ function App() {
   const workgridRef = useRef<HTMLDivElement>(null)
   const pendingSeek = useRef(0)
   const previewEnd = useRef<number | null>(null)
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    try { return localStorage.getItem('yakiniku-theme') === 'dark' ? 'dark' : 'light' } catch { return 'light' }
-  })
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
-    try { return localStorage.getItem('yakiniku-sidebar-collapsed') === '1' } catch { return false }
-  })
-  const [splitPct, setSplitPct] = useState<number>(() => {
-    try {
-      const n = Number(localStorage.getItem('yakiniku-split-pct'))
-      return Number.isFinite(n) && n >= 40 && n <= 72 ? n : 58
-    } catch { return 58 }
-  })
-  const [splitDragging, setSplitDragging] = useState(false)
+  const {
+    theme,
+    setTheme,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    splitPct,
+    setSplitPct,
+    splitDragging,
+    setSplitDragging,
+  } = useStudioPreferences()
+  const [modalRequest, setModalRequest] = useState<StudioModalRequest | null>(null)
+  const modalResolverRef = useRef<((value: string | boolean | null) => void) | null>(null)
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    try { localStorage.setItem('yakiniku-theme', theme) } catch { /* ignore */ }
-  }, [theme])
+  function openConfirm(request: Omit<StudioModalRequest, 'mode'>): Promise<boolean> {
+    return new Promise((resolve) => {
+      modalResolverRef.current = (result) => resolve(Boolean(result))
+      setModalRequest({ ...request, mode: 'confirm' })
+    })
+  }
 
-  useEffect(() => {
-    try { localStorage.setItem('yakiniku-sidebar-collapsed', sidebarCollapsed ? '1' : '0') } catch { /* ignore */ }
-  }, [sidebarCollapsed])
+  function openPrompt(request: Omit<StudioModalRequest, 'mode'>): Promise<string | null> {
+    return new Promise((resolve) => {
+      modalResolverRef.current = (result) => resolve(typeof result === 'string' ? result : null)
+      setModalRequest({ ...request, mode: 'prompt' })
+    })
+  }
 
-  useEffect(() => {
-    try { localStorage.setItem('yakiniku-split-pct', String(Math.round(splitPct * 10) / 10)) } catch { /* ignore */ }
-  }, [splitPct])
+  function handleModalResolve(result: string | boolean | null) {
+    const resolver = modalResolverRef.current
+    modalResolverRef.current = null
+    setModalRequest(null)
+    resolver?.(result)
+  }
 
   function load(data: Project, selectedId?: string) {
     setProject(data)
@@ -224,9 +241,7 @@ function App() {
     setCaptionOpen(false)
     setSelected(selectedId || data.cues[0]?.id || '')
     setDirty([])
-    setUndoStack([])
-    setRedoStack([])
-    lastEditMeta.current = { cueId: '', ts: 0 }
+    clearHistory()
     setView('all')
     setQuery('')
     setEditing(Boolean(selectedId))
@@ -336,7 +351,12 @@ function App() {
 
   async function open(id: string) {
     if (id === project?.id || loading || busy) return
-    if (dirty.length && !window.confirm('当前工程有未保存的修改。仍要切换工程吗？')) return
+    if (dirty.length && !(await openConfirm({
+      title: '切换字幕工程',
+      message: '当前工程有未保存的修改。仍要切换工程吗？',
+      confirmLabel: '放弃修改并切换',
+      danger: true,
+    }))) return
     setLoading(true)
     setError('')
     setStatus('')
@@ -377,47 +397,27 @@ function App() {
     setMuted(next === 0)
   }
 
-  function pushUndoSnapshot(cuesSnapshot: Cue[], dirtySnapshot: string[]) {
-    setUndoStack((prev) => [...prev.slice(-49), { cues: cuesSnapshot, dirty: dirtySnapshot }])
-    setRedoStack([])
-  }
-
-  function clearHistory() {
-    setUndoStack([])
-    setRedoStack([])
-    lastEditMeta.current = { cueId: '', ts: 0 }
-  }
-
   function undoEdit() {
     if (!project || !undoStack.length || busy || projectLocked) return
-    const prevEntry = undoStack[undoStack.length - 1]
-    setUndoStack((stack) => stack.slice(0, -1))
-    setRedoStack((stack) => [...stack.slice(-49), { cues: project.cues, dirty }])
+    const prevEntry = popUndo(project.cues, dirty)
+    if (!prevEntry) return
     setProject((curr) => curr && curr.id === project.id ? { ...curr, cues: prevEntry.cues } : curr)
     setDirty(prevEntry.dirty)
-    lastEditMeta.current = { cueId: '', ts: 0 }
     setStatus('已撤销上一步编辑')
   }
 
   function redoEdit() {
     if (!project || !redoStack.length || busy || projectLocked) return
-    const nextEntry = redoStack[redoStack.length - 1]
-    setRedoStack((stack) => stack.slice(0, -1))
-    setUndoStack((stack) => [...stack.slice(-49), { cues: project.cues, dirty }])
+    const nextEntry = popRedo(project.cues, dirty)
+    if (!nextEntry) return
     setProject((curr) => curr && curr.id === project.id ? { ...curr, cues: nextEntry.cues } : curr)
     setDirty(nextEntry.dirty)
-    lastEditMeta.current = { cueId: '', ts: 0 }
     setStatus('已重做编辑')
   }
 
   function change(id: string, patch: Partial<Cue>) {
     if (project) {
-      const now = Date.now()
-      const sameRecent = lastEditMeta.current.cueId === id && now - lastEditMeta.current.ts < 600
-      if (!sameRecent) {
-        pushUndoSnapshot(project.cues, dirty)
-      }
-      lastEditMeta.current = { cueId: id, ts: now }
+      recordCueEdit(id, project.cues, dirty)
     }
     setProject((curr) => curr && { ...curr, cues: curr.cues.map((cue) => cue.id === id ? { ...cue, ...patch } : cue) })
     setDirty((draft) => draft.includes(id) ? draft : [...draft, id])
@@ -427,7 +427,13 @@ function App() {
   async function renameCurrentProject() {
     if (!project || busy || projectLocked) return
     const currentName = project.title || episode?.title || titleOf(project.name)
-    const nextTitle = window.prompt('输入新的工程显示名称（留空恢复默认文件名）：', currentName)
+    const nextTitle = await openPrompt({
+      title: '重命名字幕工程',
+      message: '输入新的工程显示名称（留空可恢复默认原片文件名）：',
+      defaultValue: currentName,
+      placeholder: titleOf(project.name),
+      confirmLabel: '保存名称',
+    })
     if (nextTitle === null) return
     setBusy(true)
     setError('')
@@ -446,7 +452,13 @@ function App() {
   async function deleteCurrentProject() {
     if (!project || busy || projectLocked) return
     const label = project.title || episode?.title || titleOf(project.name)
-    if (!window.confirm(`确定永久删除字幕工程「${label}」吗？\n\n这会删除工程目录内的字幕与压制缓存（不会删除 data/input/ 中的原始音视频）。`)) return
+    const confirmed = await openConfirm({
+      title: '永久删除字幕工程',
+      message: `确定永久删除字幕工程「${label}」吗？\n\n这会删除工程目录内的字幕与压制缓存（不会删除 data/input/ 中的原始音视频）。`,
+      confirmLabel: '确认删除',
+      danger: true,
+    })
+    if (!confirmed) return
     setBusy(true)
     setError('')
     try {
@@ -835,7 +847,11 @@ function App() {
   }
 
   async function submitTranscribe(payload: TranscribeSubmitPayload): Promise<boolean> {
-    if (dirty.length && !window.confirm('当前工程有未保存的修改。仍要生成新工程吗？')) return false
+    if (dirty.length && !(await openConfirm({
+      title: '生成新工程',
+      message: '当前工程有未保存的修改。仍要生成新工程吗？',
+      confirmLabel: '继续生成',
+    }))) return false
     setBusy(true)
     setError('')
     try {
@@ -847,7 +863,11 @@ function App() {
   }
 
   async function submitImport(payload: ImportSubmitPayload): Promise<boolean> {
-    if (dirty.length && !window.confirm('当前工程有未保存的修改。仍要导入新工程吗？')) return false
+    if (dirty.length && !(await openConfirm({
+      title: '导入新工程',
+      message: '当前工程有未保存的修改。仍要导入新工程吗？',
+      confirmLabel: '继续导入',
+    }))) return false
     setBusy(true)
     setError('')
     try {
@@ -1131,10 +1151,25 @@ function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  function switchWorkspace(next: 'subtitle' | 'manga') {
+  async function switchWorkspace(next: 'subtitle' | 'manga') {
     if (next === workspace) return
-    if (workspace === 'subtitle' && dirty.length && !window.confirm('当前字幕工程有未保存的修改。仍要切换到漫画工作台吗？')) return
-    if (workspace === 'manga' && mangaDraftPending && !window.confirm('当前气泡有未保存的修改。放弃修改并切换工作台？')) return
+    if (workspace === 'subtitle' && dirty.length) {
+      const ok = await openConfirm({
+        title: '切换至漫画工作台',
+        message: '当前字幕工程有未保存的修改。仍要切换到漫画工作台吗？',
+        confirmLabel: '继续切换',
+      })
+      if (!ok) return
+    }
+    if (workspace === 'manga' && mangaDraftPending) {
+      const ok = await openConfirm({
+        title: '放弃未保存气泡修改',
+        message: '当前漫画气泡有未保存的修改。放弃修改并切换到字幕工作台吗？',
+        confirmLabel: '放弃并切换',
+        danger: true,
+      })
+      if (!ok) return
+    }
     setMangaDraftPending(false)
     setWorkspace(next)
     window.history.replaceState(null, '', next === 'manga' ? '#manga' : '#subtitle')
@@ -1983,132 +2018,36 @@ function App() {
                     cue={current} info={splitInfo} clock={clock} busy={busy || projectLocked} format={time}
                     onPreview={(at) => void previewWindow(Math.max(current.start, at - 900), Math.min(current.end, at + 1000))}
                     onApply={(payload) => void commitSplit(current, payload)}
-                    onClose={() => setSplitInfo(undefined)}/> : <div className="editor" aria-label="编辑字幕">
-                    <div className="edit-head"><strong>编辑字幕</strong><span>{time(current.start, true)}</span>
-                      {!project.audio_only && <button
-                        type="button"
-                        className={`mini ${current.segment_type === 'lyric' ? 'lyric-on' : ''}`}
-                        disabled={busy || projectLocked}
-                        title="切换当前字幕类型：歌词唱段（诗意译风 + ♪ 样式）或 MC/对白"
-                        onClick={() => change(current.id, { segment_type: current.segment_type === 'lyric' ? 'dialogue' : 'lyric' })}
-                      ><Music size={12}/> {current.segment_type === 'lyric' ? '歌词' : 'MC/对白'}</button>}
-                      {project.audio_only && project.media && !current.flag && !current.note && !semanticHints.length &&
-                        <button className="mini" onClick={() => void previewWindow(current.start, current.end)}><Play size={12}/> 回听原句</button>}
-                      <button className="mini" disabled={busy || projectLocked || current.end - current.start < 200}
-                        onClick={() => void beginSplit(current)}><Scissors size={13}/> 拆分</button>
-                      {library.local_translation && <button className="mini" disabled={busy || projectLocked}
-                        title="用本地 HY-MT 模型与词表重新翻译这一条的日文"
-                        onClick={() => void runPartialRetranslate([current.id], 'local')}><RefreshCw size={12}/> 局部重译</button>}
-                      {library.cloud_translation && <button className="mini" disabled={busy || projectLocked}
-                        title={`用在线模型（${library.cloud_model || 'API'}）带前后 5 句上下文润色此句`}
-                        onClick={() => void runPartialRetranslate([current.id], 'cloud')}><Sparkles size={12}/> API 润色</button>}
-                      <button className="mini" disabled={busy || projectLocked || !nextCueInOrder}
-                        title={nextCueInOrder ? `与下一句（${time(nextCueInOrder.start)}）合并` : '已是最后一条字幕'}
-                        onClick={() => nextCueInOrder && void mergeCueWithNext(current, nextCueInOrder)}><GitMerge size={13}/> 合并下句</button>
-                      <button className="mini cue-delete-btn" disabled={busy || projectLocked || project.cues.length <= 1}
-                        title={project.cues.length <= 1 ? '至少保留一条字幕' : '删除此条字幕（可随时恢复）'}
-                        onClick={() => void deleteCue(current)}><Trash2 size={13}/> 删除</button>
-                      <button className="icon" aria-label="收起编辑" onClick={() => setEditing(false)}><X size={15}/></button></div>
-                    <div className="cue-timing" aria-label="字幕起止时间微调">
-                      <div className="cue-time-field">
-                        <span>开始</span>
-                        <button type="button" className="mini" disabled={busy || projectLocked} aria-label="开始提前 100 毫秒"
-                          onClick={() => adjustCueTime(current, 'start', current.start - 100)}>-0.1s</button>
-                        <input key={`start-${current.id}-${current.start}`} type="text" aria-label="开始时间"
-                          disabled={busy || projectLocked} defaultValue={time(current.start, true)}
-                          onBlur={(e) => {
-                            const parsed = parseTimeInput(e.target.value)
-                            if (parsed !== null) adjustCueTime(current, 'start', parsed)
-                            else e.target.value = time(current.start, true)
-                          }}
-                          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}/>
-                        <button type="button" className="mini" disabled={busy || projectLocked} aria-label="开始延后 100 毫秒"
-                          onClick={() => adjustCueTime(current, 'start', current.start + 100)}>+0.1s</button>
-                        <button type="button" className="mini" disabled={busy || projectLocked} title="设为当前播放头时间"
-                          onClick={() => adjustCueTime(current, 'start', clock)}>取当前</button>
-                      </div>
-                      <div className="cue-time-field">
-                        <span>结束</span>
-                        <button type="button" className="mini" disabled={busy || projectLocked} aria-label="结束提前 100 毫秒"
-                          onClick={() => adjustCueTime(current, 'end', current.end - 100)}>-0.1s</button>
-                        <input key={`end-${current.id}-${current.end}`} type="text" aria-label="结束时间"
-                          disabled={busy || projectLocked} defaultValue={time(current.end, true)}
-                          onBlur={(e) => {
-                            const parsed = parseTimeInput(e.target.value)
-                            if (parsed !== null) adjustCueTime(current, 'end', parsed)
-                            else e.target.value = time(current.end, true)
-                          }}
-                          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}/>
-                        <button type="button" className="mini" disabled={busy || projectLocked} aria-label="结束延后 100 毫秒"
-                          onClick={() => adjustCueTime(current, 'end', current.end + 100)}>+0.1s</button>
-                        <button type="button" className="mini" disabled={busy || projectLocked} title="设为当前播放头时间"
-                          onClick={() => adjustCueTime(current, 'end', clock)}>取当前</button>
-                      </div>
-                      <span className="cue-duration">时长 {((current.end - current.start) / 1000).toFixed(2)}s</span>
-                    </div>
-                    <label>日文<textarea aria-label="日文" rows={2} lang="ja" disabled={busy || projectLocked} value={current.ja} onChange={(e) => change(current.id, { ja: e.target.value })}/></label>
-                    <label>
-                      <span className="zh-label-bar">
-                        <span>简中</span>
-                        {currentReadability && currentReadability.totalChars > 0 && <span className="zh-metrics">
-                          <span className={`cue-metric-badge ${currentReadability.isLongLine ? 'warn' : 'muted'}`}>
-                            最宽 {currentReadability.maxLineChars} 字
-                          </span>
-                          <span className={`cue-metric-badge ${currentReadability.isSevereCps ? 'severe' : currentReadability.isFastCps ? 'warn' : 'muted'}`}>
-                            {currentReadability.cps} 字/秒
-                          </span>
-                        </span>}
-                        <span className="zh-wrap-actions">
-                          <button type="button" className="mini" disabled={busy || projectLocked || !current.zh.trim()}
-                            title="按标点与语义居中自动断成两行"
-                            onClick={() => change(current.id, { zh: autoWrapSubtitle(current.zh) })}>自然断行</button>
-                          {current.zh.includes('\n') && <button type="button" className="mini" disabled={busy || projectLocked}
-                            onClick={() => change(current.id, { zh: unwrapSubtitle(current.zh) })}>合并单行</button>}
-                        </span>
-                      </span>
-                      <textarea aria-label="简中" rows={current.zh.includes('\n') ? 3 : 2} disabled={busy || projectLocked} value={current.zh} onChange={(e) => change(current.id, { zh: e.target.value })}/>
-                    </label>
-                    {visibleTermHint && <div className="cue-term-hints" aria-label="系列词表提示">
-                      <dl>{visibleTermHint.terms.map((term) => <div key={term.ja}><dt lang="ja">{term.ja}</dt><dd>{term.zh}</dd></div>)}</dl>
-                      {visibleTermHint.suggested && <button type="button" className="mini" disabled={busy || projectLocked}
-                        onClick={() => change(current.id, { ja: visibleTermHint.suggested })}>采用词表日文</button>}
-                    </div>}
-                    <label className="speaker-field">{project.audio_only ? '角色' : '演唱者 / 说话人'}
-                      <input type="text" list="project-speakers" maxLength={60}
-                        placeholder={project.audio_only ? '输入角色名' : '输入成员名或说话人（在字幕样式中配置应援色后自动变色）'}
-                        disabled={busy || projectLocked}
-                        value={current.speaker || ''} onChange={(e) => change(current.id, { speaker: e.target.value })}/>
-                      <datalist id="project-speakers">{speakers.map((speaker) => <option key={speaker} value={speaker}/>)}</datalist>
-                    </label>
-                    {(current.flag || current.note || semanticHints.length > 0) && <div className="cue-review">
-                      <div className="cue-review-summary">
-                        <div>
-                          {(current.flag || current.note) && <p className="cue-note"><Flag size={13}/>{current.flag || current.note}</p>}
-                          {semanticHints.map((issue) => {
-                            const neighbor = issue.related && project.cues.find((cue) => cue.id === issue.related)
-                            return <div key={`${issue.kind}-${issue.related ?? ''}`}>
-                              <p className="cue-note"><Flag size={13}/>{issue.detail}</p>
-                              {neighbor && <button type="button" className="mini"
-                                onClick={() => openCueForReview(neighbor)}>查看 {time(neighbor.start)} 相邻句</button>}
-                            </div>
-                          })}
-                        </div>
-                        {project.media && <button className="mini" onClick={() => void previewWindow(current.start, current.end)}><Play size={12}/> 回听原句</button>}
-                      </div>
-                      {suggestion && <div className="cue-suggestion">
-                        <dl><dt>建议日文</dt><dd lang="ja">{suggestion.ja}</dd><dt>建议简中</dt><dd>{suggestion.zh}</dd></dl>
-                        <button className="mini" disabled={busy || projectLocked}
-                          onClick={() => change(current.id, { ...suggestion, resolved: true })}>采纳建议</button>
-                      </div>}
-                    </div>}
-                    <div className="cue-editor-footer">
-                      <label className="resolved"><input type="checkbox" disabled={busy || projectLocked} checked={current.resolved} onChange={(e) => change(current.id, { resolved: e.target.checked })}/> 标为已复核</label>
-                      <button type="button" className="mini" disabled={busy || projectLocked} onClick={() => resolveAndJumpNextFlagged()} title="Ctrl+Enter">
-                        <Check size={12}/> 确认并跳下条待复核
-                      </button>
-                      <button className="mini gemini-edit-button" disabled={busy || projectLocked} onClick={() => openReview(current)}>Gemini 校对</button>
-                    </div>
-                  </div>)}
+                    onClose={() => setSplitInfo(undefined)}/> : <CueEditor
+                    cue={current}
+                    nextCue={nextCueInOrder}
+                    allCues={project.cues}
+                    audioOnly={project.audio_only}
+                    hasMedia={Boolean(project.media)}
+                    clock={clock}
+                    busy={busy || projectLocked}
+                    localTranslation={Boolean(library.local_translation)}
+                    cloudTranslation={Boolean(library.cloud_translation)}
+                    cloudModel={library.cloud_model}
+                    speakers={speakers}
+                    readability={currentReadability}
+                    termHint={visibleTermHint}
+                    semanticHints={semanticHints}
+                    suggestion={suggestion}
+                    formatTime={time}
+                    parseTimeInput={parseTimeInput}
+                    onChange={change}
+                    onAdjustTime={(cue, field, nextMs) => adjustCueTime(cue as Cue, field, nextMs)}
+                    onPreviewWindow={(startMs, endMs) => void previewWindow(startMs, endMs)}
+                    onBeginSplit={(cue) => void beginSplit(cue as Cue)}
+                    onRetranslate={(ids, provider) => void runPartialRetranslate(ids, provider)}
+                    onMergeNext={(cue, next) => void mergeCueWithNext(cue as Cue, next as Cue)}
+                    onDelete={(cue) => void deleteCue(cue as Cue)}
+                    onOpenNeighbor={(cue) => openCueForReview(cue as Cue)}
+                    onResolveAndNext={() => resolveAndJumpNextFlagged()}
+                    onOpenGeminiReview={(cue) => openReview(cue as Cue)}
+                    onClose={() => setEditing(false)}
+                  />)}
                   {Boolean(project.deleted_cues?.length) && view !== 'gaps' && <details className="deleted-cues">
                     <summary><RotateCcw size={12}/> 已删除字幕（{project.deleted_cues?.length}）</summary>
                     <ul>{project.deleted_cues?.map((item) => <li key={item.id}>
@@ -2195,6 +2134,8 @@ function App() {
         }}/>}
     </Suspense>
     </>}
+    <StudioModal request={modalRequest} onResolve={handleModalResolve}/>
+    <ToastBar message={status} onDismiss={() => setStatus('')}/>
   </div>
 }
 
