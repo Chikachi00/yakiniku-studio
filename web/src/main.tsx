@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, KeyRound, Keyboard, Maximize2, Music, Pause, Pencil, Play, Plus, Redo2, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, Sparkles, Trash2, Type, Undo2, Volume2, VolumeX, X } from 'lucide-react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, GitMerge, KeyRound, Keyboard, Maximize2, Music, Pause, Pencil, Play, Plus, Redo2, RefreshCw, RotateCcw, Save, Scissors, Search, ShieldCheck, SkipBack, SkipForward, SlidersHorizontal, Sparkles, Trash2, Type, Undo2, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -986,8 +986,21 @@ function App() {
     if (video.current) video.current.playbackRate = playbackRate
   }, [playbackRate, project?.id])
 
+  const lastTriggerRef = useRef<HTMLElement | null>(null)
+  const rememberTrigger = (el?: HTMLElement | null) => {
+    const node = el ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+    if (node) lastTriggerRef.current = node
+  }
+  const restoreTriggerFocus = () => {
+    const node = lastTriggerRef.current
+    if (node && node.isConnected) {
+      requestAnimationFrame(() => node.focus())
+    }
+  }
+
   const shortcutActions = useRef({
     active: false,
+    dismissTopLayer: () => false as boolean,
     save: () => {},
     resolveNext: () => {},
     undo: () => {},
@@ -998,6 +1011,31 @@ function App() {
   })
   shortcutActions.current = {
     active: workspace === 'subtitle' && Boolean(project) && !review && !splitInfo,
+    dismissTopLayer: () => {
+      const openDetails = document.querySelector<HTMLDetailsElement>('details.export[open]')
+      if (openDetails) {
+        openDetails.removeAttribute('open')
+        const summary = openDetails.querySelector<HTMLElement>('summary')
+        if (summary) requestAnimationFrame(() => summary.focus())
+        return true
+      }
+      if (utilityDrawer !== 'none') {
+        setUtilityDrawer('none')
+        restoreTriggerFocus()
+        return true
+      }
+      if (searchReplaceOpen) { setSearchReplaceOpen(false); restoreTriggerFocus(); return true }
+      if (termDiscoveryOpen) { setTermDiscoveryOpen(false); restoreTriggerFocus(); return true }
+      if (lyricsAlignOpen) { setLyricsAlignOpen(false); restoreTriggerFocus(); return true }
+      if (projectGlossaryOpen) { setProjectGlossaryOpen(false); restoreTriggerFocus(); return true }
+      if (timingToolsOpen) { setTimingToolsOpen(false); restoreTriggerFocus(); return true }
+      if (burnOpen) { setBurnOpen(false); restoreTriggerFocus(); return true }
+      if (shareOpen) { setShareOpen(false); restoreTriggerFocus(); return true }
+      if (speakerClusterOpen) { setSpeakerClusterOpen(false); restoreTriggerFocus(); return true }
+      if (glossaryOpen) { setGlossaryOpen(false); restoreTriggerFocus(); return true }
+      if (episodeOpen) { setEpisodeOpen(false); restoreTriggerFocus(); return true }
+      return false
+    },
     save: () => {
       if (!dirty.length || busy || projectLocked) return
       setBusy(true)
@@ -1018,9 +1056,16 @@ function App() {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const actions = shortcutActions.current
-      if (!actions.active) return
       if (document.querySelector('dialog[open]')) return
       const target = event.target as HTMLElement | null
+      if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (target?.tagName === 'SELECT') return
+        if (actions.dismissTopLayer()) {
+          event.preventDefault()
+          return
+        }
+      }
+      if (!actions.active) return
       const inField = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable))
       const key = event.key.toLowerCase()
       if ((event.ctrlKey || event.metaKey) && key === 's') {
@@ -1093,22 +1138,22 @@ function App() {
       <div className="top-tools">
         <button type="button" className={utilityDrawer === 'glossary' ? 'top-tool on' : 'top-tool'}
           aria-expanded={utilityDrawer === 'glossary'}
-          onClick={() => setUtilityDrawer((cur) => cur === 'glossary' ? 'none' : 'glossary')}>
+          onClick={(e) => { rememberTrigger(e.currentTarget); setUtilityDrawer((cur) => cur === 'glossary' ? 'none' : 'glossary') }}>
           <BookMarked size={14}/> 术语库{sharedGlossaries.length > 0 && <span>{sharedGlossaries.length}</span>}
         </button>
         <button type="button" className={utilityDrawer === 'jobs' ? 'top-tool on' : 'top-tool'}
           aria-expanded={utilityDrawer === 'jobs'}
-          onClick={() => setUtilityDrawer((cur) => cur === 'jobs' ? 'none' : 'jobs')}>
+          onClick={(e) => { rememberTrigger(e.currentTarget); setUtilityDrawer((cur) => cur === 'jobs' ? 'none' : 'jobs') }}>
           <Activity size={14}/> 任务日志{pendingJobsCount > 0 && <span>{pendingJobsCount}</span>}
         </button>
         <button type="button" className={utilityDrawer === 'llm' ? 'top-tool on' : 'top-tool'}
           aria-expanded={utilityDrawer === 'llm'}
-          onClick={() => setUtilityDrawer((cur) => cur === 'llm' ? 'none' : 'llm')}>
+          onClick={(e) => { rememberTrigger(e.currentTarget); setUtilityDrawer((cur) => cur === 'llm' ? 'none' : 'llm') }}>
           <KeyRound size={14}/> 模型 API{library.cloud_translation && <span>已连</span>}
         </button>
         <button type="button" className={utilityDrawer === 'doctor' ? 'top-tool on' : 'top-tool'}
           aria-expanded={utilityDrawer === 'doctor'}
-          onClick={() => setUtilityDrawer((cur) => cur === 'doctor' ? 'none' : 'doctor')}>
+          onClick={(e) => { rememberTrigger(e.currentTarget); setUtilityDrawer((cur) => cur === 'doctor' ? 'none' : 'doctor') }}>
           <ShieldCheck size={14}/> 环境自检
         </button>
       </div>
@@ -1242,33 +1287,68 @@ function App() {
                 <div className="meta"><span>{time(project.start)} 至 {time(project.end)}</span><span className="dot"/><span>日语 / 简体中文</span><span className="dot"/><span>{project.cues.length} 条字幕</span></div>
               </div>
               <div className="actions">
-                {project.audio_only && <button className="secondary" type="button" aria-expanded={episodeOpen} disabled={busy || projectLocked}
-                  onClick={() => { setGlossaryOpen(false); setEpisodeOpen((current) => !current) }}>分集设置</button>}
-                {episode && <button className="secondary" type="button" aria-expanded={glossaryOpen} disabled={busy || projectLocked}
-                  onClick={() => { setEpisodeOpen(false); setGlossaryOpen((current) => !current) }}>系列词表</button>}
-                {project.audio_only && project.media && <button className="secondary" type="button" aria-expanded={speakerClusterOpen}
-                  disabled={busy || projectLocked} onClick={() => setSpeakerClusterOpen((current) => !current)}>角色分组</button>}
-                {!project.audio_only && <button className={project.scene === 'live' ? 'secondary live-btn' : 'secondary'} type="button" aria-expanded={lyricsAlignOpen}
-                  disabled={busy || projectLocked} onClick={() => setLyricsAlignOpen((current) => !current)}>歌词对齐</button>}
-                <button className={projectGlossaryOpen ? 'secondary active' : 'secondary'} type="button" aria-expanded={projectGlossaryOpen}
-                  disabled={busy || projectLocked} onClick={() => setProjectGlossaryOpen((current) => !current)}>
-                  工程词库{(project.glossary_ids?.length ?? 0) > 0 ? `（${project.glossary_ids?.length}）` : ''}
-                </button>
-                <button className={timingToolsOpen ? 'secondary active' : 'secondary'} type="button" aria-expanded={timingToolsOpen}
-                  disabled={busy || projectLocked} onClick={() => setTimingToolsOpen((current) => !current)}>调轴 / 换源</button>
-                <button className="secondary" type="button" aria-expanded={termDiscoveryOpen}
-                  disabled={busy || projectLocked} onClick={() => setTermDiscoveryOpen((current) => !current)}>提取专名</button>
-                <button className="secondary" type="button" aria-expanded={searchReplaceOpen}
-                  disabled={busy || projectLocked} onClick={() => setSearchReplaceOpen((current) => !current)}>查找替换</button>
-                {project.audio_only && project.media && <button className="secondary" type="button" aria-expanded={shareOpen}
-                  disabled={busy || projectLocked} onClick={async () => {
+                {(() => {
+                  const openToolsCount = [
+                    project.audio_only && episodeOpen,
+                    Boolean(episode) && glossaryOpen,
+                    project.audio_only && Boolean(project.media) && speakerClusterOpen,
+                    projectGlossaryOpen,
+                    timingToolsOpen,
+                    termDiscoveryOpen,
+                  ].filter(Boolean).length
+                  const closeMenu = (e: { currentTarget: HTMLButtonElement }) => {
+                    const details = e.currentTarget.closest('details')
+                    const summary = details?.querySelector<HTMLElement>('summary')
+                    if (summary) rememberTrigger(summary)
+                    details?.removeAttribute('open')
+                  }
+                  return <details className="export tools-menu">
+                    <summary className={openToolsCount > 0 ? 'secondary active' : 'secondary'}>
+                      <SlidersHorizontal size={15}/> 工程工具{openToolsCount > 0 ? <span className="tools-badge">{openToolsCount}</span> : null} <ChevronDown size={14}/>
+                    </summary>
+                    <div className="export-menu tools-dropdown" role="group" aria-label="工程辅助工具">
+                      {project.audio_only && <button type="button" className={episodeOpen ? 'active' : undefined} aria-pressed={episodeOpen} disabled={busy || projectLocked}
+                        onClick={(e) => { closeMenu(e); setGlossaryOpen(false); setEpisodeOpen((current) => !current) }}>
+                        <span>分集设置</span>{episodeOpen && <Check size={13}/>}
+                      </button>}
+                      {episode && <button type="button" className={glossaryOpen ? 'active' : undefined} aria-pressed={glossaryOpen} disabled={busy || projectLocked}
+                        onClick={(e) => { closeMenu(e); setEpisodeOpen(false); setGlossaryOpen((current) => !current) }}>
+                        <span>系列词表</span>{glossaryOpen && <Check size={13}/>}
+                      </button>}
+                      {project.audio_only && project.media && <button type="button" className={speakerClusterOpen ? 'active' : undefined} aria-pressed={speakerClusterOpen} disabled={busy || projectLocked}
+                        onClick={(e) => { closeMenu(e); setSpeakerClusterOpen((current) => !current) }}>
+                        <span>角色分组</span>{speakerClusterOpen && <Check size={13}/>}
+                      </button>}
+                      <button type="button" className={projectGlossaryOpen ? 'active' : undefined} aria-pressed={projectGlossaryOpen} disabled={busy || projectLocked}
+                        onClick={(e) => { closeMenu(e); setProjectGlossaryOpen((current) => !current) }}>
+                        <span>工程词库{(project.glossary_ids?.length ?? 0) > 0 ? `（${project.glossary_ids?.length}）` : ''}</span>{projectGlossaryOpen && <Check size={13}/>}
+                      </button>
+                      <button type="button" className={timingToolsOpen ? 'active' : undefined} aria-pressed={timingToolsOpen} disabled={busy || projectLocked}
+                        onClick={(e) => { closeMenu(e); setTimingToolsOpen((current) => !current) }}>
+                        <span>调轴 / 换源</span>{timingToolsOpen && <Check size={13}/>}
+                      </button>
+                      <button type="button" className={termDiscoveryOpen ? 'active' : undefined} aria-pressed={termDiscoveryOpen} disabled={busy || projectLocked}
+                        onClick={(e) => { closeMenu(e); setTermDiscoveryOpen((current) => !current) }}>
+                        <span>提取专名</span>{termDiscoveryOpen && <Check size={13}/>}
+                      </button>
+                    </div>
+                  </details>
+                })()}
+                {!project.audio_only && <button className={lyricsAlignOpen ? 'secondary active' : project.scene === 'live' ? 'secondary live-btn' : 'secondary'} type="button" aria-expanded={lyricsAlignOpen}
+                  disabled={busy || projectLocked} onClick={(e) => { rememberTrigger(e.currentTarget); setLyricsAlignOpen((current) => !current) }}>歌词对齐</button>}
+                <button className={searchReplaceOpen ? 'secondary active' : 'secondary'} type="button" aria-expanded={searchReplaceOpen}
+                  disabled={busy || projectLocked} onClick={(e) => { rememberTrigger(e.currentTarget); setSearchReplaceOpen((current) => !current) }}>查找替换</button>
+                {project.audio_only && project.media && <button className={shareOpen ? 'secondary active' : 'secondary'} type="button" aria-expanded={shareOpen}
+                  disabled={busy || projectLocked} onClick={async (e) => {
+                    rememberTrigger(e.currentTarget)
                     if (shareOpen) { setShareOpen(false); return }
                     setBusy(true)
                     try { if (await save()) setShareOpen(true) }
                     finally { setBusy(false) }
                   }}>分享视频</button>}
-                {!project.audio_only && project.media && <button className="secondary" type="button" aria-expanded={burnOpen}
-                  disabled={busy || projectLocked} onClick={async () => {
+                {!project.audio_only && project.media && <button className={burnOpen ? 'secondary active' : 'secondary'} type="button" aria-expanded={burnOpen}
+                  disabled={busy || projectLocked} onClick={async (e) => {
+                    rememberTrigger(e.currentTarget)
                     if (burnOpen) { setBurnOpen(false); return }
                     setBusy(true)
                     try { if (await save()) setBurnOpen(true) }

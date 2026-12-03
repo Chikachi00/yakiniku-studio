@@ -964,3 +964,17 @@
   - 主 JS 包 `web/dist/assets/index-*.js` 由 **471.87 kB**（gzip `142.91 kB`）降至 **344.68 kB**（gzip `108.64 kB`），主包体积减少 **127.19 kB（-27.0%）**、gzip 减少 **34.27 kB（-24.0%）**。
 - **静态内联样式清理**：清理 [web/src/LyricsAlignPanel.tsx](web/src/LyricsAlignPanel.tsx)、[web/src/GlossaryLibrary.tsx](web/src/GlossaryLibrary.tsx)、[web/src/TimingToolsPanel.tsx](web/src/TimingToolsPanel.tsx)、[web/src/ProjectGlossaryPanel.tsx](web/src/ProjectGlossaryPanel.tsx) 与 `main.tsx` 中的静态 `style={{ ... }}`，统一收口至 [web/src/style.css](web/src/style.css) 语义类名（`.inline-panel-head`、`.inline-panel-title`、`.inline-panel-actions`、`.inline-panel-note`、`.inline-panel-field`、`.inline-btn-row`、`.builtin-title`、`.builtin-desc`、`.hidden-row`、`.panel-skeleton`）。
 - **验证与回归**：前端 `tsc --noEmit && vite build` 0 报错通过（`2.15s`），全量后端单元测试 **159/159 通过**（`9.53s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。
+
+## 91. Wave 2 顶栏操作降噪分组、GPU 连续微动效、WCAG 2.2 AA 与 `.stitch/DESIGN.md`
+
+围绕高频校对视效与可访问性，完成 Wave 2 前端体验与设计系统打磨：
+
+- **工程顶栏操作栏降噪分组**：
+  - 在 [web/src/main.tsx](web/src/main.tsx) 中将原先平铺的 8–10 个工程级按钮收敛为「**工程工具 ▾**」下拉菜单（收纳 `分集设置`、`系列词表`、`角色分组`、`工程词库`、`调轴 / 换源`、`提取专名`，支持已打开面板计数徽章 `.tools-badge` 与勾选高亮）+ 5 个高频直达操作（`歌词对齐`、`查找替换`、`硬压成品`/`分享视频`、`保存`、`导出字幕`），保留 100% 功能入口。
+- **5 处 GPU-only 连续微动效与减弱动态兼容**：
+  - 在 [web/src/style.css](web/src/style.css) 新增 `--ease-out-expo: cubic-bezier(0.32, 0.72, 0, 1)`，严格仅动画化 `transform` 与 `opacity`（零重排）：顶栏抽屉与行内面板滑入（`panel-enter`）、下拉菜单右上角锚点弹出（`menu-pop`）、原生模态框入场（`dialog-enter`）、主次按钮/应援色块轻盈按压反馈，并补充全局 `@media (prefers-reduced-motion: reduce)` 纯淡入降级与骨架屏动画关闭保护。
+- **WCAG 2.2 AA 无障碍修复**：
+  - 成员应援色选色点 `.oshi-swatch` 点击目标由 `16px × 16px` 放大至 `24px × 24px`（满足 WCAG 2.2 SC 2.5.8 最小目标尺寸要求）。
+  - 新增全局 `Escape` 逐层关闭机制（优先关闭展开的 `<details className="export">` 菜单，其次顶栏 `utilityDrawer`，再次行内工程面板，不干扰 `<dialog>` 原生关闭与 `<select>` 下拉），并在关闭后将键盘焦点自动返还至原触发按钮。
+- **设计系统令牌文档**：新增 [.stitch/DESIGN.md](.stitch/DESIGN.md)，完整沉淀暖纸手工场刊风色彩令牌、排版层级、版式与动效/无障碍契约，便于后续本地迭代及 Google Stitch MCP 复用。
+- **验证与回归**：前端 `tsc --noEmit && vite build` 0 报错通过，全量后端单元测试 **159/159 通过**（`9.07s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。
