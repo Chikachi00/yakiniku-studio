@@ -192,12 +192,17 @@ function App() {
   const [sharedGlossaries, setSharedGlossaries] = useState<SharedGlossary[]>([])
   const [utilityDrawer, setUtilityDrawer] = useState<'none' | 'glossary' | 'jobs' | 'doctor' | 'llm'>('none')
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [inlineReplaceOpen, setInlineReplaceOpen] = useState(false)
+  const [inlineReplaceText, setInlineReplaceText] = useState('')
+  const [inlineReplaceField, setInlineReplaceField] = useState<'zh' | 'ja'>('zh')
+  const [autoSaving, setAutoSaving] = useState(false)
   const [mangaTargetProject, setMangaTargetProject] = useState<string>('')
   const video = useRef<HTMLVideoElement>(null)
   const volumeControl = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const workgridRef = useRef<HTMLDivElement>(null)
   const pendingSeek = useRef(0)
   const previewEnd = useRef<number | null>(null)
@@ -527,6 +532,19 @@ function App() {
 
   async function save() {
     return Boolean(await saveRevision())
+  }
+
+  async function applyInlineReplace() {
+    if (!project || !query.trim() || busy || projectLocked) return
+    const needle = query
+    const updates = project.cues.flatMap((cue) => {
+      const source = inlineReplaceField === 'zh' ? (cue.zh || '') : (cue.ja || '')
+      if (!source.includes(needle)) return []
+      const next = source.split(needle).join(inlineReplaceText)
+      return [{ id: cue.id, [inlineReplaceField]: next }]
+    })
+    if (!updates.length) return
+    await applyBatchReplace(updates, { retranslateAfter: false, provider: 'local' })
   }
 
   async function download(name: string) {
@@ -1107,6 +1125,15 @@ function App() {
   }
 
   useEffect(() => {
+    if (!project || !dirty.length || busy || projectLocked || running || autoSaving) return
+    const timer = window.setTimeout(() => {
+      setAutoSaving(true)
+      void saveRevision().finally(() => setAutoSaving(false))
+    }, 1200)
+    return () => window.clearTimeout(timer)
+  }, [project?.id, dirty, busy, projectLocked, running])
+
+  useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const actions = shortcutActions.current
       if (document.querySelector('dialog[open]')) return
@@ -1293,9 +1320,17 @@ function App() {
             </>}
           </PopoverMenu>
         })()}
-        <button className={searchReplaceOpen ? 'secondary active' : 'secondary'} type="button"
-          aria-expanded={searchReplaceOpen} aria-label="查找替换" title="查找替换"
-          disabled={busy || projectLocked} onClick={(e) => { rememberTrigger(e.currentTarget); selectProjectTool('searchReplace') }}><Search size={15}/></button>
+        <button className={inlineReplaceOpen ? 'secondary active' : 'secondary'} type="button"
+          aria-expanded={inlineReplaceOpen} aria-label="查找替换" title="内联查找替换"
+          disabled={busy || projectLocked} onClick={() => {
+            setCaptionOpen(false)
+            if (view === 'gaps') setView('all')
+            setInlineReplaceOpen((cur) => {
+              const next = !cur
+              if (next) requestAnimationFrame(() => searchInputRef.current?.focus())
+              return next
+            })
+          }}><Search size={15}/></button>
         {project.audio_only && project.media && <button className={shareOpen ? 'secondary compact-action active' : 'secondary compact-action'} type="button"
           aria-expanded={shareOpen} aria-label="分享视频" title="分享视频"
           disabled={busy || projectLocked} onClick={async (e) => {
@@ -1314,8 +1349,12 @@ function App() {
             try { if (await save()) selectProjectTool('burn') }
             finally { setBusy(false) }
           }}><Film size={15}/><span>硬压成品</span></button>}
-        <button className="secondary save-action" aria-label="保存" title="保存" disabled={!dirty.length || busy || projectLocked}
-          onClick={async () => { setBusy(true); await save(); setBusy(false) }}><Save size={15}/><span>保存</span></button>
+        <button className={`secondary save-action ${!dirty.length && !autoSaving ? 'saved-pill' : ''}`}
+          aria-label="保存" title={dirty.length ? '立即保存（已开启自动保存，Ctrl+S）' : '所有修改已自动保存'}
+          disabled={!dirty.length || busy || projectLocked || autoSaving}
+          onClick={async () => { setBusy(true); await save(); setBusy(false) }}>
+          <Save size={15}/><span>{autoSaving ? '保存中…' : dirty.length ? '保存' : '已保存'}</span>
+        </button>
         <PopoverMenu
           triggerClassName="primary"
           triggerAriaLabel="导出字幕"
@@ -1375,7 +1414,9 @@ function App() {
       <div className="mode"><i/> 本地工作区</div>
     </header>
     {utilityDrawer !== 'none' && <StudioSheet key={utilityDrawer} title={utilityLabels[utilityDrawer]}
-      wide={utilityDrawer === 'glossary' || utilityDrawer === 'jobs'} onClose={closeUtilityDrawer}>
+      wide={utilityDrawer === 'glossary' || utilityDrawer === 'jobs'}
+      compact={utilityDrawer === 'llm' || utilityDrawer === 'doctor'}
+      onClose={closeUtilityDrawer}>
     <Suspense fallback={panelSkeleton}>
       {utilityDrawer === 'llm' && <LlmSettingsDrawer
         onClose={closeUtilityDrawer}
@@ -1486,6 +1527,7 @@ function App() {
           <>
             {projectTool && <StudioSheet key={projectTool} title={projectToolLabels[projectTool]}
               wide={shareOpen || burnOpen || searchReplaceOpen || lyricsAlignOpen}
+              compact={!(shareOpen || burnOpen || searchReplaceOpen || lyricsAlignOpen)}
               collapsed={projectToolCollapsed} onToggle={() => setProjectToolCollapsed((current) => !current)}
               onClose={closeProjectTool}>
             {episodeOpen && <EpisodeEditor key={project.id} series={radio.series} episode={episode}
@@ -1846,8 +1888,6 @@ function App() {
                 <div className="panel-head"><h2>{project.audio_only ? <AudioLines size={17}/> : <Clapperboard size={17}/>} {project.audio_only ? '音频预览' : '原片预览'}</h2>
                   <div className="preview-actions">
                     <button className={overlay ? 'tag active' : 'tag'} aria-pressed={overlay} onClick={() => setOverlay(!overlay)}>显示字幕</button>
-                    <button className={captionOpen ? 'tag active' : 'tag'} aria-expanded={captionOpen} aria-controls="caption-settings"
-                      onClick={() => { setCaptionOpen(!captionOpen); if (!captionOpen) setOverlay(true) }}><Type size={14}/>字幕样式</button>
                     <button className="icon reset-caption" aria-label="复位字幕位置" title="复位字幕位置" disabled={!overlay || busy}
                       onClick={() => changeCaption(resetPositions(caption, project.audio_only))}><RotateCcw size={14}/></button>
                   </div>
@@ -1971,12 +2011,13 @@ function App() {
                     </button>
                   </SegmentedControl>
                   {!captionOpen && <div className="inspector-head-right">
-                    <button type="button" className="mini" disabled={!undoStack.length || busy || projectLocked}
-                      title="撤销编辑（非输入焦点时可按 Ctrl+Z）" onClick={() => undoEdit()}><Undo2 size={12}/> 撤销</button>
-                    <button type="button" className="mini" disabled={!redoStack.length || busy || projectLocked}
-                      title="重做编辑（Ctrl+Shift+Z / Ctrl+Y）" onClick={() => redoEdit()}><Redo2 size={12}/> 重做</button>
-                    <button type="button" className="mini" aria-expanded={shortcutsOpen} onClick={() => setShortcutsOpen((v) => !v)}><Keyboard size={12}/> 快捷键</button>
-                    <span className="check-count"><Flag size={13}/> {count} 条待复核</span>
+                    <button type="button" className="icon" disabled={!undoStack.length || busy || projectLocked}
+                      aria-label="撤销" title="撤销（Ctrl+Z）" onClick={() => undoEdit()}><Undo2 size={14}/></button>
+                    <button type="button" className="icon" disabled={!redoStack.length || busy || projectLocked}
+                      aria-label="重做" title="重做（Ctrl+Y）" onClick={() => redoEdit()}><Redo2 size={14}/></button>
+                    <button type="button" className={`icon ${shortcutsOpen ? 'active' : ''}`} aria-expanded={shortcutsOpen}
+                      aria-label="快捷键" title="快捷键参考" onClick={() => setShortcutsOpen((v) => !v)}><Keyboard size={14}/></button>
+                    {count > 0 && <span className="check-count" title="待复核字幕数"><Flag size={12}/> {count}</span>}
                   </div>}
                 </div>
                 {captionOpen ? <div className="inspector-style-body">
@@ -2042,7 +2083,32 @@ function App() {
                       onClick={() => void analyzeDialogue()}>{analysisRunning ? '正在分析对白' : project.dialogue_scan?.state === 'done' ? '重新分析对白' : '分析对白'}</button>
                     {project.dialogue_scan?.state === 'error' && <span role="alert">{project.dialogue_scan.error}</span>}
                   </div>}
-                  {view !== 'gaps' && <label className="search"><Search size={15}/><input aria-label="搜索字幕" placeholder={project.audio_only ? '搜索角色、字幕或时间' : '搜索日文、中文或时间'} value={query} onChange={(e) => setQuery(e.target.value)}/>{query && <button type="button" className="icon" aria-label="清除搜索" onClick={() => setQuery('')}><X size={15}/></button>}</label>}
+                  {view !== 'gaps' && <div className="inspector-search-box">
+                    <label className="search">
+                      <Search size={14}/>
+                      <input ref={searchInputRef} aria-label="搜索字幕" placeholder={project.audio_only ? '搜索角色、字幕或时间' : '搜索日文、中文或时间'} value={query} onChange={(e) => setQuery(e.target.value)}/>
+                      {query && <button type="button" className="icon" aria-label="清除搜索" onClick={() => setQuery('')}><X size={14}/></button>}
+                      <button type="button" className={`mini inline-replace-toggle ${inlineReplaceOpen ? 'active' : ''}`}
+                        aria-expanded={inlineReplaceOpen} title="展开内联批量替换"
+                        onClick={() => setInlineReplaceOpen((v) => !v)}>替换</button>
+                    </label>
+                    {inlineReplaceOpen && <div className="inline-replace-bar" role="region" aria-label="内联批量替换">
+                      <select aria-label="替换字段" value={inlineReplaceField} onChange={(e) => setInlineReplaceField(e.target.value as 'zh' | 'ja')}>
+                        <option value="zh">简中</option>
+                        <option value="ja">日文</option>
+                      </select>
+                      <input type="text" aria-label="替换为" placeholder="替换为…" value={inlineReplaceText}
+                        onChange={(e) => setInlineReplaceText(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') void applyInlineReplace() }}/>
+                      <button type="button" className="mini primary-mini" disabled={!query.trim() || busy || projectLocked}
+                        onClick={() => void applyInlineReplace()}>
+                        全部替换{query.trim() ? ` (${project.cues.filter((c) => (inlineReplaceField === 'zh' ? c.zh : c.ja).includes(query)).length})` : ''}
+                      </button>
+                      <button type="button" className="mini" title="打开差异预览与批量重译弹窗"
+                        disabled={busy || projectLocked}
+                        onClick={() => selectProjectTool('searchReplace')}>高级</button>
+                    </div>}
+                  </div>}
                   <div className="cue-list" ref={list}>
                     {view === 'gaps' ? (findings.length ? findings.map((gap) => <article id={`finding-${gap.id}`} className={`gap-row ${selected === gap.id ? 'current' : ''}`} key={gap.id}>
                       <button className="time-jump" aria-label={`回听 ${time(gap.start, true)}`} onClick={() => previewCandidate(gap)}>{time(gap.start, true)}<Play size={12}/></button>

@@ -27,19 +27,37 @@
   font-weight: 720;
   letter-spacing: -0.015em;
 }
+.segmented-control {
+  border-radius: 9px;
+}
+.segmented-control .segment-track {
+  padding: 3px;
+}
+.segmented-control .segment-track::before {
+  inset: 3px auto;
+  left: 0;
+  border-radius: 6px;
+}
+.segmented-control .segment-track > button {
+  border-radius: 6px;
+}
 .app > .top .workspace-switch {
   border-radius: 999px;
-  padding: 3px;
+  padding: 0;
   background: var(--neutral-soft);
   border: 1px solid var(--line);
 }
-.app > .top .workspace-switch .segmented-thumb {
-  border-radius: 999px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+.app > .top .workspace-switch .segment-track {
+  padding: 3px;
 }
-.app > .top .workspace-switch button {
+.app > .top .workspace-switch .segment-track::before {
+  inset: 3px auto;
   border-radius: 999px;
-  padding: 4px 11px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.app > .top .workspace-switch .segment-track > button {
+  border-radius: 999px;
+  padding: 4px 12px;
   font-size: 12px;
   font-weight: 600;
 }
@@ -669,4 +687,188 @@
 @media (max-width: 620px) {
   .caption-sliders { grid-template-columns: minmax(0, 1fr) }
   .preset-thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+
+/* v2.4 Ergonomic UX Overhaul: Centered Tool Modals, Inline Replace, Compact CueEditor, Clip Trim Handles */
+
+/* Centered & Compact StudioSheet (No more 900px full-height right wall!) */
+.studio-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 32;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--modal-backdrop);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.studio-sheet.centered {
+  position: relative;
+  inset: auto;
+  width: min(680px, calc(100vw - 32px));
+  height: auto;
+  max-height: calc(100dvh - 64px);
+  border-radius: 16px;
+  border: 1px solid var(--field-line);
+  background: var(--paper);
+  box-shadow: 0 24px 64px var(--modal-shadow);
+  animation: none;
+  overflow: hidden;
+}
+.studio-sheet.centered.wide {
+  width: min(840px, calc(100vw - 32px));
+}
+.studio-sheet.centered.compact {
+  width: min(460px, calc(100vw - 32px));
+}
+.studio-sheet.collapsed {
+  position: fixed;
+  inset: auto 16px 16px auto;
+  z-index: 30;
+  width: auto;
+  min-width: 196px;
+  border-radius: 999px;
+  border: 1px solid var(--field-line);
+  background: var(--drawer-surface);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 12px 32px var(--modal-shadow);
+  animation: none;
+}
+.studio-sheet.collapsed .studio-sheet-bar {
+  min-height: 38px;
+  padding: 4px 8px 4px 14px;
+}
+
+/* Inline Find & Replace inside Right Inspector */
+.inspector-search-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 12px 6px;
+}
+.subtitle-studio .inspector .inspector-search-box .search {
+  margin: 0;
+}
+.inline-replace-toggle {
+  flex: none;
+  min-height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11px;
+}
+.inline-replace-bar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+}
+.inline-replace-bar select {
+  min-height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 11px;
+}
+.inline-replace-bar input {
+  min-width: 0;
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+}
+.primary-mini {
+  background: var(--accent) !important;
+  color: #ffffff !important;
+  border-color: transparent !important;
+}
+.primary-mini:hover:not(:disabled) {
+  background: var(--accent-hover) !important;
+}
+.studio-popover-menu button.danger-item {
+  color: var(--error-ink);
+}
+
+/* Compact CueEditor: Reclaim vertical space for the cue list */
+.subtitle-studio .studio-cue-editor {
+  max-height: 56%;
+}
+.compact-cue-editor .edit-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+.compact-cue-editor .edit-head strong {
+  flex: none;
+  font-size: 12px;
+}
+.compact-cue-editor .cue-time-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--numbers);
+  font-size: 10.5px;
+  border-radius: 999px;
+}
+.compact-cue-editor .edit-head-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+.compact-cue-editor .cue-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Calm Auto-Save Pill */
+.studio-project-bar .actions .save-action.saved-pill {
+  opacity: 0.62;
+  border-color: transparent;
+  background: transparent;
+}
+
+/* Timeline Selected Clip Edge Trim Handles */
+.subtitle-studio .clip.selected {
+  overflow: visible;
+}
+.subtitle-studio .clip-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+}
+.subtitle-studio .clip-edge.start { left: -2px }
+.subtitle-studio .clip-edge.end { right: -2px }
+.subtitle-studio .clip-edge::after {
+  content: "";
+  width: 2px;
+  height: 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+.subtitle-studio .clip-edge:hover::after {
+  transform: scaleY(1.25);
+  background: #ffffff;
 }

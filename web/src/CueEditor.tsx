@@ -1,4 +1,6 @@
-import { Check, Flag, GitMerge, Music, Play, RefreshCw, Scissors, Sparkles, Trash2, X } from 'lucide-react'
+import { useState } from 'react'
+import { Check, Clock, Flag, GitMerge, MoreHorizontal, Music, Play, RefreshCw, Scissors, Sparkles, Trash2, X } from 'lucide-react'
+import { PopoverMenu } from './components/PopoverMenu'
 import { autoWrapSubtitle, unwrapSubtitle } from './subtitleMetrics'
 import type { CueReadability } from './subtitleMetrics'
 
@@ -51,7 +53,7 @@ export interface CueEditorProps {
   readonly onPreviewWindow: (startMs: number, endMs: number) => void
   readonly onBeginSplit: (cue: EditableCue) => void
   readonly onRetranslate: (ids: string[], provider: 'local' | 'cloud') => void
-  readonly onMergeNext: (cue: EditableCue, next: EditableCue) => void
+  readonly onMergeNext: (cue: EditableCue, nextCue: EditableCue) => void
   readonly onDelete: (cue: EditableCue) => void
   readonly onOpenNeighbor: (cue: EditableCue) => void
   readonly onResolveAndNext: () => void
@@ -89,37 +91,68 @@ export function CueEditor({
   onOpenGeminiReview,
   onClose,
 }: CueEditorProps) {
-  return <div className="editor" aria-label="编辑字幕">
+  const [timingOpen, setTimingOpen] = useState(false)
+
+  return <div className="editor compact-cue-editor" aria-label="编辑字幕">
     <div className="edit-head">
       <strong>编辑字幕</strong>
-      <span>{formatTime(cue.start, true)}</span>
-      {!audioOnly && <button
+      <button
         type="button"
-        className={`mini ${cue.segment_type === 'lyric' ? 'lyric-on' : ''}`}
-        disabled={busy}
-        title="切换当前字幕类型：歌词唱段（诗意译风 + ♪ 样式）或 MC/对白"
-        onClick={() => onChange(cue.id, { segment_type: cue.segment_type === 'lyric' ? 'dialogue' : 'lyric' })}
-      ><Music size={12}/> {cue.segment_type === 'lyric' ? '歌词' : 'MC/对白'}</button>}
-      {audioOnly && hasMedia && !cue.flag && !cue.note && !semanticHints.length &&
-        <button type="button" className="mini" onClick={() => onPreviewWindow(cue.start, cue.end)}><Play size={12}/> 回听原句</button>}
-      <button type="button" className="mini" disabled={busy || cue.end - cue.start < 200}
-        onClick={() => onBeginSplit(cue)}><Scissors size={13}/> 拆分</button>
-      {localTranslation && <button type="button" className="mini" disabled={busy}
-        title="用本地 HY-MT 模型与词表重新翻译这一条的日文"
-        onClick={() => onRetranslate([cue.id], 'local')}><RefreshCw size={12}/> 局部重译</button>}
-      {cloudTranslation && <button type="button" className="mini" disabled={busy}
-        title={`用在线模型（${cloudModel || 'API'}）带前后 5 句上下文润色此句`}
-        onClick={() => onRetranslate([cue.id], 'cloud')}><Sparkles size={12}/> API 润色</button>}
-      <button type="button" className="mini" disabled={busy || !nextCue}
-        title={nextCue ? `与下一句（${formatTime(nextCue.start)}）合并` : '已是最后一条字幕'}
-        onClick={() => nextCue && onMergeNext(cue, nextCue)}><GitMerge size={13}/> 合并下句</button>
-      <button type="button" className="mini cue-delete-btn" disabled={busy || allCues.length <= 1}
-        title={allCues.length <= 1 ? '至少保留一条字幕' : '删除此条字幕（可随时恢复）'}
-        onClick={() => onDelete(cue)}><Trash2 size={13}/> 删除</button>
-      <button type="button" className="icon" aria-label="收起编辑" onClick={onClose}><X size={15}/></button>
+        className={`mini cue-time-pill ${timingOpen ? 'active' : ''}`}
+        aria-expanded={timingOpen}
+        title="展开或收起精确起止时间微调"
+        onClick={() => setTimingOpen((v) => !v)}
+      >
+        <Clock size={12}/> {formatTime(cue.start, true)} → {formatTime(cue.end, true)} ({((cue.end - cue.start) / 1000).toFixed(1)}s)
+      </button>
+      <div className="edit-head-actions">
+        {hasMedia && <button type="button" className="mini" title="回听当前字幕（快捷键 R）"
+          onClick={() => onPreviewWindow(cue.start, cue.end)}><Play size={12}/> 回听</button>}
+        <PopoverMenu
+          triggerClassName="icon"
+          triggerAriaLabel="更多字幕操作"
+          triggerTitle="拆分、合并、重译与删除"
+          menuAriaLabel="字幕操作菜单"
+          disabled={busy}
+          trigger={<MoreHorizontal size={16}/>}
+        >
+          {(close) => <>
+            {!audioOnly && <button type="button" role="menuitem" disabled={busy}
+              onClick={() => { close(); onChange(cue.id, { segment_type: cue.segment_type === 'lyric' ? 'dialogue' : 'lyric' }) }}>
+              <span className="menu-item-lead"><Music size={13}/> 切换为{cue.segment_type === 'lyric' ? 'MC/对白' : '歌词唱段'}</span>
+            </button>}
+            <button type="button" role="menuitem" disabled={busy || cue.end - cue.start < 200}
+              onClick={() => { close(); onBeginSplit(cue) }}>
+              <span className="menu-item-lead"><Scissors size={13}/> 拆分当前句</span>
+            </button>
+            <button type="button" role="menuitem" disabled={busy || !nextCue}
+              onClick={() => { close(); if (nextCue) onMergeNext(cue, nextCue) }}>
+              <span className="menu-item-lead"><GitMerge size={13}/> 合并下一句</span>
+            </button>
+            {localTranslation && <button type="button" role="menuitem" disabled={busy}
+              onClick={() => { close(); onRetranslate([cue.id], 'local') }}>
+              <span className="menu-item-lead"><RefreshCw size={13}/> 本地模型重译</span>
+            </button>}
+            {cloudTranslation && <button type="button" role="menuitem" disabled={busy}
+              title={cloudModel || 'API'}
+              onClick={() => { close(); onRetranslate([cue.id], 'cloud') }}>
+              <span className="menu-item-lead"><Sparkles size={13}/> API 上下文润色</span>
+            </button>}
+            <button type="button" role="menuitem" disabled={busy}
+              onClick={() => { close(); onOpenGeminiReview(cue) }}>
+              <span className="menu-item-lead"><Sparkles size={13}/> Gemini 深度校对</span>
+            </button>
+            <button type="button" role="menuitem" className="danger-item" disabled={busy || allCues.length <= 1}
+              onClick={() => { close(); onDelete(cue) }}>
+              <span className="menu-item-lead"><Trash2 size={13}/> 删除此条字幕</span>
+            </button>
+          </>}
+        </PopoverMenu>
+        <button type="button" className="icon" aria-label="收起编辑" title="收起编辑" onClick={onClose}><X size={15}/></button>
+      </div>
     </div>
 
-    <div className="cue-timing" aria-label="字幕起止时间微调">
+    {timingOpen && <div className="cue-timing" aria-label="字幕起止时间微调">
       <div className="cue-time-field">
         <span>开始</span>
         <button type="button" className="mini" disabled={busy} aria-label="开始提前 100 毫秒"
@@ -154,8 +187,7 @@ export function CueEditor({
         <button type="button" className="mini" disabled={busy} title="设为当前播放头时间"
           onClick={() => onAdjustTime(cue, 'end', clock)}>取当前</button>
       </div>
-      <span className="cue-duration">时长 {((cue.end - cue.start) / 1000).toFixed(2)}s</span>
-    </div>
+    </div>}
 
     <label>日文
       <textarea aria-label="日文" rows={2} lang="ja" disabled={busy} value={cue.ja}
@@ -192,7 +224,7 @@ export function CueEditor({
 
     <label className="speaker-field">{audioOnly ? '角色' : '演唱者 / 说话人'}
       <input type="text" list="project-speakers" maxLength={60}
-        placeholder={audioOnly ? '输入角色名' : '输入成员名或说话人（在字幕样式中配置应援色后自动变色）'}
+        placeholder={audioOnly ? '输入角色名' : '输入成员名或说话人'}
         disabled={busy}
         value={cue.speaker || ''} onChange={(e) => onChange(cue.id, { speaker: e.target.value })}/>
       <datalist id="project-speakers">{speakers.map((speaker) => <option key={speaker} value={speaker}/>)}</datalist>
@@ -211,7 +243,6 @@ export function CueEditor({
             </div>
           })}
         </div>
-        {hasMedia && <button type="button" className="mini" onClick={() => onPreviewWindow(cue.start, cue.end)}><Play size={12}/> 回听原句</button>}
       </div>
       {suggestion && <div className="cue-suggestion">
         <dl><dt>建议日文</dt><dd lang="ja">{suggestion.ja}</dd><dt>建议简中</dt><dd>{suggestion.zh}</dd></dl>
@@ -223,12 +254,11 @@ export function CueEditor({
     <div className="cue-editor-footer">
       <label className="resolved">
         <input type="checkbox" disabled={busy} checked={cue.resolved}
-          onChange={(e) => onChange(cue.id, { resolved: e.target.checked })}/> 标为已复核
+          onChange={(e) => onChange(cue.id, { resolved: e.target.checked })}/> 已复核
       </label>
-      <button type="button" className="mini" disabled={busy} onClick={onResolveAndNext} title="Ctrl+Enter">
-        <Check size={12}/> 确认并跳下条待复核
+      <button type="button" className="mini primary-mini" disabled={busy} onClick={onResolveAndNext} title="Ctrl+Enter">
+        <Check size={12}/> 确认并下一条
       </button>
-      <button type="button" className="mini gemini-edit-button" disabled={busy} onClick={() => onOpenGeminiReview(cue)}>Gemini 校对</button>
     </div>
   </div>
 }

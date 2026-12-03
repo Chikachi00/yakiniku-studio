@@ -74,8 +74,9 @@ export function Timeline({
   onRetime,
   onInsertRange,
 }: TimelineProps) {
-  const [zoom, setZoom] = useState<1 | 2 | 5>(1)
+  const [zoom, setZoom] = useState<number>(1)
   const timeline = useRef<HTMLElement>(null)
+  const dragRef = useRef<{ cueId: string; field: 'start' | 'end'; laneRect: DOMRect; minStart: number; maxEnd: number; startMs: number; endMs: number } | null>(null)
   const duration = Math.max(1, end - start)
   const percentage = (ms: number) => Math.min(100, Math.max(0, (ms - start) / duration * 100))
   const marker = percentage(clock)
@@ -92,7 +93,7 @@ export function Timeline({
     maxEnd: activeIdx + 1 < cues.length ? Math.min(end, cues[activeIdx + 1].start) : end,
   } : undefined
   const tracks = [{ label: '日文', kind: 'ja' }, { label: '简中', kind: 'zh' }] as const
-  const tickSegments = 5 * zoom
+  const tickSegments = Math.max(5, Math.round(5 * zoom))
 
   useEffect(() => {
     const element = mediaRef.current
@@ -144,22 +145,33 @@ export function Timeline({
           aria-pressed={drawMode} disabled={busy}
           title="开启后在波形上拖选任意区间新建字幕（平时按住 Shift 拖选同样生效）"
           onClick={onToggleDrawMode}>{drawMode ? '正在框选加句（取消）' : '框选加句'}</button>}
-        <div className="timeline-zoom-group" role="group" aria-label="时间轴缩放">
+        <div className="timeline-zoom-group" role="group" aria-label="时间轴缩放（支持 Ctrl + 滚轮缩放）" title="支持 Ctrl + 滚轮丝滑缩放">
           {([1, 2, 5] as const).map((level) => (
             <button
               key={level}
               type="button"
-              className={zoom === level ? 'tag active' : 'tag'}
-              aria-pressed={zoom === level}
+              className={Math.abs(zoom - level) < 0.05 ? 'tag active' : 'tag'}
+              aria-pressed={Math.abs(zoom - level) < 0.05}
               title={`时间轴缩放 ${level} 倍`}
               onClick={() => setZoom(level)}
             >{level}×</button>
           ))}
+          {![1, 2, 5].some((level) => Math.abs(zoom - level) < 0.05) && (
+            <span className="tag active" aria-live="polite">{zoom.toFixed(1)}×</span>
+          )}
         </div>
         <span className="timeline-range">{formatTime(start)} 至 {formatTime(end)}</span>
       </div>
     </div>
-    <div className="timeline-scroll">
+    <div
+      className="timeline-scroll"
+      onWheel={(e) => {
+        if (!e.ctrlKey && !e.metaKey) return
+        e.preventDefault()
+        const delta = e.deltaY < 0 ? 0.5 : -0.5
+        setZoom((cur) => Math.round(Math.min(8, Math.max(1, cur + delta)) * 10) / 10)
+      }}
+    >
     <div className="timeline-inner" style={zoom > 1 ? { width: `${zoom * 100}%` } : undefined}>
       <div className="timeline-playhead-area" aria-hidden="true"><div className="playhead"/></div>
       <div className="axis-name">原片时间</div>
@@ -206,10 +218,48 @@ export function Timeline({
         <div className={`lane ${track.kind}`}>
           {cues.filter((cue) => cue[track.kind]).map((cue) => {
             const widthPct = percentage(cue.end) - percentage(cue.start)
-            return <button key={cue.id} className={`clip ${selected === cue.id ? 'selected' : ''} ${isFlagged(cue) ? 'flagged' : ''}`}
+            const isSelected = selected === cue.id
+            const startEdgeDrag = (field: 'start' | 'end') => (e: React.PointerEvent<HTMLSpanElement>) => {
+              if (busy) return
+              e.stopPropagation()
+              e.preventDefault()
+              const lane = e.currentTarget.closest('.lane')
+              if (!lane) return
+              const laneRect = lane.getBoundingClientRect()
+              const idx = cues.findIndex((c) => c.id === cue.id)
+              const minStart = idx > 0 ? Math.max(start, cues[idx - 1].end) : start
+              const maxEnd = idx >= 0 && idx + 1 < cues.length ? Math.min(end, cues[idx + 1].start) : end
+              dragRef.current = { cueId: cue.id, field, laneRect, minStart, maxEnd, startMs: cue.start, endMs: cue.end }
+              onRetimeStart()
+              e.currentTarget.setPointerCapture(e.pointerId)
+            }
+            const moveEdgeDrag = (e: React.PointerEvent<HTMLSpanElement>) => {
+              const drag = dragRef.current
+              if (!drag || drag.cueId !== cue.id || drag.laneRect.width <= 0) return
+              e.stopPropagation()
+              const ratio = Math.min(1, Math.max(0, (e.clientX - drag.laneRect.left) / drag.laneRect.width))
+              const rawMs = Math.round(start + ratio * duration)
+              const clamped = drag.field === 'start'
+                ? Math.min(drag.endMs - 150, Math.max(drag.minStart, rawMs))
+                : Math.max(drag.startMs + 150, Math.min(drag.maxEnd, rawMs))
+              onRetime(drag.cueId, drag.field, clamped)
+            }
+            const endEdgeDrag = (e: React.PointerEvent<HTMLSpanElement>) => {
+              if (!dragRef.current) return
+              e.stopPropagation()
+              dragRef.current = null
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId)
+              }
+            }
+            return <button key={cue.id} className={`clip ${isSelected ? 'selected' : ''} ${isFlagged(cue) ? 'flagged' : ''}`}
               style={{ left: `${percentage(cue.start)}%`, width: `${widthPct}%` }} title={`${formatTime(cue.start)} ${cue[track.kind]}`}
               aria-label={`${track.label}字幕 ${formatTime(cue.start)}`} tabIndex={-1} onClick={() => focus(cue, true)}>
+              {isSelected && !busy && <span className="clip-edge start" title="拖动调整开始时间"
+                onPointerDown={startEdgeDrag('start')} onPointerMove={moveEdgeDrag} onPointerUp={endEdgeDrag} onPointerCancel={endEdgeDrag}/>}
               {widthPct * zoom >= 3.2 && <span className="clip-label">{cue[track.kind]}</span>}
+              {isSelected && !busy && <span className="clip-edge end" title="拖动调整结束时间"
+                onPointerDown={startEdgeDrag('end')} onPointerMove={moveEdgeDrag} onPointerUp={endEdgeDrag} onPointerCancel={endEdgeDrag}/>}
             </button>
           })}
         </div>
