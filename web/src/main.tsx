@@ -1465,20 +1465,63 @@ function App() {
           </button>
         </div>
         <button className="new" title="新建或导入字幕工程" aria-label="新建工程" onClick={() => { setError(''); dialog.current?.showModal() }} disabled={running}><Plus size={17}/>{!sidebarCollapsed && ' 新建工程'}</button>
-        {library.jobs.length > 0 && (!job || library.jobs.length > 1) && <select className="job-picker" aria-label="未完成任务"
+        {!sidebarCollapsed && library.jobs.length > 0 && (!job || library.jobs.length > 1) && <PopoverMenu
+          align="left"
+          triggerClassName="sidebar-picker-trigger"
+          menuClassName="sidebar-picker-menu"
+          triggerAriaLabel="未完成任务"
+          menuAriaLabel="选择未完成任务"
           disabled={running}
-          value={library.jobs.some((item) => item.id === job?.id) ? job?.id : ''} onChange={(event) => {
-            setJob(library.jobs.find((item) => item.id === event.target.value))
-          }}>
-          <option value="">未完成任务（{library.jobs.length}）</option>
-          {library.jobs.map((item) => <option key={item.id} value={item.id}>{titleOf(item.media_name)} · {item.label}</option>)}
-        </select>}
-        {(seriesOptions.length > 0 || library.projects.some((item) => item.audio_only)) &&
-          <select className="job-picker" aria-label="筛选广播剧系列" value={seriesFilter} onChange={(event) => setSeriesFilter(event.target.value)}>
-            <option value="">全部工程</option>
-            <option value="unassigned">未分集音频</option>
-            {seriesOptions.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-          </select>}
+          trigger={<>
+            <span className="sidebar-picker-label">
+              {job ? `${titleOf(job.media_name)} · ${job.label}` : `未完成任务（${library.jobs.length}）`}
+            </span>
+            <ChevronDown size={13}/>
+          </>}
+        >
+          {(close) => <>
+            <button type="button" role="menuitem" className={!job ? 'active' : undefined}
+              onClick={() => { close(); setJob(undefined) }}>
+              <span>未完成任务（{library.jobs.length}）</span>{!job && <Check size={13}/>}
+            </button>
+            {library.jobs.map((item) => (
+              <button key={item.id} type="button" role="menuitem" className={job?.id === item.id ? 'active' : undefined}
+                onClick={() => { close(); setJob(item) }}>
+                <span>{titleOf(item.media_name)} · {item.label}</span>{job?.id === item.id && <Check size={13}/>}
+              </button>
+            ))}
+          </>}
+        </PopoverMenu>}
+        {!sidebarCollapsed && (seriesOptions.length > 0 || library.projects.some((item) => item.audio_only)) && <PopoverMenu
+          align="left"
+          triggerClassName="sidebar-picker-trigger"
+          menuClassName="sidebar-picker-menu"
+          triggerAriaLabel="筛选广播剧系列"
+          menuAriaLabel="筛选工程范围"
+          trigger={<>
+            <span className="sidebar-picker-label">
+              {seriesFilter === '' ? '全部工程' : seriesFilter === 'unassigned' ? '未分集音频' : (seriesOptions.find(([id]) => id === seriesFilter)?.[1] ?? '全部工程')}
+            </span>
+            <ChevronDown size={13}/>
+          </>}
+        >
+          {(close) => <>
+            <button type="button" role="menuitem" className={seriesFilter === '' ? 'active' : undefined}
+              onClick={() => { close(); setSeriesFilter('') }}>
+              <span>全部工程</span>{seriesFilter === '' && <Check size={13}/>}
+            </button>
+            <button type="button" role="menuitem" className={seriesFilter === 'unassigned' ? 'active' : undefined}
+              onClick={() => { close(); setSeriesFilter('unassigned') }}>
+              <span>未分集音频</span>{seriesFilter === 'unassigned' && <Check size={13}/>}
+            </button>
+            {seriesOptions.map(([id, title]) => (
+              <button key={id} type="button" role="menuitem" className={seriesFilter === id ? 'active' : undefined}
+                onClick={() => { close(); setSeriesFilter(id) }}>
+                <span>{title}</span>{seriesFilter === id && <Check size={13}/>}
+              </button>
+            ))}
+          </>}
+        </PopoverMenu>}
         <nav aria-label="字幕工程">
           {libraryProjects.map((item) => {
             const part = radio.episodes[item.id]

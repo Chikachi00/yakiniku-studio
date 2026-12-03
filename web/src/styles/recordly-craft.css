@@ -872,3 +872,47 @@
   transform: scaleY(1.25);
   background: #ffffff;
 }
+
+/* Sidebar Custom Popover Picker (Replaces native OS <select>) */
+.subtitle-studio .sidebar .studio-popover {
+  display: block;
+  width: 100%;
+  flex: none;
+}
+.subtitle-studio .sidebar-picker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--neutral-soft);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.subtitle-studio .sidebar-picker-trigger:hover:not(:disabled) {
+  background: var(--neutral-strong);
+  border-color: var(--field-line);
+}
+.subtitle-studio .sidebar-picker-trigger svg {
+  flex: none;
+  color: var(--muted);
+}
+.subtitle-studio .sidebar-picker-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subtitle-studio .sidebar-picker-menu {
+  width: 100%;
+  min-width: 168px;
+  max-height: 260px;
+  overflow-y: auto;
+}
