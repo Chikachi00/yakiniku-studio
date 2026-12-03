@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 
-type Waveform = { peaks: number[] } | { failed: true }
+type Waveform = { peaks: number[] } | { failed: true; reason?: string }
 
 export type ActiveCueRange = {
   id: string
@@ -54,7 +54,17 @@ export function WaveformTrack({
     async function load() {
       try {
         const response = await fetch(`/api/projects/${projectId}/waveform`, { signal: controller.signal })
-        if (!response.ok) throw new Error('Waveform unavailable')
+        if (!response.ok) {
+          let detail = ''
+          try {
+            const payload = await response.json() as { detail?: string }
+            if (typeof payload.detail === 'string') detail = payload.detail
+          } catch {
+            // ignore non-JSON error body
+          }
+          if (!controller.signal.aborted) setData({ failed: true, reason: detail || `HTTP ${response.status}` })
+          return
+        }
         const waveform = await response.json() as { peaks: number[] }
         if (!controller.signal.aborted) setData(waveform)
       } catch {
@@ -250,10 +260,10 @@ export function WaveformTrack({
       />
       <div className="playhead" style={{ left: `${marker}%` }} aria-hidden="true"/>
       {!data && <span className="waveform-status" role="status">正在读取波形</span>}
-      {data && 'failed' in data && <button type="button" className="mini waveform-retry" onClick={() => {
+      {data && 'failed' in data && <button type="button" className="mini waveform-retry" title={data.reason || '点击重新加载波形'} onClick={() => {
         setData(undefined)
         setRequest((value) => value + 1)
-      }}>波形读取失败，重试</button>}
+      }}>{data.reason ? `波形读取失败（${data.reason}），重试` : '波形读取失败，重试'}</button>}
     </div>
   </div>
 }
