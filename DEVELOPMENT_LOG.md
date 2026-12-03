@@ -993,3 +993,14 @@
   - **外呼 URL 协议白名单**：在 [cloud_translation.py](cloud_translation.py) 新增 `_validate_http_url()`（`urllib.parse.urlparse` 校验 `http`/`https` scheme、非空 `netloc` 及禁止控制字符/空白注入），同时在 `validate_config()` 与 `_http_post_json()` 双重兜底拦截 `file://`、`ftp://`、`javascript:` 等非 HTTP(S) 协议。
   - **前端生产依赖审计**：执行 `npm --prefix web audit --omit=dev`，结果 **0 vulnerabilities**。
 - **验收与回归**：新增 [tests/test_wave3_security_and_modules.py](tests/test_wave3_security_and_modules.py)，全量后端单元测试 **163/163 通过**（`13.01s`），`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**。
+
+## 93. Wave 4 全量回归收尾、波形 PCM 兜底修复与 `v1.6.0` 发布
+
+完成自 `v1.5.0` 以来的全部功能开发、四波架构与安全优化以及最终发布验证：
+
+- **波形解码加固与错误透出**（`14cf757`）：在 [audio_media.py](audio_media.py) 中为 `waveform_peaks()` 补齐非有限 dB 防护、`utf-8` 安全解码与纯 PCM（`s16le`）回退采样兜底；在 [web/src/WaveformTrack.tsx](web/src/WaveformTrack.tsx) 透出后端具体失败原因，并实机重启本地服务验证视频波形图完整渲染。
+- **`v1.6.0` 版本汇总（对比 `v1.5.0`）**：
+  1. **Live 成员/角色应援色全链路**（`f8bbef4`）：预览画面、字幕列表色条、ASS 导出、MP4 硬压与分享视频统一按演唱者/说话人自动换描边色，内置 12 色板与自定义取色。
+  2. **生产力三件套**（`4ab6de3`）：跨工程字幕样式与应援色企划预设库、官方双语歌词行首演唱者自动识别、外部 `.srt`/`.ass` 直接导入、时间轴整体/区间平移与 BD 高清原片换绑。
+  3. **Wave 1–3 全栈架构与安全升级**（`158b042`、`1d84bf1`、`be5836d`）：前端 5 组件拆分 + 12 个次级抽屉 `React.lazy` 分包（主 JS 包 `-27.0%`）+ `CueRow` `React.memo` 渲染优化；工程顶栏「工程工具 ▾」分组降噪 + 5 处 GPU-only 微动效 + WCAG 2.2 AA（`24×24px` 应援色点 + `Escape` 焦点返还）+ `.stitch/DESIGN.md`；后端拆分 `glossary_presets_web.py` 与 `lyrics_timing_web.py`（`studio_web.py` `-366` 行）+ 安全响应头中间件 + 路径边界校验 + 外呼 URL `http/https` 白名单。
+- **发布前终检**：前端 `tsc --noEmit && vite build` 0 报错通过，后端单元测试 **163/163 通过**，`npm audit --omit=dev` **0 vulnerabilities**，`.\doctor.ps1 --strict` **18 OK / 0 WARN / 0 FAIL / 1 INFO**，随后打标签 `v1.6.0` 并发布 GitHub Latest Release。
