@@ -1,6 +1,8 @@
 import { useEffect, useId, useState } from 'react'
 import { Download, Play, Type } from 'lucide-react'
 import type { CaptionLayout } from './CaptionSettings'
+import { StudioSelect } from './components/StudioSelect'
+import { StudioSwitch } from './components/StudioSwitch'
 import { checkedRequest, jsonRequest as json } from './http'
 
 type Settings = {
@@ -258,23 +260,42 @@ export function ShareVideo({
           {settings.cover && <button type="button" className="mini" onClick={() => change({ cover: null })}>移除封面</button>}
         </div>
         <div className="share-caption-options">
-          <label>字幕轨道
-            <select aria-label="字幕轨道" value={settings.captions} onChange={(event) => change({ captions: event.target.value as Settings['captions'] })}>
-              <option value="layout">跟随字幕样式</option>
-              <option value="bilingual">中日双语</option>
-              <option value="zh">仅简中</option>
-              <option value="ja">仅日文</option>
-              <option value="none">无字幕</option>
-            </select>
-          </label>
-          <label className="share-speakers"><input type="checkbox" checked={settings.speakers} disabled={settings.captions === 'none'}
-            onChange={(event) => change({ speakers: event.target.checked })}/>显示角色名</label>
+          <div className="studio-field-group">
+            <span className="studio-field-label">字幕轨道</span>
+            <StudioSelect
+              ariaLabel="字幕轨道"
+              value={settings.captions}
+              disabled={lock}
+              options={[
+                { value: 'layout', label: '跟随字幕样式' },
+                { value: 'bilingual', label: '中日双语' },
+                { value: 'zh', label: '仅简中' },
+                { value: 'ja', label: '仅日文' },
+                { value: 'none', label: '无字幕' },
+              ]}
+              onChange={(val) => change({ captions: val as Settings['captions'] })}
+            />
+          </div>
+          <StudioSwitch
+            label="显示角色名"
+            checked={settings.speakers}
+            disabled={lock || settings.captions === 'none'}
+            onChange={(checked) => change({ speakers: checked })}
+          />
         </div>
         <div className="share-visual-options">
-          <label className="share-speakers"><input type="checkbox" checked={Boolean(settings.dynamic_wave)}
-            onChange={(event) => change({ dynamic_wave: event.target.checked })}/>动态音频波形（实时跳动）</label>
-          <label className="share-speakers"><input type="checkbox" checked={Boolean(settings.progress_bar)}
-            onChange={(event) => change({ progress_bar: event.target.checked })}/>底部播放进度条</label>
+          <StudioSwitch
+            label="动态音频波形（实时跳动）"
+            checked={Boolean(settings.dynamic_wave)}
+            disabled={lock}
+            onChange={(checked) => change({ dynamic_wave: checked })}
+          />
+          <StudioSwitch
+            label="底部播放进度条"
+            checked={Boolean(settings.progress_bar)}
+            disabled={lock}
+            onChange={(checked) => change({ progress_bar: checked })}
+          />
         </div>
         {seriesMeta.id && <div className="share-series-template">
           <span>系列模板 · {seriesMeta.title || seriesMeta.id}</span>

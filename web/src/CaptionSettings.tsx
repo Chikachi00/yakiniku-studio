@@ -2,6 +2,8 @@ import { useId, useState } from 'react'
 import { Plus, RotateCcw, Save, Trash2 } from 'lucide-react'
 import { ScrubSlider } from './components/ScrubSlider'
 import { PresetThumbGrid } from './components/PresetThumbGrid'
+import { StudioSelect } from './components/StudioSelect'
+import { StudioSwitch } from './components/StudioSwitch'
 
 export type Anchor = { x: number; y: number }
 type Kind = 'ja' | 'zh' | 'note' | 'card'
@@ -215,11 +217,16 @@ export function CaptionSettings({
       </div>
     </div>
     {(onSavePreset || presets.length > 0) && <div className="caption-preset-bar" aria-label="跨工程样式与应援色预设">
-      <select aria-label="选择样式与应援色预设" value={selectedPresetId} disabled={pending || !presets.length}
-        onChange={(e) => setSelectedPresetId(e.target.value)}>
-        <option value="">{presets.length ? '选择跨工程企划预设…' : '暂无已存企划预设'}</option>
-        {presets.map((p) => <option key={p.id} value={p.id}>{p.name}（{p.speaker_count} 色）</option>)}
-      </select>
+      <StudioSelect
+        ariaLabel="选择样式与应援色预设"
+        value={selectedPresetId}
+        disabled={pending || !presets.length}
+        options={[
+          { value: '', label: presets.length ? '选择跨工程企划预设…' : '暂无已存企划预设' },
+          ...presets.map((p) => ({ value: p.id, label: `${p.name}（${p.speaker_count} 色）` })),
+        ]}
+        onChange={(val) => setSelectedPresetId(val)}
+      />
       <button type="button" className="mini" disabled={pending || !selectedPresetId}
         onClick={() => applyPresetById(selectedPresetId)}>套用预设</button>
       {onSavePreset && <button type="button" className="mini" disabled={pending} onClick={() => {
@@ -243,9 +250,18 @@ export function CaptionSettings({
       <fieldset className="caption-fields" disabled={pending}>
         <legend className="caption-sr">所选字幕层</legend>
         <label>层名称<input value={active.name} maxLength={36} onChange={(e) => update({ name: e.target.value })}/></label>
-        <label>字幕内容<select aria-label="字幕内容" value={active.kind} onChange={(e) => update({
-          kind: e.target.value as Kind, endMs: active.endMs || Math.min(6000, duration),
-        })}>{Object.entries(labels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
+        <div className="studio-field-group">
+          <span className="studio-field-label">字幕内容</span>
+          <StudioSelect
+            ariaLabel="字幕内容"
+            value={active.kind}
+            disabled={pending}
+            options={Object.entries(labels).map(([value, label]) => ({ value, label }))}
+            onChange={(val) => update({
+              kind: val as Kind, endMs: active.endMs || Math.min(6000, duration),
+            })}
+          />
+        </div>
         <label>字体<input list={fonts} value={active.font} maxLength={80} onChange={(e) => update({ font: e.target.value })}/></label>
         <datalist id={fonts}>{['Microsoft YaHei', 'SimHei', 'SimSun', 'DengXian', 'KaiTi', 'FangSong', 'Yu Gothic', 'Meiryo', 'Noto Sans SC', 'Noto Sans JP', 'Noto Sans CJK SC'].map(
           (font) => <option key={font} value={font}/>)}</datalist>
@@ -258,11 +274,24 @@ export function CaptionSettings({
           <ScrubSlider label="水平位置" value={Math.round(active.x * 100)} min={0} max={100} step={1} defaultValue={50} unit="%" disabled={pending} onChange={(v) => update({ x: clampPosition(v / 100) })}/>
           <ScrubSlider label="垂直位置" value={Math.round(active.y * 100)} min={0} max={100} step={1} defaultValue={active.kind === 'ja' ? 84 : 92} unit="%" disabled={pending} onChange={(v) => update({ y: clampPosition(v / 100) })}/>
         </div>
-        <label>对齐<select aria-label="对齐" value={active.align} onChange={(e) => update({ align: e.target.value as Align })}>
-          <option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option>
-        </select></label>
-        <label className="caption-check"><input type="checkbox" checked={active.bold} onChange={(e) => update({ bold: e.target.checked })}/>粗体</label>
-        <label className="caption-check"><input type="checkbox" checked={active.enabled} onChange={(e) => update({ enabled: e.target.checked })}/>显示此层</label>
+        <div className="studio-field-group">
+          <span className="studio-field-label">对齐</span>
+          <StudioSelect
+            ariaLabel="对齐"
+            value={active.align}
+            disabled={pending}
+            options={[
+              { value: 'left', label: '左对齐' },
+              { value: 'center', label: '居中' },
+              { value: 'right', label: '右对齐' },
+            ]}
+            onChange={(val) => update({ align: val as Align })}
+          />
+        </div>
+        <div className="caption-switch-row">
+          <StudioSwitch label="粗体" checked={active.bold} disabled={pending} onChange={(checked) => update({ bold: checked })}/>
+          <StudioSwitch label="显示此层" checked={active.enabled} disabled={pending} onChange={(checked) => update({ enabled: checked })}/>
+        </div>
         <div className="caption-wide" aria-label="快速样式预设">
           <PresetThumbGrid
             disabled={pending}

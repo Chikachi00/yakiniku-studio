@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Play, Sparkles, Users, X } from 'lucide-react'
+import { StudioSelect } from './components/StudioSelect'
 
 type SampleCue = {
   id: string
@@ -137,14 +138,20 @@ export function SpeakerClusterPanel({
     </div>
 
     <div className="speaker-cluster-bar">
-      <label className="speaker-cluster-count">
+      <div className="speaker-cluster-count studio-inline-select">
         <span>预估说话人数</span>
-        <select value={speakers} disabled={running} onChange={(e) => setSpeakers(Number(e.target.value))}>
-          <option value={2}>2 人（推荐先试两人广播剧）</option>
-          <option value={3}>3 人</option>
-          <option value={4}>4 人</option>
-        </select>
-      </label>
+        <StudioSelect
+          ariaLabel="预估说话人数"
+          value={String(speakers)}
+          disabled={running}
+          options={[
+            { value: '2', label: '2 人（推荐先试两人广播剧）' },
+            { value: '3', label: '3 人' },
+            { value: '4', label: '4 人' },
+          ]}
+          onChange={(val) => setSpeakers(Number(val))}
+        />
+      </div>
       <button type="button" className="secondary" disabled={running} onClick={() => void runClustering()}>
         <Sparkles size={14}/> {running ? '正在分析声学特征...' : data?.groups.length ? '重新生成候选分组' : '生成候选分组'}
       </button>

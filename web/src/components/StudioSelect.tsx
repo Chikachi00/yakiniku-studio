@@ -4,6 +4,7 @@ import { PopoverMenu } from './PopoverMenu'
 export interface StudioSelectOption {
   readonly value: string
   readonly label: string
+  readonly disabled?: boolean
 }
 
 export interface StudioSelectProps {
@@ -48,6 +49,7 @@ export function StudioSelect({
           type="button"
           role="menuitemradio"
           aria-checked={active}
+          disabled={opt.disabled}
           className={active ? 'active' : undefined}
           onClick={() => {
             close()

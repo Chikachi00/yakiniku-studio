@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { RotateCcw, X } from 'lucide-react'
+import { StudioSelect } from './components/StudioSelect'
 
 export type MangaStyle = {
   font: string
@@ -72,12 +73,18 @@ export function MangaStylePanel({ style, typefaces, recommended, previewPath, re
     </div>
     <form className="manga-style-grid" onSubmit={(event) => { event.preventDefault(); if (valid && changed) onSave() }}>
       <fieldset className="manga-style-fields" disabled={saving} aria-label="整册嵌字设置">
-        <div className="manga-field">
-          <label htmlFor="manga-style-font">字体</label>
-          <select id="manga-style-font" value={style.font} onChange={(event) => onChange({ ...style, font: event.target.value })}>
-            {!available && <option value={style.font}>原字体在本机不可用</option>}
-            {typefaces.map(({ id, label }) => <option value={id} key={id}>{label}</option>)}
-          </select>
+        <div className="manga-field studio-field-group">
+          <span className="studio-field-label">字体</span>
+          <StudioSelect
+            ariaLabel="嵌字字体"
+            value={style.font}
+            disabled={saving}
+            options={[
+              ...(!available ? [{ value: style.font, label: '原字体在本机不可用' }] : []),
+              ...typefaces.map(({ id, label }) => ({ value: id, label })),
+            ]}
+            onChange={(val) => onChange({ ...style, font: val })}
+          />
         </div>
         <div className="manga-style-row">
           <label className="manga-field">字号上限（px）
@@ -91,14 +98,19 @@ export function MangaStylePanel({ style, typefaces, recommended, previewPath, re
         </div>
         <p className="fineprint" id="manga-style-size-help">留空自动适配。气泡较小时会缩小文字。</p>
         <div className="manga-style-row">
-          <div className="manga-field">
-            <label htmlFor="manga-style-outline">描边</label>
-            <select id="manga-style-outline" value={style.outline}
-              onChange={(event) => onChange({ ...style, outline: event.target.value as MangaStyle['outline'] })}>
-              <option value="auto">自动（浅色字框加描边）</option>
-              <option value="always">启用</option>
-              <option value="off">关闭</option>
-            </select>
+          <div className="manga-field studio-field-group">
+            <span className="studio-field-label">描边</span>
+            <StudioSelect
+              ariaLabel="描边模式"
+              value={style.outline}
+              disabled={saving}
+              options={[
+                { value: 'auto', label: '自动（浅色字框加描边）' },
+                { value: 'always', label: '启用' },
+                { value: 'off', label: '关闭' },
+              ]}
+              onChange={(val) => onChange({ ...style, outline: val as MangaStyle['outline'] })}
+            />
           </div>
           <label className="manga-field">描边色
             <input type="color" value={style.outline_color} disabled={style.outline === 'off'}

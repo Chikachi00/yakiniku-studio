@@ -1,5 +1,6 @@
-import { useId, useState } from 'react'
+import { useState } from 'react'
 import type { FormEvent } from 'react'
+import { StudioSelect } from './components/StudioSelect'
 
 export type Episode = { series_id: string; number: number; title: string }
 export type RadioCatalog = { revision: string; series: Record<string, string>; episodes: Record<string, Episode> }
@@ -17,7 +18,6 @@ export function EpisodeEditor({ series, episode, close, save }: {
   const [title, setTitle] = useState(episode?.title || '')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
-  const seriesControl = useId()
   const entries = Object.entries(series).sort((a, b) => a[1].localeCompare(b[1], 'zh-CN'))
 
   async function submit(event: FormEvent) {
@@ -35,16 +35,21 @@ export function EpisodeEditor({ series, episode, close, save }: {
 
   return <form className="episode-editor" onSubmit={(event) => void submit(event)} aria-label="广播剧分集设置">
     <fieldset disabled={pending}>
-      {entries.length > 0 && <div className="episode-series-field">
-        <label htmlFor={seriesControl}>所属系列</label>
-        <select id={seriesControl} value={seriesId} onChange={(event) => {
-          const id = event.target.value
-          selectSeries(id)
-          renameSeries(series[id] || '')
-        }}>
-          <option value="">新建系列</option>
-          {entries.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-        </select>
+      {entries.length > 0 && <div className="episode-series-field studio-field-group">
+        <span className="studio-field-label">所属系列</span>
+        <StudioSelect
+          ariaLabel="所属系列"
+          value={seriesId}
+          disabled={pending}
+          options={[
+            { value: '', label: '新建系列' },
+            ...entries.map(([id, name]) => ({ value: id, label: name })),
+          ]}
+          onChange={(id) => {
+            selectSeries(id)
+            renameSeries(series[id] || '')
+          }}
+        />
       </div>}
       <label>系列名称
         <input required maxLength={80} value={seriesTitle} onChange={(event) => renameSeries(event.target.value)}/>

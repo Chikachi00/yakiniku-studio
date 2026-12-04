@@ -90,6 +90,8 @@ export function NewProjectDialog({
   const [newDefaultLyric, setNewDefaultLyric] = useState(false)
   const [newVocalSep, setNewVocalSep] = useState(false)
   const [newPresetId, setNewPresetId] = useState('')
+  const [asrModel, setAsrModel] = useState('small')
+  const [translationMode, setTranslationMode] = useState(() => localTranslation ? 'local' : cloudTranslation ? 'cloud' : 'none')
   const [importSubFilename, setImportSubFilename] = useState('')
   const [importSubContent, setImportSubContent] = useState('')
   const [importTitle, setImportTitle] = useState('')
@@ -146,11 +148,11 @@ export function NewProjectDialog({
       start: entireAudio ? 0 : Number(values.get('start')),
       duration: entireAudio ? 60 : Number(values.get('duration')),
       entire_audio: entireAudio,
-      asr_model: String(values.get('asr_model') || 'small'),
+      asr_model: asrModel,
       scene: newAudio ? 'livestream' : newScene,
-      neon: values.get('translation') === 'neon',
-      local_translation: values.get('translation') === 'local',
-      cloud_translation: values.get('translation') === 'cloud',
+      neon: translationMode === 'neon',
+      local_translation: translationMode === 'local',
+      cloud_translation: translationMode === 'cloud',
       radio_episode: newSeries
         ? {
           series_id: newSeries,
@@ -352,32 +354,59 @@ export function NewProjectDialog({
           })}
         </div>
       </fieldset>}
-      {captionPresets.length > 0 && <label>套用字幕样式与应援色预设（选填）
-        <select value={newPresetId} onChange={(e) => setNewPresetId(e.target.value)}>
-          <option value="">使用默认样式</option>
-          {captionPresets.map((p) => <option key={p.id} value={p.id}>{p.name}（{p.speaker_count} 色）</option>)}
-        </select>
-      </label>}
+      {captionPresets.length > 0 && <div className="studio-field-group">
+        <span className="studio-field-label">套用字幕样式与应援色预设（选填）</span>
+        <StudioSelect
+          ariaLabel="套用字幕样式与应援色预设"
+          value={newPresetId}
+          options={[
+            { value: '', label: '使用默认样式' },
+            ...captionPresets.map((p) => ({ value: p.id, label: `${p.name}（${p.speaker_count} 色）` })),
+          ]}
+          onChange={(val) => setNewPresetId(val)}
+        />
+      </div>}
       {newMode === 'transcribe' && <>
-        <label>转写精度<select key={`asr-${whisperTurbo}`} name="asr_model" defaultValue="small">
-          <option value="small">标准速度（Whisper small · 推荐日常使用）</option>
-          <option value="large-v3-turbo" disabled={!whisperTurbo}>
-            {whisperTurbo
-              ? '高精度（Whisper large-v3-turbo · 专名与叠话更准）'
-              : '高精度（Whisper large-v3-turbo · 需运行 .\\download-models.ps1 --only whisper-turbo）'}
-          </option>
-        </select></label>
-        <label>翻译方式<select key={`${localTranslation}-${cloudTranslation}`} name="translation"
-          defaultValue={localTranslation ? 'local' : cloudTranslation ? 'cloud' : 'none'}>
-          <option value="local" disabled={!localTranslation}>
-            {localTranslation ? '本地翻译并导出双语字幕（离线 HY-MT）' : '本地翻译（尚未安装模型）'}
-          </option>
-          <option value="cloud" disabled={!cloudTranslation}>
-            {cloudTranslation ? `在线 API 上下文翻译（${cloudModel || '已配置'}）` : '在线 API 上下文翻译（请先在顶栏配置模型 API）'}
-          </option>
-          <option value="none">仅生成日语底稿</option>
-          <option value="neon">Neon 翻译（发送日文、时间码和命中词表）</option>
-        </select></label>
+        <div className="studio-field-group">
+          <span className="studio-field-label">转写精度</span>
+          <StudioSelect
+            ariaLabel="转写精度"
+            value={asrModel}
+            options={[
+              { value: 'small', label: '标准速度（Whisper small · 推荐日常使用）' },
+              {
+                value: 'large-v3-turbo',
+                label: whisperTurbo
+                  ? '高精度（Whisper large-v3-turbo · 专名与叠话更准）'
+                  : '高精度（Whisper large-v3-turbo · 需先下载模型）',
+                disabled: !whisperTurbo,
+              },
+            ]}
+            onChange={(val) => setAsrModel(val)}
+          />
+        </div>
+        <div className="studio-field-group">
+          <span className="studio-field-label">翻译方式</span>
+          <StudioSelect
+            ariaLabel="翻译方式"
+            value={translationMode}
+            options={[
+              {
+                value: 'local',
+                label: localTranslation ? '本地翻译并导出双语字幕（离线 HY-MT）' : '本地翻译（尚未安装模型）',
+                disabled: !localTranslation,
+              },
+              {
+                value: 'cloud',
+                label: cloudTranslation ? `在线 API 上下文翻译（${cloudModel || '已配置'}）` : '在线 API 上下文翻译（请先在顶栏配置模型 API）',
+                disabled: !cloudTranslation,
+              },
+              { value: 'none', label: '仅生成日语底稿' },
+              { value: 'neon', label: 'Neon 翻译（发送日文、时间码和命中词表）' },
+            ]}
+            onChange={(val) => setTranslationMode(val)}
+          />
+        </div>
       </>}
       {shownError && <p className="form-error" role="alert">{shownError}</p>}
       <div className="dialog-actions">

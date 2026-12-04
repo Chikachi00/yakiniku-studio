@@ -1,18 +1,9 @@
-/* Wave 2: Action bar tools menu & GPU-only UI continuity micro-animations */
-.tools-menu summary { cursor: pointer; user-select: none }
-.tools-menu summary.active { background: var(--lavender-soft); border-color: var(--lavender-edge); color: var(--lavender-ink) }
+/* Action bar badge & GPU-only UI continuity micro-animations */
 .tools-badge { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 5px; border-radius: 999px; background: var(--accent); color: var(--on-dark); font-size: 11px; font-weight: 700; line-height: 1 }
-.tools-dropdown { min-width: 184px; box-shadow: 0 10px 26px var(--modal-shadow) }
-.tools-dropdown button { display: flex; align-items: center; justify-content: space-between; gap: 10px }
-.tools-dropdown button.active { background: var(--lavender-soft); color: var(--lavender-ink); font-weight: 680 }
 
 @keyframes panel-enter {
   from { opacity: 0; transform: translateY(-6px) }
   to { opacity: 1; transform: translateY(0) }
-}
-@keyframes menu-pop {
-  from { opacity: 0; transform: translateY(-4px) scale(0.98) }
-  to { opacity: 1; transform: translateY(0) scale(1) }
 }
 @keyframes dialog-enter {
   from { opacity: 0; transform: translateY(8px) scale(0.985) }
@@ -28,10 +19,6 @@
 .lyrics-panel,
 .term-discovery-panel {
   animation: panel-enter 220ms var(--ease-out-expo) both;
-}
-.export[open] > .export-menu {
-  transform-origin: top right;
-  animation: menu-pop 160ms var(--ease-out-expo) both;
 }
 dialog[open] {
   animation: dialog-enter 200ms var(--ease-out-expo) both;

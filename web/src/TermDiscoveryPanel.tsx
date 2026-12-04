@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Check, Play, RefreshCw, Sparkles, X } from 'lucide-react'
+import { StudioSelect } from './components/StudioSelect'
 
 export type DiscoveredExample = {
   id: string
@@ -199,13 +200,20 @@ export function TermDiscoveryPanel({
           <div className="sub-search-meta">
             {mode === 'subtitle' && (
               <>
-                <label className="sub-retranslate-opt">
+                <div className="sub-retranslate-opt studio-inline-select">
                   <span>写入目标</span>
-                  <select value={target} onChange={(e) => setTarget(e.target.value as 'shared' | 'series')}>
-                    <option value="shared">工程绑定通用术语库</option>
-                    {hasSeries && <option value="series">当前广播剧系列词表</option>}
-                  </select>
-                </label>
+                  <StudioSelect
+                    ariaLabel="写入目标"
+                    value={target}
+                    options={hasSeries
+                      ? [
+                        { value: 'shared', label: '工程绑定通用术语库' },
+                        { value: 'series', label: '当前广播剧系列词表' },
+                      ]
+                      : [{ value: 'shared', label: '工程绑定通用术语库' }]}
+                    onChange={(val) => setTarget(val as 'shared' | 'series')}
+                  />
+                </div>
                 <label className="manga-check sub-retranslate-opt">
                   <input type="checkbox" checked={applyJaFixes} onChange={(e) => setApplyJaFixes(e.target.checked)}/>
                   <span>按别名自动修正本工程日文误识</span>

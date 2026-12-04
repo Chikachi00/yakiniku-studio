@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Music, Play, Sparkles, Upload, Wand2, X } from 'lucide-react'
+import { StudioSelect } from './components/StudioSelect'
 
 export type LyricMatch = {
   id: string
@@ -200,14 +201,22 @@ export function LyricsAlignPanel({
 
     {cues.length > 1 && <div className="lyrics-range-bar" aria-label="区间批量标记歌词或 MC">
       <span className="lyrics-range-label">区间批量标记：</span>
-      <select aria-label="区间起始字幕" value={rangeStartId} disabled={busy} onChange={(e) => setRangeStartId(e.target.value)}>
-        {cues.map((c, idx) => <option key={c.id} value={c.id}>#{idx + 1} {format(c.start)} · {c.ja.slice(0, 14)}</option>)}
-      </select>
+      <StudioSelect
+        ariaLabel="区间起始字幕"
+        value={rangeStartId}
+        disabled={busy}
+        options={cues.map((c, idx) => ({ value: c.id, label: `#${idx + 1} ${format(c.start)} · ${c.ja.slice(0, 14)}` }))}
+        onChange={(val) => setRangeStartId(val)}
+      />
       {selectedCueId && <button type="button" className="mini" disabled={busy} onClick={() => setRangeStartId(selectedCueId)}>起点取当前</button>}
       <span>至</span>
-      <select aria-label="区间结束字幕" value={rangeEndId} disabled={busy} onChange={(e) => setRangeEndId(e.target.value)}>
-        {cues.map((c, idx) => <option key={c.id} value={c.id}>#{idx + 1} {format(c.start)} · {c.ja.slice(0, 14)}</option>)}
-      </select>
+      <StudioSelect
+        ariaLabel="区间结束字幕"
+        value={rangeEndId}
+        disabled={busy}
+        options={cues.map((c, idx) => ({ value: c.id, label: `#${idx + 1} ${format(c.start)} · ${c.ja.slice(0, 14)}` }))}
+        onChange={(val) => setRangeEndId(val)}
+      />
       {selectedCueId && <button type="button" className="mini" disabled={busy} onClick={() => setRangeEndId(selectedCueId)}>终点取当前</button>}
       <button type="button" className="mini" disabled={busy || !rangeIds.length} onClick={() => void onBatchSegmentType('lyric', rangeIds)}>
         标为 ♪ 歌词（{rangeIds.length}）
@@ -246,14 +255,20 @@ export function LyricsAlignPanel({
       />
     </label>
     <div className="lyrics-controls">
-      <label>
-        <span>匹配阈值</span>
-        <select value={minSimilarity} disabled={busy || aligning} onChange={(e) => setMinSimilarity(Number(e.target.value))}>
-          <option value={0.35}>宽松（35% · 适合强伴奏）</option>
-          <option value={0.42}>推荐（42%）</option>
-          <option value={0.55}>严格（55% · 少误匹配）</option>
-        </select>
-      </label>
+      <div className="studio-field-group">
+        <span className="studio-field-label">匹配阈值</span>
+        <StudioSelect
+          ariaLabel="匹配阈值"
+          value={String(minSimilarity)}
+          disabled={busy || aligning}
+          options={[
+            { value: '0.35', label: '宽松（35% · 适合强伴奏）' },
+            { value: '0.42', label: '推荐（42%）' },
+            { value: '0.55', label: '严格（55% · 少误匹配）' },
+          ]}
+          onChange={(val) => setMinSimilarity(Number(val))}
+        />
+      </div>
       <button type="button" className="secondary" disabled={busy || aligning || !lyrics.trim()} onClick={() => void previewAlign()}>
         <Sparkles size={14}/> {aligning ? '正在对齐...' : '预览自动对齐'}
       </button>

@@ -1109,3 +1109,14 @@
   - 沉淀 `StudioSelect` 与 `StudioSwitch` 统一原语，替换硬压成品、调轴换源、新建工程及内联替换条中的原生 `<select>`；统一 `<dialog>` 毛玻璃圆角风格，并将漫画工作台对齐为一致的悬浮岛屿与点阵画布。
 - **M5 样式 Token 收口（`web/src/styles/tokens.css`）**：
   - 固化 `--radius-sm / md / lg / pill` 阶梯，并全量通过前后端测试与构建。
+
+## 102. v3.0.0 全站控件清零、漫画工作台交互对齐与正式发布（2026-12-04）
+
+- **全站原生 `<select>` 100% 清零**：
+  - 将 `CaptionSettings`、`ShareVideo`、`LyricsAlignPanel`、`NewProjectDialog`、`EpisodeEditor`、`LlmSettingsDrawer`、`SpeakerClusterPanel`、`SubtitleSearchReplace`、`TermDiscoveryPanel`、`MangaSearchReplace`、`MangaStylePanel`、`MangaWorkbench` 中残余的 29 处 `<select>` 全部替换为统一原语 `StudioSelect`（`Select-String '<select'` 计数归 `0`）。
+  - 为 `StudioSelectOption` 补齐 `disabled` 禁用项支持；将 `CaptionSettings`、`ShareVideo`、`MangaWorkbench` 的开关项升级为 `StudioSwitch`，并将漫画单框字号倍率升级为 `ScrubSlider`。
+- **CSS 历史层叠债务收口**：
+  - 清理 `desktop-studio.css` 中已被 `StudioSheet` 居中弹窗取代的 `900px` 抽屉与旧动画规则，清理 `v2-studio.css` 中已被 `PopoverMenu` 取代的旧 `<details>` 菜单规则；统一 `dialog.manga-dialog` 毛玻璃圆角与全局品牌色复选框样式。
+- **验证与发布**：
+  - 前端单测 `5/5` 通过，`tsc --noEmit && vite build` 零报错（主包 `473.91 kB`，CSS 体积精简至 `116.84 kB`）。
+  - 同步更新 `README.md` 并发布 GitHub Release `v3.0.0`。

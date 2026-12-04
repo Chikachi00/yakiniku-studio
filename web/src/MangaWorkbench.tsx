@@ -11,6 +11,9 @@ import type { SharedGlossary } from './GlossaryLibrary'
 import { TermDiscoveryPanel } from './TermDiscoveryPanel'
 import { MangaMaskEditor } from './MangaMaskEditor'
 import type { MaskStroke } from './MangaMaskEditor'
+import { ScrubSlider } from './components/ScrubSlider'
+import { StudioSelect } from './components/StudioSelect'
+import { StudioSwitch } from './components/StudioSwitch'
 
 type MangaPdf = { id: string; name: string; size: number; pages: number | null }
 type MangaSummaryStats = {
@@ -1169,12 +1172,17 @@ export function MangaWorkbench({
         {projectGlossaryOpen && <section className="series-glossary" aria-label="漫画工程词表">
           <h2>本册词表与通用术语库联动</h2>
           <p className="episode-editor-note">绑定或编辑词表后，选中气泡时将自动高亮命中术语并提供一键修正日文建议。</p>
-          {sharedGlossaries.length > 0 && <div className="manga-field" style={{ marginTop: 8 }}>
-            <span>合并通用术语库（可选，已有自定义词条优先）</span>
-            <select value={projectGlossaryPick} onChange={(e) => setProjectGlossaryPick(e.target.value)}>
-              <option value="">不合并额外通用术语库</option>
-              {sharedGlossaries.map((g) => <option key={g.id} value={g.id}>{g.name}（{g.count} 条）</option>)}
-            </select>
+          {sharedGlossaries.length > 0 && <div className="manga-field studio-field-group" style={{ marginTop: 8 }}>
+            <span className="studio-field-label">合并通用术语库（可选，已有自定义词条优先）</span>
+            <StudioSelect
+              ariaLabel="合并通用术语库"
+              value={projectGlossaryPick}
+              options={[
+                { value: '', label: '不合并额外通用术语库' },
+                ...sharedGlossaries.map((g) => ({ value: g.id, label: `${g.name}（${g.count} 条）` })),
+              ]}
+              onChange={(val) => setProjectGlossaryPick(val)}
+            />
           </div>}
           <label className="manga-field" style={{ marginTop: 8 }}>
             <span>工程词表 TSV（每行：日文[Tab]简中[Tab]别名1|别名2）</span>
@@ -1198,15 +1206,19 @@ export function MangaWorkbench({
         <div className="manga-toolbar">
           <div className="manga-pager">
             <button className="secondary" type="button" disabled={pageIndex <= 1} onClick={() => jumpToPage(pageIndex - 1)} aria-label="上一页"><ChevronLeft size={16}/></button>
-            <select aria-label="切换页码" value={pageIndex} onChange={(e) => jumpToPage(Number(e.target.value))}>
-              {project.pages.map((p) => {
+            <StudioSelect
+              ariaLabel="切换页码"
+              value={String(pageIndex)}
+              options={project.pages.map((p) => {
                 const pageReview = project.review_queue.items.filter((i) => i.page_index === p.index).length
                 const pageDone = p.regions.filter((r) => r.reviewed).length
-                return <option key={p.index} value={p.index}>
-                  第 {p.index} / {project.pages.length} 页 · {p.file}（确认 {pageDone}/{p.regions.length}{pageReview ? ` · 待复核 ${pageReview}` : ''}）
-                </option>
+                return {
+                  value: String(p.index),
+                  label: `第 ${p.index} / ${project.pages.length} 页 · ${p.file}（确认 ${pageDone}/${p.regions.length}${pageReview ? ` · 待复核 ${pageReview}` : ''}）`,
+                }
               })}
-            </select>
+              onChange={(val) => jumpToPage(Number(val))}
+            />
             <button className="secondary" type="button" disabled={pageIndex >= project.pages.length} onClick={() => jumpToPage(pageIndex + 1)} aria-label="下一页"><ChevronRight size={16}/></button>
           </div>
           <div className="manga-view-controls">
@@ -1259,10 +1271,19 @@ export function MangaWorkbench({
 
         {drawing && <div className="manga-draw-tools" role="group" aria-label="画框工具">
           <span role="status">{drawing.action === 'split' ? '按阅读顺序在原图上拖出两个文字框' : '在原图上拖出文字框'}（{drawing.boxes.length}/{neededBoxes}）</span>
-          <label>字色 <select value={drawing.ink} disabled={busy} onChange={(e) => {
-            const ink = e.target.value as Drawing['ink']
-            setDrawing({ ...drawing, ink })
-          }}><option value="dark">深色字</option><option value="light">浅色描边</option></select></label>
+          <div className="studio-inline-select">
+            <span>字色</span>
+            <StudioSelect
+              ariaLabel="画框字色"
+              value={drawing.ink}
+              disabled={busy}
+              options={[
+                { value: 'dark', label: '深色字' },
+                { value: 'light', label: '浅色描边' },
+              ]}
+              onChange={(val) => setDrawing({ ...drawing, ink: val as Drawing['ink'] })}
+            />
+          </div>
           <button type="button" className="mini" disabled={busy || !drawing.boxes.length}
             onClick={() => setDrawing({ ...drawing, boxes: drawing.boxes.slice(0, -1) })}>撤回上一框</button>
           <button type="button" className="mini" disabled={busy} onClick={() => setDrawing(null)}>取消画框</button>
@@ -1381,10 +1402,15 @@ export function MangaWorkbench({
                     onClick={() => setMaskEditorOpen((v) => !v)}>
                     <Paintbrush size={12}/> 精修清字掩码
                   </button>
-                  <label>阅读顺序 <select aria-label="阅读顺序" value={selectedIndex + 1}
-                    onChange={(e) => void saveLayout({ action: 'move', region_id: selectedRegion.id, position: Number(e.target.value) })}>
-                    {currentPage?.regions.map((region, idx) => <option key={region.id} value={idx + 1}>{idx + 1}</option>)}
-                  </select></label>
+                  <div className="studio-inline-select">
+                    <span>阅读顺序</span>
+                    <StudioSelect
+                      ariaLabel="阅读顺序"
+                      value={String(selectedIndex + 1)}
+                      options={(currentPage?.regions ?? []).map((_, idx) => ({ value: String(idx + 1), label: String(idx + 1) }))}
+                      onChange={(val) => void saveLayout({ action: 'move', region_id: selectedRegion.id, position: Number(val) })}
+                    />
+                  </div>
                   <button type="button" className="mini danger-btn" onClick={() => {
                     if (window.confirm(`确定删除文字框 ${selectedRegion.layout_id || selectedRegion.id} 并恢复该处原图吗？`)) {
                       void saveLayout({ action: 'delete', region_id: selectedRegion.id })
@@ -1420,42 +1446,54 @@ export function MangaWorkbench({
                   <textarea rows={3} value={draftZh} onChange={(e) => setDraftZh(e.target.value)}/>
                 </label>
                 <div className="manga-field-row">
-                  <label className="manga-field">
-                    <span>排版方向</span>
-                    <select value={draftDir} onChange={(e) => setDraftDir(e.target.value as 'vertical' | 'horizontal')}>
-                      <option value="vertical">竖排</option>
-                      <option value="horizontal">横排</option>
-                    </select>
-                  </label>
-                  <label className="manga-field">
-                    <span>单框样式（拟声词/旁白）</span>
-                    <select aria-label="单框样式" value={draftStylePreset} onChange={(e) => setDraftStylePreset(e.target.value)}>
-                      <option value="">跟随整册样式</option>
-                      {(library.region_style_presets ?? [
-                        { id: 'sfx_impact', label: '拟声词 · 黑字粗白边' },
-                        { id: 'sfx_outline', label: '拟声词 · 白字粗黑边' },
-                        { id: 'sfx_accent', label: '拟声词 · 醒目绛红' },
-                        { id: 'narration_invert', label: '旁白 · 暗底白字' },
-                      ]).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
-                    </select>
-                  </label>
-                </div>
-                <label className="manga-field">
-                  <span>单框字号倍率（{Math.round(draftFontScale * 100)}%）</span>
-                  <div className="manga-font-scale-row">
-                    <input type="range" min={0.6} max={1.6} step={0.05} value={draftFontScale}
-                      onChange={(e) => setDraftFontScale(Number(e.target.value))}/>
-                    {Math.abs(draftFontScale - 1) > 0.005 && <button type="button" className="mini"
-                      onClick={() => setDraftFontScale(1)}>重置 100%</button>}
+                  <div className="manga-field studio-field-group">
+                    <span className="studio-field-label">排版方向</span>
+                    <StudioSelect
+                      ariaLabel="排版方向"
+                      value={draftDir}
+                      options={[
+                        { value: 'vertical', label: '竖排' },
+                        { value: 'horizontal', label: '横排' },
+                      ]}
+                      onChange={(val) => setDraftDir(val as 'vertical' | 'horizontal')}
+                    />
                   </div>
-                </label>
+                  <div className="manga-field studio-field-group">
+                    <span className="studio-field-label">单框样式（拟声词/旁白）</span>
+                    <StudioSelect
+                      ariaLabel="单框样式"
+                      value={draftStylePreset}
+                      options={[
+                        { value: '', label: '跟随整册样式' },
+                        ...(library.region_style_presets ?? [
+                          { id: 'sfx_impact', label: '拟声词 · 黑字粗白边' },
+                          { id: 'sfx_outline', label: '拟声词 · 白字粗黑边' },
+                          { id: 'sfx_accent', label: '拟声词 · 醒目绛红' },
+                          { id: 'narration_invert', label: '旁白 · 暗底白字' },
+                        ]).map((preset) => ({ value: preset.id, label: preset.label })),
+                      ]}
+                      onChange={(val) => setDraftStylePreset(val)}
+                    />
+                  </div>
+                </div>
+                <ScrubSlider
+                  label="单框字号倍率"
+                  value={Math.round(draftFontScale * 100)}
+                  min={60}
+                  max={160}
+                  step={5}
+                  defaultValue={100}
+                  unit="%"
+                  disabled={busy}
+                  onChange={(pct) => setDraftFontScale(pct / 100)}
+                />
                 <label className="manga-field">
                   <span>校对备注</span>
                   <input type="text" value={draftNote} placeholder="可选备注" onChange={(e) => setDraftNote(e.target.value)}/>
                 </label>
                 <div className="manga-checks">
-                  <label><input type="checkbox" checked={draftEnabled} onChange={(e) => setDraftEnabled(e.target.checked)}/> 启用清字与嵌字</label>
-                  <label><input type="checkbox" checked={draftReviewed} onChange={(e) => setDraftReviewed(e.target.checked)}/> 已人工确认完成</label>
+                  <StudioSwitch label="启用清字与嵌字" checked={draftEnabled} disabled={busy} onChange={setDraftEnabled}/>
+                  <StudioSwitch label="已人工确认完成" checked={draftReviewed} disabled={busy} onChange={setDraftReviewed}/>
                 </div>
                 <div className="manga-editor-actions">
                   <button type="button" className="secondary" disabled={busy} onClick={() => void saveRegion()}>
@@ -1485,16 +1523,23 @@ export function MangaWorkbench({
           <div className="manga-field">
             <span>日文原版 PDF（必填）</span>
             <div className="manga-upload-row">
-              <select value={jaPdf} onChange={(e) => {
-                setJaPdf(e.target.value)
-                const chosen = library.pdfs.find((p) => p.id === e.target.value)
-                if (chosen?.pages) setEndPage(chosen.pages)
-              }}>
-                <option value="">选择本地漫画目录中的 PDF…</option>
-                {library.pdfs.map((p) => <option key={p.id} value={p.id}>
-                  {p.name}（{p.pages ? `${p.pages} 页 · ` : ''}{formatSize(p.size)}）
-                </option>)}
-              </select>
+              <StudioSelect
+                ariaLabel="日文原版 PDF"
+                value={jaPdf}
+                placeholder="选择本地漫画目录中的 PDF…"
+                options={[
+                  { value: '', label: '选择本地漫画目录中的 PDF…' },
+                  ...library.pdfs.map((p) => ({
+                    value: p.id,
+                    label: `${p.name}（${p.pages ? `${p.pages} 页 · ` : ''}${formatSize(p.size)}）`,
+                  })),
+                ]}
+                onChange={(val) => {
+                  setJaPdf(val)
+                  const chosen = library.pdfs.find((p) => p.id === val)
+                  if (chosen?.pages) setEndPage(chosen.pages)
+                }}
+              />
               <label className="secondary manga-upload-btn">
                 <Upload size={14}/> {uploading === 'ja' ? '上传中…' : '上传 PDF'}
                 <input type="file" accept="application/pdf,.pdf" hidden disabled={uploading !== null} onChange={(e) => void uploadPdf('ja', e)}/>
@@ -1505,12 +1550,18 @@ export function MangaWorkbench({
           <div className="manga-field">
             <span>中文对照 PDF（可选，用于辅助气泡定位与并排对照）</span>
             <div className="manga-upload-row">
-              <select value={zhPdf} onChange={(e) => setZhPdf(e.target.value)}>
-                <option value="">不使用中文对照 PDF</option>
-                {library.pdfs.filter((p) => p.id !== jaPdf).map((p) => <option key={p.id} value={p.id}>
-                  {p.name}（{p.pages ? `${p.pages} 页 · ` : ''}{formatSize(p.size)}）
-                </option>)}
-              </select>
+              <StudioSelect
+                ariaLabel="中文对照 PDF"
+                value={zhPdf}
+                options={[
+                  { value: '', label: '不使用中文对照 PDF' },
+                  ...library.pdfs.filter((p) => p.id !== jaPdf).map((p) => ({
+                    value: p.id,
+                    label: `${p.name}（${p.pages ? `${p.pages} 页 · ` : ''}${formatSize(p.size)}）`,
+                  })),
+                ]}
+                onChange={(val) => setZhPdf(val)}
+              />
               <label className="secondary manga-upload-btn">
                 <Upload size={14}/> {uploading === 'zh' ? '上传中…' : '上传对照'}
                 <input type="file" accept="application/pdf,.pdf" hidden disabled={uploading !== null} onChange={(e) => void uploadPdf('zh', e)}/>
@@ -1523,14 +1574,19 @@ export function MangaWorkbench({
               <span>工程名称（可选）</span>
               <input type="text" value={projectName} placeholder={selectedJaPdf ? selectedJaPdf.name.replace(/\.pdf$/i, '') : '默认沿用文件名'} onChange={(e) => setProjectName(e.target.value)}/>
             </label>
-            <label className="manga-field">
-              <span>默认文字方向</span>
-              <select value={importDir} onChange={(e) => setImportDir(e.target.value as 'auto' | 'vertical' | 'horizontal')}>
-                <option value="auto">自动识别（推荐）</option>
-                <option value="vertical">全部竖排</option>
-                <option value="horizontal">全部横排</option>
-              </select>
-            </label>
+            <div className="manga-field studio-field-group">
+              <span className="studio-field-label">默认文字方向</span>
+              <StudioSelect
+                ariaLabel="默认文字方向"
+                value={importDir}
+                options={[
+                  { value: 'auto', label: '自动识别（推荐）' },
+                  { value: 'vertical', label: '全部竖排' },
+                  { value: 'horizontal', label: '全部横排' },
+                ]}
+                onChange={(val) => setImportDir(val as 'auto' | 'vertical' | 'horizontal')}
+              />
+            </div>
           </div>
 
           <div className="form-row">
@@ -1544,13 +1600,18 @@ export function MangaWorkbench({
             </label>
           </div>
 
-          {sharedGlossaries.length > 0 && <label className="manga-field">
-            <span>从通用术语库载入（可选，与下方自定义词条自动合并）</span>
-            <select value={importGlossaryId} onChange={(e) => setImportGlossaryId(e.target.value)}>
-              <option value="">不使用通用术语库</option>
-              {sharedGlossaries.map((g) => <option key={g.id} value={g.id}>{g.name}（{g.count} 条）</option>)}
-            </select>
-          </label>}
+          {sharedGlossaries.length > 0 && <div className="manga-field studio-field-group">
+            <span className="studio-field-label">从通用术语库载入（可选，与下方自定义词条自动合并）</span>
+            <StudioSelect
+              ariaLabel="从通用术语库载入"
+              value={importGlossaryId}
+              options={[
+                { value: '', label: '不使用通用术语库' },
+                ...sharedGlossaries.map((g) => ({ value: g.id, label: `${g.name}（${g.count} 条）` })),
+              ]}
+              onChange={(val) => setImportGlossaryId(val)}
+            />
+          </div>}
           <label className="manga-field">
             <span>作品词表 TSV（可选，每行「日文[Tab]简中[Tab]别名1|别名2」）</span>
             <textarea rows={3} value={glossaryText} placeholder={'例：僕くん\t小弟弟\n憑依\t附身\t紗依|刷依'} onChange={(e) => setGlossaryText(e.target.value)}/>

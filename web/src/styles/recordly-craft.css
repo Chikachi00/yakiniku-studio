@@ -1186,3 +1186,50 @@ dialog::backdrop {
   background-color: #0e1016;
   background-image: radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1px);
 }
+
+/* v3.0.0 Final Polish: Inline Selects, Switch Rows, Brand Checkboxes, Manga Dialog */
+.studio-inline-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.studio-inline-select > span {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.studio-inline-select .studio-select-trigger {
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+}
+.caption-switch-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-top: 4px;
+}
+.manga-pager .studio-popover {
+  min-width: 0;
+  flex: 1 1 220px;
+  max-width: 420px;
+}
+.manga-upload-row .studio-popover {
+  min-width: 0;
+  flex: 1;
+}
+dialog.manga-dialog {
+  border-radius: 16px;
+  border: 1px solid var(--field-line);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 24px 64px var(--modal-shadow);
+}
+input[type="checkbox"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}

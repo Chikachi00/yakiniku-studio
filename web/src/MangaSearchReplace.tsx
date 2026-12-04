@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowRight, CheckSquare, Search, Square, X } from 'lucide-react'
+import { StudioSelect } from './components/StudioSelect'
 
 type SearchRegion = {
   id: string
@@ -181,13 +182,18 @@ export function MangaSearchReplace({
         <input value={replacement} placeholder="输入替换后的内容（留空可删除命中词）"
           onChange={(e) => setReplacement(e.target.value)}/>
       </label>
-      <label className="manga-field">
-        <span>查找范围</span>
-        <select value={field} onChange={(e) => setField(e.target.value as 'zh' | 'ja')}>
-          <option value="zh">简中译文</option>
-          <option value="ja">日文原文</option>
-        </select>
-      </label>
+      <div className="manga-field studio-field-group">
+        <span className="studio-field-label">查找范围</span>
+        <StudioSelect
+          ariaLabel="查找范围"
+          value={field}
+          options={[
+            { value: 'zh', label: '简中译文' },
+            { value: 'ja', label: '日文原文' },
+          ]}
+          onChange={(val) => setField(val as 'zh' | 'ja')}
+        />
+      </div>
       <label className="manga-check manga-search-case">
         <input type="checkbox" checked={caseSensitive} onChange={(e) => setCaseSensitive(e.target.checked)}/>
         <span>区分大小写</span>

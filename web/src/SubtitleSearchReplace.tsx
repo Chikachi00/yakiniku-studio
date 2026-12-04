@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowRight, CheckSquare, RefreshCw, Search, Square, X } from 'lucide-react'
+import { StudioSelect } from './components/StudioSelect'
 
 type SearchCue = {
   id: string
@@ -178,13 +179,18 @@ export function SubtitleSearchReplace({
         <input value={replacement} placeholder="输入替换后的内容"
           onChange={(e) => setReplacement(e.target.value)}/>
       </label>
-      <label className="manga-field">
-        <span>查找范围</span>
-        <select value={field} onChange={(e) => setField(e.target.value as 'zh' | 'ja')}>
-          <option value="zh">简中译文</option>
-          <option value="ja">日文原文</option>
-        </select>
-      </label>
+      <div className="manga-field studio-field-group">
+        <span className="studio-field-label">查找范围</span>
+        <StudioSelect
+          ariaLabel="查找范围"
+          value={field}
+          options={[
+            { value: 'zh', label: '简中译文' },
+            { value: 'ja', label: '日文原文' },
+          ]}
+          onChange={(val) => setField(val as 'zh' | 'ja')}
+        />
+      </div>
       <label className="manga-check manga-search-case">
         <input type="checkbox" checked={caseSensitive} onChange={(e) => setCaseSensitive(e.target.checked)}/>
         <span>区分大小写</span>
@@ -206,13 +212,18 @@ export function SubtitleSearchReplace({
           </label>
         )}
         {localTranslationReady && cloudTranslationReady && (
-          <label className="sub-retranslate-opt">
+          <div className="sub-retranslate-opt studio-inline-select">
             <span>重译引擎</span>
-            <select aria-label="重译引擎" value={effectiveProvider} onChange={(e) => setProvider(e.target.value as 'local' | 'cloud')}>
-              <option value="local">本地 HY-MT</option>
-              <option value="cloud">在线 API（{cloudModel || '上下文'}）</option>
-            </select>
-          </label>
+            <StudioSelect
+              ariaLabel="重译引擎"
+              value={effectiveProvider}
+              options={[
+                { value: 'local', label: '本地 HY-MT' },
+                { value: 'cloud', label: `在线 API（${cloudModel || '上下文'}）` },
+              ]}
+              onChange={(val) => setProvider(val as 'local' | 'cloud')}
+            />
+          </div>
         )}
       </div>
       <div className="manga-search-actions">

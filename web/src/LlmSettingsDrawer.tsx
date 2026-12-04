@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Check, KeyRound, Plug, Save, Trash2, X } from 'lucide-react'
+import { StudioSelect } from './components/StudioSelect'
 
 export type LlmPublicConfig = {
   configured: boolean
@@ -136,13 +137,19 @@ export function LlmSettingsDrawer({
     </div>
 
     <div className="llm-form-grid">
-      <label className="manga-field">
-        <span>接口协议</span>
-        <select value={provider} disabled={busy} onChange={(e) => setProvider(e.target.value as 'openai' | 'gemini')}>
-          <option value="openai">OpenAI 兼容（/chat/completions）</option>
-          <option value="gemini">Google Gemini（generateContent）</option>
-        </select>
-      </label>
+      <div className="manga-field studio-field-group">
+        <span className="studio-field-label">接口协议</span>
+        <StudioSelect
+          ariaLabel="接口协议"
+          value={provider}
+          disabled={busy}
+          options={[
+            { value: 'openai', label: 'OpenAI 兼容（/chat/completions）' },
+            { value: 'gemini', label: 'Google Gemini（generateContent）' },
+          ]}
+          onChange={(val) => setProvider(val as 'openai' | 'gemini')}
+        />
+      </div>
       <label className="manga-field">
         <span>Base URL</span>
         <input value={baseUrl} disabled={busy} placeholder="https://api.deepseek.com/v1"
