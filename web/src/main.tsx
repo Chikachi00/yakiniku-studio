@@ -12,6 +12,10 @@ import { PopoverMenu } from './components/PopoverMenu'
 import { StudioSelect } from './components/StudioSelect'
 import { CommandPalette } from './components/CommandPalette'
 import type { CommandItem } from './components/CommandPalette'
+import { EngineConnectPanel } from './components/EngineConnectPanel'
+import { installEngineFetchInterceptor, mediaUrl } from './engineConfig'
+
+installEngineFetchInterceptor()
 import { CaptionOverlay } from './CaptionOverlay'
 import { CaptionSettings, defaultLayout, readLayout, resetPositions, storeLayout } from './CaptionSettings'
 import type { CaptionLayout, CaptionPreset } from './CaptionSettings'
@@ -49,7 +53,7 @@ const projectToolLabels: Record<ProjectTool, string> = {
   lyricsAlign: '歌词对齐', searchReplace: '查找替换', share: '分享视频', burn: '硬压成品',
 }
 
-const utilityLabels = { glossary: '术语库', jobs: '任务日志', llm: '模型 API', doctor: '环境自检' }
+const utilityLabels = { glossary: '术语库', jobs: '任务日志', llm: '模型 API', doctor: '环境自检', engine: '本机 GPU 引擎' }
 
 const MangaWorkbench = lazy(() => import('./MangaWorkbench').then((m) => ({ default: m.MangaWorkbench })))
 const GlossaryLibrary = lazy(() => import('./GlossaryLibrary').then((m) => ({ default: m.GlossaryLibrary })))
@@ -193,7 +197,7 @@ function App() {
   const [error, setError] = useState('')
   const [job, setJob] = useState<Job>()
   const [sharedGlossaries, setSharedGlossaries] = useState<SharedGlossary[]>([])
-  const [utilityDrawer, setUtilityDrawer] = useState<'none' | 'glossary' | 'jobs' | 'doctor' | 'llm'>('none')
+  const [utilityDrawer, setUtilityDrawer] = useState<'none' | 'glossary' | 'jobs' | 'doctor' | 'llm' | 'engine'>('none')
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [inlineReplaceOpen, setInlineReplaceOpen] = useState(false)
   const [inlineReplaceText, setInlineReplaceText] = useState('')
@@ -1477,7 +1481,7 @@ function App() {
         >
           {(close) => <>
             {(Object.entries(utilityLabels) as [keyof typeof utilityLabels, string][]).map(([key, label]) => {
-              const Icon = { glossary: BookMarked, jobs: Activity, llm: KeyRound, doctor: ShieldCheck }[key]
+              const Icon = { glossary: BookMarked, jobs: Activity, llm: KeyRound, doctor: ShieldCheck, engine: SlidersHorizontal }[key]
               const badge = key === 'glossary' ? sharedGlossaries.length || null
                 : key === 'jobs' ? pendingJobsCount || null
                 : key === 'llm' && library.cloud_translation ? '已连' : null
@@ -1581,6 +1585,10 @@ function App() {
           id: 'cmd-doctor', group: '工作区工具', label: '运行环境自检', keywords: 'doctor env ffmpeg 自检',
           icon: <ShieldCheck size={14}/>, onSelect: () => setUtilityDrawer('doctor'),
         },
+        {
+          id: 'cmd-engine', group: '工作区工具', label: '连接本机 GPU 引擎（在线伴侣模式）', keywords: 'engine gpu companion token 引擎 显卡 配对',
+          icon: <SlidersHorizontal size={14}/>, onSelect: () => setUtilityDrawer('engine'),
+        },
         ...library.projects.map<CommandItem>((item) => {
           const part = radio.episodes[item.id]
           const label = item.title || part?.title || libraryTitle(item.name)
@@ -1597,9 +1605,18 @@ function App() {
     />}
     {utilityDrawer !== 'none' && <StudioSheet key={utilityDrawer} title={utilityLabels[utilityDrawer]}
       wide={utilityDrawer === 'glossary' || utilityDrawer === 'jobs'}
-      compact={utilityDrawer === 'llm' || utilityDrawer === 'doctor'}
+      compact={utilityDrawer === 'llm' || utilityDrawer === 'doctor' || utilityDrawer === 'engine'}
       onClose={closeUtilityDrawer}>
     <Suspense fallback={panelSkeleton}>
+      {utilityDrawer === 'engine' && <EngineConnectPanel
+        onConnected={() => {
+          setStatus('已连接本机 GPU 引擎，正在刷新工程库…')
+          void api<Library>('/api/library').then((nextLib) => {
+            setLibrary(nextLib)
+            setUtilityDrawer('none')
+            if (nextLib.projects[0]) void open(nextLib.projects[0].id)
+          }).catch((e) => setError((e as Error).message))
+        }}/>}
       {utilityDrawer === 'llm' && <LlmSettingsDrawer
         onClose={closeUtilityDrawer}
         onChanged={(cfg) => setLibrary((curr) => ({ ...curr, cloud_translation: cfg.configured, cloud_model: cfg.configured ? cfg.model : '' }))}/>}
@@ -2119,8 +2136,8 @@ function App() {
                 </div>
                 <div className="stage" ref={stage}>
                   {project.media ? <video key={`media-${project.id}`} ref={video}
-                    src={`/api/media/${project.media}${project.audio_only && project.audio_track ? `?track=${project.audio_track}` : ''}`}
-                    poster={project.audio_only ? undefined : `/api/poster/${project.id}`} preload="metadata" muted={muted} playsInline
+                    src={mediaUrl(`/api/media/${project.media}${project.audio_only && project.audio_track ? `?track=${project.audio_track}` : ''}`)}
+                    poster={project.audio_only ? undefined : mediaUrl(`/api/poster/${project.id}`)} preload="metadata" muted={muted} playsInline
                     onLoadedMetadata={(e) => {
                       const element = e.currentTarget
                       element.currentTime = pendingSeek.current

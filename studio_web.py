@@ -3,12 +3,15 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import hashlib
+import hmac
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
+from urllib.parse import urlparse
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -57,6 +60,50 @@ MAX_AUDIO_SECONDS = share_video.MAX_FULL_MS // 1000
 MAX_VIDEO_SECONDS = MAX_AUDIO_SECONDS
 MAX_MEDIA_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
 LOCAL_DRAFT_READY = 3
+
+
+def _load_or_create_engine_token(cache_dir: Path) -> str:
+    env_token = (os.environ.get("YAKINIKU_ENGINE_TOKEN") or "").strip()
+    if env_token:
+        return env_token
+    token_file = cache_dir / "engine-token.txt"
+    try:
+        if token_file.is_file():
+            existing = token_file.read_text(encoding="utf-8").strip()
+            if len(existing) >= 16:
+                return existing
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        generated = secrets.token_urlsafe(18)
+        token_file.write_text(generated + "\n", encoding="utf-8")
+        return generated
+    except OSError:
+        return secrets.token_urlsafe(18)
+
+
+def _is_same_local_origin(origin: str) -> bool:
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    return parsed.scheme in ("http", "https") and parsed.hostname in ("127.0.0.1", "localhost")
+
+
+def _is_allowed_remote_origin(origin: str) -> bool:
+    if not origin:
+        return False
+    parsed = urlparse(origin)
+    host = (parsed.hostname or "").lower()
+    if not host or parsed.scheme not in ("http", "https"):
+        return False
+    if host in ("127.0.0.1", "localhost"):
+        return True
+    extra = [item.strip().rstrip("/") for item in (os.environ.get("YAKINIKU_ALLOWED_ORIGINS") or "").split(",") if item.strip()]
+    if origin.rstrip("/") in extra:
+        return True
+    if parsed.scheme == "https" and (
+        host.endswith(".github.io") or host.endswith(".pages.dev") or host.endswith(".vercel.app")
+    ):
+        return True
+    return False
 
 
 def _safe_media_name(raw_name: str) -> str:
@@ -253,16 +300,70 @@ def create_app(root, output=None):
     glossary_store = GlossaryStore(output.parent)
     preset_store = caption_presets.CaptionPresetStore(output / ".caption-presets.json")
     app = FastAPI(title="烤肉工坊")
+    engine_token = _load_or_create_engine_token(cache)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next):
+        origin = request.headers.get("origin", "").strip()
+        is_cross_origin = bool(origin) and not _is_same_local_origin(origin)
+        origin_ok = _is_allowed_remote_origin(origin) if is_cross_origin else True
+
+        def _attach_cors(resp: Response) -> Response:
+            if is_cross_origin and origin_ok:
+                resp.headers["Access-Control-Allow-Origin"] = origin
+                resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+                resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Studio-Token"
+                resp.headers["Access-Control-Expose-Headers"] = "Content-Disposition, X-Manga-Style-Blocked"
+                resp.headers["Access-Control-Allow-Private-Network"] = "true"
+                resp.headers["Vary"] = "Origin"
+            resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+            resp.headers.setdefault("X-Frame-Options", "DENY")
+            resp.headers.setdefault("Referrer-Policy", "no-referrer")
+            resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+            return resp
+
+        if request.method == "OPTIONS" and is_cross_origin:
+            if not origin_ok:
+                return _attach_cors(Response(status_code=403))
+            return _attach_cors(Response(status_code=204))
+
+        if is_cross_origin:
+            if not origin_ok:
+                return _attach_cors(Response(content=json.dumps({"detail": "Origin not allowed."}), status_code=403, media_type="application/json"))
+            path = request.url.path
+            if path.startswith("/api/") and path != "/api/health":
+                provided = (request.headers.get("x-studio-token") or request.query_params.get("token") or "").strip()
+                if not provided or not hmac.compare_digest(provided, engine_token):
+                    return _attach_cors(Response(
+                        content=json.dumps({"detail": "需要有效的本机引擎配对码（X-Studio-Token）。"}),
+                        status_code=401,
+                        media_type="application/json",
+                    ))
+
         response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        return response
+        return _attach_cors(response)
+
+    @app.get("/api/health")
+    def health(request: Request):
+        provided = (request.headers.get("x-studio-token") or request.query_params.get("token") or "").strip()
+        origin = request.headers.get("origin", "").strip()
+        same_origin = _is_same_local_origin(origin)
+        token_valid = same_origin or (bool(provided) and hmac.compare_digest(provided, engine_token))
+        return {
+            "ok": True,
+            "service": "yakiniku-studio",
+            "version": "3.2.0",
+            "token_valid": token_valid,
+            "cuda_ready": cuda_recheck,
+        }
+
+    @app.get("/api/engine-token")
+    def get_engine_token(request: Request):
+        origin = request.headers.get("origin", "").strip()
+        if not _is_same_local_origin(origin):
+            raise HTTPException(403, "仅允许在本机同源页面读取配对码。")
+        return {"token": engine_token}
 
     @lru_cache(maxsize=1024)
     def probe_audio(file, size, modified, changed):
@@ -1855,5 +1956,14 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--companion", action="store_true", help="Print pairing token for connecting from hosted web frontend")
     args = parser.parse_args()
+    if args.companion:
+        tok = _load_or_create_engine_token(args.root.resolve() / "data/cache")
+        print("=" * 64)
+        print("  烤肉工坊本机 GPU 引擎（Companion Mode）已启动")
+        print(f"  引擎地址 : http://127.0.0.1:{args.port}")
+        print(f"  配对码   : {tok}")
+        print("  请在在线网页右上角「本机引擎」填入以上地址与配对码即可连接")
+        print("=" * 64)
     uvicorn.run(create_app(args.root, args.output), host="127.0.0.1", port=args.port)

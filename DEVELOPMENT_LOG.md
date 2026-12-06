@@ -1152,3 +1152,15 @@
   - 在 `compose_overlay()` 中新增 `_measure_layer_block()` 与 `_resolve_bilingual_overlap()`，当长句自动换行导致日/中两层相交时，按与网页端 `CaptionOverlay.tsx` 相同的逻辑自动上下推开并保留安全间距，消除“预览不重、硬压重叠”的排版差异。
 - **文档门面升级（`README.md`、`docs/screenshots/`）**：
   - 归档 3 张 `1440×900` 实拍界面图并重写 v3.1 门面级 `README.md`（含核心亮点表与快捷键速查表）。
+
+## 106. v3.2 在线网页 + 本机 GPU 伴侣引擎（Companion Mode）全套落地（2026-12-06）
+
+- **后端安全跨域与配对鉴权（`studio_web.py`）**：
+  - 新增 `GET /api/health` 健康检查与 `GET /api/engine-token`（仅本机同源可读）；持久化生成 24 位随机配对码（`data/cache/engine-token.txt`，支持 `YAKINIKU_ENGINE_TOKEN` 覆盖）。
+  - 安全中间件支持受控 CORS 白名单（默认放行 `localhost` 与 `https://*.github.io` / `*.pages.dev` / `*.vercel.app`，支持 `YAKINIKU_ALLOWED_ORIGINS` 自定义域名）与 Chrome/Edge Private Network Access（`Access-Control-Allow-Private-Network: true`）；任何跨源 `/api/*` 请求必须携带有效 `X-Studio-Token`（或媒体 URL `?token=`）常量时间校验，本机同源访问零变化。
+  - 新增 `--companion` 启动参数与 `start-companion.ps1` 一键伴侣启动脚本，启动时直接打印引擎地址与配对码。
+- **前端 `API_BASE` 透明路由与引擎连接面板（`web/src/engineConfig.ts`、`web/src/components/EngineConnectPanel.tsx`、`web/src/main.tsx`、`web/src/BurnVideo.tsx`）**：
+  - 实现 `installEngineFetchInterceptor()` 全局请求拦截器与 `mediaUrl()` 媒体鉴权链接助手：在公网域名打开时默认指向 `http://127.0.0.1:8765`，全站 `/api/*` 自动转发并注入 `X-Studio-Token`。
+  - 顶栏工具菜单与 `Ctrl+K` 命令面板新增「本机 GPU 引擎」连接弹窗，支持在线填写地址与配对码测试连接、本机同源一键复制配对码。
+- **自动化静态部署与测试（`.github/workflows/deploy-pages.yml`、`web/tests/frontend.test.ts`）**：
+  - 新增 GitHub Pages 自动构建与部署工作流；前端单测扩充至 `6/6`（含 `resolveApiUrl` 测试），后端验证配对鉴权与 CORS 策略通过。

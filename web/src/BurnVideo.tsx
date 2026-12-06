@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Download, Film, Play, Type } from 'lucide-react'
 import type { CaptionLayout } from './CaptionSettings'
 import { StudioSelect } from './components/StudioSelect'
+import { mediaUrl } from './engineConfig'
 import { checkedRequest as checked, jsonRequest as json } from './http'
 
 type BurnSettings = {
@@ -161,7 +162,7 @@ export function BurnVideo({
   return <section className="share-video burn-video" aria-label="硬压成品视频">
     <div className="share-preview">
       <div className="share-frame">
-        {result ? <video key={job?.id} src={result + '/video.mp4'} controls playsInline preload="metadata" aria-label="硬压成品预览"/>
+        {result ? <video key={job?.id} src={mediaUrl(result + '/video.mp4')} controls playsInline preload="metadata" aria-label="硬压成品预览"/>
           : <div className="burn-empty">
             <Film size={28}/>
             <p>{running ? progressText : '设置范围与字幕轨道后，点击右侧按钮一键硬压成品 MP4 或秒封软字幕'}</p>
@@ -170,8 +171,8 @@ export function BurnVideo({
       </div>
       {result && <div className="share-downloads">
         {job?.width && job?.height && <span className="burn-meta">{job.width}×{job.height}{job.duration_ms ? ` · ${format(job.duration_ms, true)}` : ''}</span>}
-        <a className="secondary" href={result + '/video.mp4?download=true'} download><Download size={15}/> 下载{resultLabel}</a>
-        {job?.has_ass && <a className="secondary" href={result + '/ja-zh.ass?download=true'} download>下载样式 ASS</a>}
+        <a className="secondary" href={mediaUrl(result + '/video.mp4?download=true')} download><Download size={15}/> 下载{resultLabel}</a>
+        {job?.has_ass && <a className="secondary" href={mediaUrl(result + '/ja-zh.ass?download=true')} download>下载样式 ASS</a>}
       </div>}
     </div>
     <div className="share-settings">

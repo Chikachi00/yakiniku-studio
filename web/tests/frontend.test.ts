@@ -5,6 +5,7 @@ import { clampSplitPct } from '../src/hooks/useStudioPreferences.ts'
 import { MAX_HISTORY_ENTRIES, pushHistoryEntry } from '../src/hooks/useCueHistory.ts'
 import { computeVirtualWindow, VIRTUAL_THRESHOLD } from '../src/virtualWindow.ts'
 import { clampSliderValue } from '../src/components/sliderMath.ts'
+import { normalizeEngineUrl, resolveApiUrl } from '../src/engineConfig.ts'
 
 test('subtitleMetrics measures CJK width, CPS, and natural wrapping', () => {
   assert.equal(visibleCharWeight('你好世界'), 4)
@@ -58,4 +59,14 @@ test('clampSliderValue clamps bounds and snaps to fractional steps', () => {
   assert.equal(clampSliderValue(12, 0, 8, 0.5), 8)
   assert.equal(clampSliderValue(2.3, 0, 8, 0.5), 2.5)
   assert.equal(clampSliderValue(Number.NaN, 14, 72, 1), 14)
+})
+
+test('resolveApiUrl prefixes companion engine URL and appends token for media URLs', () => {
+  assert.equal(normalizeEngineUrl('127.0.0.1:8765/'), 'http://127.0.0.1:8765')
+  assert.equal(resolveApiUrl('/api/library', '', 'tok123', false), '/api/library')
+  assert.equal(resolveApiUrl('/api/library', 'http://127.0.0.1:8765/', 'tok123', false), 'http://127.0.0.1:8765/api/library')
+  assert.equal(
+    resolveApiUrl('/api/media/abc?track=1', 'http://127.0.0.1:8765', 'tok 123', true),
+    'http://127.0.0.1:8765/api/media/abc?track=1&token=tok%20123',
+  )
 })
