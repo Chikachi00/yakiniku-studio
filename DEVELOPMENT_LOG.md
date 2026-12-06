@@ -1139,3 +1139,16 @@
   - 在缩放组旁新增「聚焦」按钮，一键放大至 `3×` 并将当前选中字幕或播放头平滑居中滚入视野。
 - **全局 `Ctrl+K` 命令面板（`web/src/components/CommandPalette.tsx`、`web/src/main.tsx`）**：
   - 支持 `Ctrl+K / Cmd+K` 或顶栏按钮随时呼出毛玻璃命令面板，键盘 `↑/↓/Enter/Esc` 极速直达工作台切换、主题切换、工程工具、工作区工具与全部字幕工程。
+
+## 105. 交互暗坑专项清理、门面级 README 与硬压双语防重叠对齐（2026-12-06）
+
+- **时间轴与快捷键体验修复（`web/src/Timeline.tsx`、`web/src/VirtualCueList.tsx`、`web/src/CaptionOverlay.tsx`、`web/src/main.tsx`）**：
+  - 暂停与播放状态下拖动顶部时间标尺（`.axis`）或波形均可实时 `seek` 并驱动右侧字幕列表居中跟随（兼容 80+ 条虚拟列表）；
+  - 时间轴滚轮改用原生 `{ passive: false }` 监听（`Ctrl+滚轮` 缩放不再连带放大浏览器页面，放大后滚轮直接横向平移）；整块平移字幕后屏蔽误触 `click`；
+  - `Ctrl+K` 提升至全工作台可用，`Space` 播放键不再被字幕行或工具按钮焦点劫持；视频画面双击字幕阻止冒泡防闪烁。
+- **全站原生 `window.prompt / window.confirm` 100% 清零（`web/src/StudioModal.tsx` 等）**：
+  - 导出 `studioConfirm` / `studioPrompt` 统一桥接，全面替换 `CaptionSettings`、`GlossaryLibrary`、`LlmSettingsDrawer`、`MangaWorkbench` 中全部 8 处系统弹窗。
+- **硬压成片双语防重叠避让对齐（`burn_video.py`、`tests/test_burn_video.py`）**：
+  - 在 `compose_overlay()` 中新增 `_measure_layer_block()` 与 `_resolve_bilingual_overlap()`，当长句自动换行导致日/中两层相交时，按与网页端 `CaptionOverlay.tsx` 相同的逻辑自动上下推开并保留安全间距，消除“预览不重、硬压重叠”的排版差异。
+- **文档门面升级（`README.md`、`docs/screenshots/`）**：
+  - 归档 3 张 `1440×900` 实拍界面图并重写 v3.1 门面级 `README.md`（含核心亮点表与快捷键速查表）。

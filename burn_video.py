@@ -184,8 +184,8 @@ def build_overlay_timeline(rows, source, settings, layout=None):
     return timeline, active_layers
 
 
-def _draw_layer_rgba(canvas, layer, text, *, fill_override=None, stroke_override=None):
-    width, height = canvas.size
+def _measure_layer_block(canvas_size, layer, text):
+    width, height = canvas_size
     scale = height / 720.0
     size = max(12, min(96, round(layer["size"] * scale)))
     face = share_video.font(size, layer["bold"], layer["font"])
@@ -195,7 +195,7 @@ def _draw_layer_rgba(canvas, layer, text, *, fill_override=None, stroke_override
     max_width = max(32, width - margin * 2)
     lines = share_video.wrap(text, face, max_width)
     if not lines:
-        return canvas
+        return None
     line_advance = round(size * 1.24)
     widths = [round(face.getlength(line)) for line in lines]
     block_w = min(max_width, max(widths, default=0))
@@ -207,6 +207,59 @@ def _draw_layer_rgba(canvas, layer, text, *, fill_override=None, stroke_override
     top = round(layer["y"] * height - block_h / 2)
     left = max(margin, min(width - margin - block_w, left))
     top = max(margin, min(height - margin - block_h, top))
+    return dict(
+        layer=layer,
+        face=face,
+        outline=outline,
+        shadow=shadow,
+        margin=margin,
+        lines=lines,
+        widths=widths,
+        line_advance=line_advance,
+        left=left,
+        top=top,
+        block_w=block_w,
+        block_h=block_h,
+        align=align,
+    )
+
+
+def _resolve_bilingual_overlap(blocks, height):
+    """Push JA/ZH caption blocks apart vertically when wrapping causes overlap (matches CaptionOverlay.tsx)."""
+    ja = next((b for b in blocks if b["layer"].get("kind") == "ja"), None)
+    zh = next((b for b in blocks if b["layer"].get("kind") == "zh"), None)
+    if not ja or not zh:
+        return
+    upper, lower = (ja, zh) if ja["top"] <= zh["top"] else (zh, ja)
+    horizontal_overlap = (
+        upper["left"] < lower["left"] + lower["block_w"]
+        and lower["left"] < upper["left"] + upper["block_w"]
+    )
+    if not horizontal_overlap:
+        return
+    gap = max(3, round(height * 0.008))
+    overlap = upper["top"] + upper["block_h"] + gap - lower["top"]
+    if overlap <= 0:
+        return
+    raise_px = min(overlap, max(0, upper["top"] - upper["margin"]))
+    drop_px = min(overlap - raise_px, max(0, height - lower["margin"] - lower["top"] - lower["block_h"]))
+    upper["top"] -= raise_px
+    lower["top"] += drop_px
+
+
+def _draw_measured_block(canvas, block, *, fill_override=None, stroke_override=None):
+    width, height = canvas.size
+    layer = block["layer"]
+    face = block["face"]
+    outline = block["outline"]
+    shadow = block["shadow"]
+    lines = block["lines"]
+    widths = block["widths"]
+    line_advance = block["line_advance"]
+    left = block["left"]
+    top = block["top"]
+    block_w = block["block_w"]
+    align = block["align"]
 
     def x_for(line_w):
         if align == "center":
@@ -242,10 +295,18 @@ def _draw_layer_rgba(canvas, layer, text, *, fill_override=None, stroke_override
     return canvas
 
 
+def _draw_layer_rgba(canvas, layer, text, *, fill_override=None, stroke_override=None):
+    block = _measure_layer_block(canvas.size, layer, text)
+    if not block:
+        return canvas
+    return _draw_measured_block(canvas, block, fill_override=fill_override, stroke_override=stroke_override)
+
+
 def compose_overlay(size, state, active_layers, *, lyric_style=None):
     has_card, items = state
     canvas = Image.new("RGBA", size, (0, 0, 0, 255) if has_card else (0, 0, 0, 0))
     ls = lyric_style if isinstance(lyric_style, dict) and lyric_style.get("enabled") else None
+    measured = []
     for item in items:
         idx, text = item[0], item[1]
         if len(item) >= 4:
@@ -254,10 +315,14 @@ def compose_overlay(size, state, active_layers, *, lyric_style=None):
             is_lyric = bool(item[2]) if len(item) > 2 else False
             fill_ov = ls["fill"] if (is_lyric and ls) else None
             stroke_ov = ls["stroke"] if (is_lyric and ls) else None
-        canvas = _draw_layer_rgba(
+        block = _measure_layer_block(size, active_layers[idx], text)
+        if block:
+            measured.append((block, fill_ov, stroke_ov))
+    _resolve_bilingual_overlap([entry[0] for entry in measured], size[1])
+    for block, fill_ov, stroke_ov in measured:
+        canvas = _draw_measured_block(
             canvas,
-            active_layers[idx],
-            text,
+            block,
             fill_override=fill_ov,
             stroke_override=stroke_ov,
         )

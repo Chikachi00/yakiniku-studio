@@ -137,6 +137,15 @@ class BurnVideoApiTests(unittest.TestCase):
             self.assertIn("Dialogue:", ass_res.text)
             self.assertIn("到了函馆啦。", ass_res.text)
 
+    def test_bilingual_overlap_resolution(self):
+        ja = {"layer": {"kind": "ja"}, "left": 100, "top": 580, "block_w": 800, "block_h": 84, "margin": 16}
+        zh = {"layer": {"kind": "zh"}, "left": 120, "top": 620, "block_w": 760, "block_h": 84, "margin": 16}
+        burn_video._resolve_bilingual_overlap([ja, zh], height=720)
+        gap = max(3, round(720 * 0.008))
+        self.assertLessEqual(ja["top"] + ja["block_h"] + gap, zh["top"])
+        self.assertGreaterEqual(ja["top"], ja["margin"])
+        self.assertLessEqual(zh["top"] + zh["block_h"], 720 - zh["margin"])
+
 
 if __name__ == "__main__":
     unittest.main()
