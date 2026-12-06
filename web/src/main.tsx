@@ -1130,16 +1130,16 @@ function App() {
   }
 
   const playingCueId = useMemo(() => {
-    if (!project) return ''
-    const hit = project.cues.find((c) => clock >= c.start && clock <= c.end)
-    return hit?.id ?? ''
+    if (!project || !project.cues.length) return ''
+    const exact = project.cues.find((c) => clock >= c.start && clock <= c.end)
+    if (exact) return exact.id
+    let nearest = project.cues[0]
+    for (const c of project.cues) {
+      if (c.start <= clock) nearest = c
+      else break
+    }
+    return nearest.id
   }, [project, clock])
-
-  useEffect(() => {
-    if (!playing || !followPlayhead || editing || !playingCueId || !list.current) return
-    const target = list.current.querySelector<HTMLElement>(`#cue-${CSS.escape(playingCueId)}`)
-    target?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-  }, [playing, followPlayhead, editing, playingCueId])
 
   useEffect(() => {
     if (!project || !dirty.length || busy || projectLocked || running || autoSaving) return
@@ -2358,6 +2358,7 @@ function App() {
                       cues={visible}
                       selectedId={selected}
                       playingId={playingCueId}
+                      followPlayhead={followPlayhead}
                       editingId={editing ? selected : undefined}
                       containerRef={list}
                       isFlagged={(cue) => flagged(cue, project.semantic)}
