@@ -196,7 +196,7 @@ export function MangaWorkbench({
   const [leftPane, setLeftPane] = useState<LeftPane>('original')
   const [rightPane, setRightPane] = useState<RightPane>('translated')
   const [showBoxes, setShowBoxes] = useState(true)
-  const [showThumbs, setShowThumbs] = useState(true)
+  const [showThumbs, setShowThumbs] = useState(false)
   const [mangaSidebarOpen, setMangaSidebarOpen] = useState(false)
   const [renderTick, setRenderTick] = useState(0)
 
@@ -1149,40 +1149,47 @@ export function MangaWorkbench({
                   </button>
                 </>}
               </PopoverMenu>
-            </div>
-            <div className="meta">
-              <span>共 {project.pages.length} 页</span>
-              <span className="dot"/>
-              <span>已嵌字 {summary?.embedded_count ?? 0}/{summary?.regions ?? 0}</span>
-              <span className="dot"/>
-              <span>已人工确认 {summary?.reviewed_count ?? 0}/{summary?.regions ?? 0}</span>
-              <span className="dot"/>
-              <span>待复核 {summary?.review_count ?? 0}</span>
-              {(summary?.overflow_count ?? 0) > 0 && <><span className="dot"/><strong className="manga-danger">溢出 {summary?.overflow_count}</strong></>}
-              {(summary?.layout_risk_count ?? 0) > 0 && <><span className="dot"/><strong className="manga-danger">排版偏位 {summary?.layout_risk_count}</strong></>}
+              <div className="meta manga-meta-inline">
+                <span>{project.pages.length} 页</span>
+                <span className="dot"/>
+                <span>嵌字 {summary?.embedded_count ?? 0}/{summary?.regions ?? 0}</span>
+                <span className="dot"/>
+                <span>确认 {summary?.reviewed_count ?? 0}/{summary?.regions ?? 0}</span>
+                {(summary?.review_count ?? 0) > 0 && <><span className="dot"/><span>待复核 {summary?.review_count}</span></>}
+                {(summary?.overflow_count ?? 0) > 0 && <><span className="dot"/><strong className="manga-danger">溢出 {summary?.overflow_count}</strong></>}
+                {(summary?.layout_risk_count ?? 0) > 0 && <><span className="dot"/><strong className="manga-danger">偏位 {summary?.layout_risk_count}</strong></>}
+              </div>
             </div>
           </div>
           <div className="actions">
             {status && <span className="manga-status" role="status">{status}</span>}
-            <button className="secondary" type="button" aria-expanded={termDiscoveryOpen}
-              disabled={busy || loading || Boolean(drawing)} onClick={() => setTermDiscoveryOpen((v) => !v)}>
-              <Sparkles size={15}/><span>提取专名</span>
-            </button>
-            <button className="secondary" type="button" aria-expanded={searchReplaceOpen}
-              disabled={busy || loading || Boolean(drawing)} onClick={() => setSearchReplaceOpen((v) => !v)}>
-              <Search size={15}/><span>全册替换</span>
-            </button>
-            <button className="secondary" type="button" aria-expanded={projectGlossaryOpen}
-              disabled={busy || loading || Boolean(drawing)} onClick={() => setProjectGlossaryOpen((v) => !v)}>
-              <BookMarked size={15}/><span>工程词表</span>
-            </button>
-            <button className="secondary" type="button" aria-expanded={Boolean(styleDraft)}
-              disabled={busy || loading || Boolean(drawing) || !project.style || !currentPage} onClick={openStyle}>
-              <Type size={15}/><span>嵌字样式</span>
-            </button>
-            <button className="secondary" type="button" disabled={busy || Boolean(styleDraft)} onClick={() => void rerenderCurrentPage()}>
-              <RefreshCw size={15}/><span>重渲染本页</span>
-            </button>
+            <PopoverMenu
+              triggerClassName={(termDiscoveryOpen || searchReplaceOpen || projectGlossaryOpen || Boolean(styleDraft)) ? 'secondary active' : 'secondary'}
+              triggerAriaLabel="漫画工具"
+              menuAriaLabel="漫画辅助工具"
+              disabled={busy || loading || Boolean(drawing)}
+              trigger={<><Sparkles size={14}/> 漫画工具 <ChevronDown size={13}/></>}
+            >
+              {(close) => <>
+                <button type="button" role="menuitem" onClick={() => { close(); setTermDiscoveryOpen(true) }}>
+                  <span className="menu-item-lead"><Sparkles size={14}/> 提取专名</span>
+                </button>
+                <button type="button" role="menuitem" onClick={() => { close(); setSearchReplaceOpen(true) }}>
+                  <span className="menu-item-lead"><Search size={14}/> 全册查找替换</span>
+                </button>
+                <button type="button" role="menuitem" onClick={() => { close(); setProjectGlossaryOpen(true) }}>
+                  <span className="menu-item-lead"><BookMarked size={14}/> 工程词表</span>
+                </button>
+                <button type="button" role="menuitem" disabled={!project.style || !currentPage}
+                  onClick={() => { close(); openStyle() }}>
+                  <span className="menu-item-lead"><Type size={14}/> 整册嵌字样式</span>
+                </button>
+                <button type="button" role="menuitem" disabled={Boolean(styleDraft)}
+                  onClick={() => { close(); void rerenderCurrentPage() }}>
+                  <span className="menu-item-lead"><RefreshCw size={14}/> 重渲染本页</span>
+                </button>
+              </>}
+            </PopoverMenu>
             <PopoverMenu
               triggerClassName="primary"
               triggerAriaLabel="导出整册"

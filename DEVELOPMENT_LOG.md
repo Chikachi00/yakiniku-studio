@@ -1130,3 +1130,12 @@
 - **M3 & M4 半屏响应式与无障碍闭环（`web/src/StudioSheet.tsx`、`web/src/components/PopoverMenu.tsx`、`web/src/styles/recordly-craft.css`）**：
   - 补齐 `<= 1180px` 半屏顶栏紧凑档位与 `<= 620px` 小窗岛屿收紧；完善 `PopoverMenu → StudioSheet → Escape` 全链路焦点自动回退；为 v2.2–v3.1 新增样式补全 `@media (prefers-reduced-motion: reduce)` 兜底。
 - **M5 设计文档双同步**：同步更新根目录 `DESIGN.md` 与 `.stitch/DESIGN.md` 至 v3.1 现行架构规范。
+
+## 104. v3.1.1 漫画顶部瘦身、时间轴一键聚焦与 Ctrl+K 全局命令面板（2026-12-06）
+
+- **漫画工作台顶部瘦身与浮窗标题去重（`web/src/MangaWorkbench.tsx`、`web/src/styles/recordly-craft.css`）**：
+  - 将「提取专名 / 全册查找替换 / 工程词表 / 整册嵌字样式 / 重渲染本页」收进单行「漫画工具 ▾」`PopoverMenu`，统计信息与工程切换器并排单行排布，缩略图条默认收起（工具栏一键切换），双栏画布可视高度增加 ~190px；隐藏 `StudioSheet` 内部重复的 `MangaStylePanel` 二级标题行。
+- **时间轴一键聚焦（`web/src/Timeline.tsx`）**：
+  - 在缩放组旁新增「聚焦」按钮，一键放大至 `3×` 并将当前选中字幕或播放头平滑居中滚入视野。
+- **全局 `Ctrl+K` 命令面板（`web/src/components/CommandPalette.tsx`、`web/src/main.tsx`）**：
+  - 支持 `Ctrl+K / Cmd+K` 或顶栏按钮随时呼出毛玻璃命令面板，键盘 `↑/↓/Enter/Esc` 极速直达工作台切换、主题切换、工程工具、工作区工具与全部字幕工程。

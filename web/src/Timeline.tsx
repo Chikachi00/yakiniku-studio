@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, RefObject } from 'react'
-import { Film } from 'lucide-react'
+import { Crosshair, Film } from 'lucide-react'
 import { WaveformTrack } from './WaveformTrack'
 
 export interface TimelineCue {
@@ -79,6 +79,7 @@ export function Timeline({
   const [zoom, setZoom] = useState<number>(1)
   const [dragTip, setDragTip] = useState<{ leftPct: number; label: string } | null>(null)
   const timeline = useRef<HTMLElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{
     cueId: string
     mode: 'start' | 'end' | 'move'
@@ -172,11 +173,31 @@ export function Timeline({
           {![1, 2, 5].some((level) => Math.abs(zoom - level) < 0.05) && (
             <span className="tag active" aria-live="polite">{zoom.toFixed(1)}×</span>
           )}
+          <button
+            type="button"
+            className="tag"
+            title="放大至 3× 并居中定位到当前字幕 / 播放头"
+            aria-label="聚焦当前字幕"
+            onClick={() => {
+              const targetMs = active ? (active.start + active.end) / 2 : clock
+              const targetRatio = Math.min(1, Math.max(0, (targetMs - start) / duration))
+              const nextZoom = zoom < 2.5 ? 3 : zoom
+              setZoom(nextZoom)
+              requestAnimationFrame(() => {
+                const scroller = scrollRef.current
+                if (!scroller) return
+                const totalWidth = scroller.scrollWidth
+                const targetX = targetRatio * totalWidth - scroller.clientWidth / 2
+                scroller.scrollTo({ left: Math.max(0, targetX), behavior: 'smooth' })
+              })
+            }}
+          ><Crosshair size={12}/> 聚焦</button>
         </div>
         <span className="timeline-range">{formatTime(start)} 至 {formatTime(end)}</span>
       </div>
     </div>
     <div
+      ref={scrollRef}
       className="timeline-scroll"
       onWheel={(e) => {
         if (!e.ctrlKey && !e.metaKey) return

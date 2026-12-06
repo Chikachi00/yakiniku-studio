@@ -10,6 +10,8 @@ import { LazyMotion, MotionConfig, domAnimation } from 'motion/react'
 import { createRoot } from 'react-dom/client'
 import { PopoverMenu } from './components/PopoverMenu'
 import { StudioSelect } from './components/StudioSelect'
+import { CommandPalette } from './components/CommandPalette'
+import type { CommandItem } from './components/CommandPalette'
 import { CaptionOverlay } from './CaptionOverlay'
 import { CaptionSettings, defaultLayout, readLayout, resetPositions, storeLayout } from './CaptionSettings'
 import type { CaptionLayout, CaptionPreset } from './CaptionSettings'
@@ -198,6 +200,7 @@ function App() {
   const [inlineReplaceField, setInlineReplaceField] = useState<'zh' | 'ja'>('zh')
   const [autoSaving, setAutoSaving] = useState(false)
   const [followPlayhead, setFollowPlayhead] = useState(true)
+  const [commandOpen, setCommandOpen] = useState(false)
   const [mangaTargetProject, setMangaTargetProject] = useState<string>('')
   const video = useRef<HTMLVideoElement>(null)
   const volumeControl = useRef<HTMLDivElement>(null)
@@ -1162,6 +1165,11 @@ function App() {
       if (!actions.active) return
       const inField = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable))
       const key = event.key.toLowerCase()
+      if ((event.ctrlKey || event.metaKey) && key === 'k') {
+        event.preventDefault()
+        setCommandOpen((v) => !v)
+        return
+      }
       if ((event.ctrlKey || event.metaKey) && key === 'b') {
         event.preventDefault()
         setSidebarCollapsed((v) => !v)
@@ -1445,6 +1453,10 @@ function App() {
       {projectToolbar}
       {workspace === 'manga' && <div className="crumb"><ChevronRight size={14}/> 漫画校对工作台</div>}
       <div className="top-tools">
+        <button type="button" className="top-tool command-trigger" title="打开全局命令面板（Ctrl+K）"
+          aria-label="打开全局命令面板" onClick={() => setCommandOpen(true)}>
+          <Search size={13}/><span>命令</span><kbd>Ctrl+K</kbd>
+        </button>
         <PopoverMenu
           triggerClassName="top-tool"
           triggerAriaLabel="工作区工具"
@@ -1476,6 +1488,102 @@ function App() {
       </div>
       <div className="mode"><i/> 本地工作区</div>
     </header>
+    {commandOpen && <CommandPalette
+      onClose={() => setCommandOpen(false)}
+      items={[
+        {
+          id: 'cmd-switch-subtitle', group: '工作台与视图', label: '切换到字幕工作台', keywords: 'subtitle video audio',
+          icon: <Clapperboard size={14}/>, disabled: workspace === 'subtitle',
+          onSelect: () => switchWorkspace('subtitle'),
+        },
+        {
+          id: 'cmd-switch-manga', group: '工作台与视图', label: '切换到漫画工作台', keywords: 'manga comic pdf',
+          icon: <BookMarked size={14}/>, disabled: workspace === 'manga',
+          onSelect: () => switchWorkspace('manga'),
+        },
+        {
+          id: 'cmd-toggle-theme', group: '工作台与视图', label: theme === 'dark' ? '切换为云母日间模式' : '切换为黑曜石夜间模式',
+          keywords: 'theme dark light 主题 日间 夜间', icon: theme === 'dark' ? <Sun size={14}/> : <Moon size={14}/>,
+          onSelect: () => setTheme((cur) => cur === 'dark' ? 'light' : 'dark'),
+        },
+        {
+          id: 'cmd-toggle-sidebar', group: '工作台与视图', label: sidebarCollapsed ? '固定左侧工程侧栏' : '隐藏左侧工程侧栏',
+          keywords: 'sidebar 侧栏', shortcut: 'Ctrl+B',
+          icon: sidebarCollapsed ? <PanelLeftOpen size={14}/> : <PanelLeftClose size={14}/>,
+          disabled: workspace !== 'subtitle',
+          onSelect: () => setSidebarCollapsed((v) => !v),
+        },
+        {
+          id: 'cmd-new-project', group: '字幕工具', label: '新建 / 导入字幕工程', keywords: 'new import srt ass',
+          icon: <Plus size={14}/>, disabled: running || workspace !== 'subtitle',
+          onSelect: () => { setError(''); dialog.current?.showModal() },
+        },
+        {
+          id: 'cmd-inline-replace', group: '字幕工具', label: '内联查找与批量替换', keywords: 'find search replace 查找 替换',
+          icon: <Search size={14}/>, disabled: !project || workspace !== 'subtitle' || busy || projectLocked,
+          onSelect: () => {
+            setCaptionOpen(false)
+            if (view === 'gaps') setView('all')
+            setInlineReplaceOpen(true)
+            requestAnimationFrame(() => searchInputRef.current?.focus())
+          },
+        },
+        {
+          id: 'cmd-caption-style', group: '字幕工具', label: captionOpen ? '返回字幕审校列表' : '打开字幕样式与应援色面板',
+          keywords: 'style font color 样式 字体 应援色', icon: <Type size={14}/>,
+          disabled: !project || workspace !== 'subtitle',
+          onSelect: () => { setCaptionOpen((v) => !v); setOverlay(true) },
+        },
+        {
+          id: 'cmd-burn-video', group: '字幕工具', label: '打开硬压成品与软字幕封装', keywords: 'burn export mp4 mkv 硬压 导出',
+          icon: <Film size={14}/>, disabled: !project || project.audio_only || !project.media || workspace !== 'subtitle' || busy || projectLocked,
+          onSelect: () => selectProjectTool('burn'),
+        },
+        {
+          id: 'cmd-share-video', group: '字幕工具', label: '打开音频分享视频导出', keywords: 'share video audio 分享',
+          icon: <Share2 size={14}/>, disabled: !project || !project.audio_only || !project.media || workspace !== 'subtitle' || busy || projectLocked,
+          onSelect: () => selectProjectTool('share'),
+        },
+        {
+          id: 'cmd-lyrics-align', group: '字幕工具', label: '打开官方歌词对齐与唱段管理', keywords: 'lyrics lrc live 歌词',
+          icon: <Music2 size={14}/>, disabled: !project || project.audio_only || workspace !== 'subtitle' || busy || projectLocked,
+          onSelect: () => selectProjectTool('lyricsAlign'),
+        },
+        {
+          id: 'cmd-timing-tools', group: '字幕工具', label: '时间轴整体平移与换绑原片', keywords: 'shift timing rebind 调轴 换源',
+          icon: <SlidersHorizontal size={14}/>, disabled: !project || workspace !== 'subtitle' || busy || projectLocked,
+          onSelect: () => selectProjectTool('timingTools'),
+        },
+        {
+          id: 'cmd-glossary', group: '工作区工具', label: '通用术语库管理', keywords: 'glossary terms 词库 术语',
+          icon: <BookMarked size={14}/>, onSelect: () => setUtilityDrawer('glossary'),
+        },
+        {
+          id: 'cmd-jobs', group: '工作区工具', label: '后台任务队列与日志', keywords: 'jobs queue 任务 日志',
+          icon: <Activity size={14}/>, onSelect: () => setUtilityDrawer('jobs'),
+        },
+        {
+          id: 'cmd-llm', group: '工作区工具', label: '在线模型 API 配置', keywords: 'api llm openai gemini 模型',
+          icon: <KeyRound size={14}/>, onSelect: () => setUtilityDrawer('llm'),
+        },
+        {
+          id: 'cmd-doctor', group: '工作区工具', label: '运行环境自检', keywords: 'doctor env ffmpeg 自检',
+          icon: <ShieldCheck size={14}/>, onSelect: () => setUtilityDrawer('doctor'),
+        },
+        ...library.projects.map<CommandItem>((item) => {
+          const part = radio.episodes[item.id]
+          const label = item.title || part?.title || libraryTitle(item.name)
+          return {
+            id: `proj-${item.id}`,
+            group: '切换字幕工程',
+            label,
+            keywords: item.name,
+            icon: item.audio_only ? <AudioLines size={14}/> : <Film size={14}/>,
+            onSelect: () => { switchWorkspace('subtitle'); void open(item.id) },
+          }
+        }),
+      ]}
+    />}
     {utilityDrawer !== 'none' && <StudioSheet key={utilityDrawer} title={utilityLabels[utilityDrawer]}
       wide={utilityDrawer === 'glossary' || utilityDrawer === 'jobs'}
       compact={utilityDrawer === 'llm' || utilityDrawer === 'doctor'}
