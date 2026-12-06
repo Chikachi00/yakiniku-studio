@@ -16,9 +16,20 @@ type Props = {
 
 export function StudioSheet({ title, children, wide, compact, collapsed, onToggle, onClose }: Props) {
   const close = useRef<HTMLButtonElement>(null)
+  const returnFocusRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
+    const active = document.activeElement
+    if (active instanceof HTMLElement && active !== document.body) {
+      returnFocusRef.current = active
+    }
     close.current?.focus({ preventScroll: true })
+    return () => {
+      const target = returnFocusRef.current
+      if (target && target.isConnected) {
+        requestAnimationFrame(() => target.focus({ preventScroll: true }))
+      }
+    }
   }, [])
 
   useEffect(() => {

@@ -2022,7 +2022,17 @@ function App() {
                     onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onClick={() => void togglePlay()}
                     onError={() => setError('素材无法播放。请检查本地文件后重新加载。')}/> : <div className="no-video"><FileVideo size={31}/> 原片未在本地媒体库找到</div>}
                   {overlay && project.media && <CaptionOverlay key={`captions-${project.id}`} layout={caption} dialogue={dialogue}
-                    offset={clock - project.start} aspect={captionAspect} onMove={(id, position) => changeCaption({
+                    offset={clock - project.start} aspect={captionAspect}
+                    onEditActive={() => {
+                      const targetId = playingCueId || selected
+                      if (!targetId) return
+                      video.current?.pause()
+                      setCaptionOpen(false)
+                      if (view === 'gaps') setView('all')
+                      setSelected(targetId)
+                      setEditing(true)
+                    }}
+                    onMove={(id, position) => changeCaption({
                       ...caption, layers: caption.layers.map((layer) => layer.id === id ? { ...layer, ...position } : layer),
                     })}/>}
                 </div>

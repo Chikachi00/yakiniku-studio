@@ -1120,3 +1120,13 @@
 - **验证与发布**：
   - 前端单测 `5/5` 通过，`tsc --noEmit && vite build` 零报错（主包 `473.91 kB`，CSS 体积精简至 `116.84 kB`）。
   - 同步更新 `README.md` 并发布 GitHub Release `v3.0.0`。
+
+## 103. v3.1 双工作台完全对齐、舞台磁吸参考线与无障碍闭环（2026-12-06）
+
+- **M1 漫画工作台 `100dvh` 桌面化（`web/src/MangaWorkbench.tsx`、`web/src/styles/recordly-craft.css`）**：
+  - 漫画工作台默认隐藏常驻左侧工程栏（`Ctrl+B` 切换），标题升级为弹簧弹出式工程切换器；桌面端锁定 `calc(100dvh - var(--studio-bar-height))` 实现点阵画布与右侧检视器独立滚动；「提取专名 / 全册替换 / 工程词表 / 嵌字样式」统一迁入居中 `StudioSheet` 浮窗，「导出整册」升级为 `PopoverMenu`。
+- **M2 视频舞台字幕磁吸参考线与双击定位（`web/src/CaptionOverlay.tsx`、`web/src/main.tsx`）**：
+  - 拖动字幕层接近水平/垂直中线（`50%`）时自动磁吸并显示 `1px` 虚线参考线（按住 `Alt` 跳过吸附）；双击视频画面字幕直接暂停并原地展开对应句的行内编辑框。
+- **M3 & M4 半屏响应式与无障碍闭环（`web/src/StudioSheet.tsx`、`web/src/components/PopoverMenu.tsx`、`web/src/styles/recordly-craft.css`）**：
+  - 补齐 `<= 1180px` 半屏顶栏紧凑档位与 `<= 620px` 小窗岛屿收紧；完善 `PopoverMenu → StudioSheet → Escape` 全链路焦点自动回退；为 v2.2–v3.1 新增样式补全 `@media (prefers-reduced-motion: reduce)` 兜底。
+- **M5 设计文档双同步**：同步更新根目录 `DESIGN.md` 与 `.stitch/DESIGN.md` 至 v3.1 现行架构规范。

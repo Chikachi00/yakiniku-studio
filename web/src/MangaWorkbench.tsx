@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import { BookMarked, BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen, Keyboard, LayoutGrid, Paintbrush, Pencil, Plus, RefreshCw, Save, ScanText, Search, Sparkles, Trash2, Type, Upload, X } from 'lucide-react'
+import { BookMarked, BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Download, Eye, EyeOff, FileText, Flag, FolderOpen, Keyboard, LayoutGrid, Paintbrush, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, Save, ScanText, Search, Sparkles, Trash2, Type, Upload, X } from 'lucide-react'
 import { boxPosition, MangaRegionDrawing } from './MangaRegionDrawing'
 import type { MangaBox } from './MangaRegionDrawing'
 import { MangaSearchReplace } from './MangaSearchReplace'
@@ -11,9 +11,11 @@ import type { SharedGlossary } from './GlossaryLibrary'
 import { TermDiscoveryPanel } from './TermDiscoveryPanel'
 import { MangaMaskEditor } from './MangaMaskEditor'
 import type { MaskStroke } from './MangaMaskEditor'
+import { PopoverMenu } from './components/PopoverMenu'
 import { ScrubSlider } from './components/ScrubSlider'
 import { StudioSelect } from './components/StudioSelect'
 import { StudioSwitch } from './components/StudioSwitch'
+import { StudioSheet } from './StudioSheet'
 
 type MangaPdf = { id: string; name: string; size: number; pages: number | null }
 type MangaSummaryStats = {
@@ -195,7 +197,19 @@ export function MangaWorkbench({
   const [rightPane, setRightPane] = useState<RightPane>('translated')
   const [showBoxes, setShowBoxes] = useState(true)
   const [showThumbs, setShowThumbs] = useState(true)
+  const [mangaSidebarOpen, setMangaSidebarOpen] = useState(false)
   const [renderTick, setRenderTick] = useState(0)
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        setMangaSidebarOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
   const [drawing, setDrawing] = useState<Drawing | null>(null)
   const [showMask, setShowMask] = useState(false)
   const [styleDraft, setStyleDraft] = useState<MangaStyle>()
@@ -1037,9 +1051,14 @@ export function MangaWorkbench({
     </div>
   }
 
-  return <div className="shell">
-    <aside className="sidebar">
-      <div className="library-heading"><h2>漫画工程</h2><span>{library.projects.length}</span></div>
+  return <div className={mangaSidebarOpen ? 'shell manga-studio' : 'shell manga-studio sidebar-collapsed'}>
+    {mangaSidebarOpen && <aside className="sidebar">
+      <div className="library-heading">
+        <h2>漫画工程</h2>
+        <span>{library.projects.length}</span>
+        <button type="button" className="icon sidebar-toggle-btn" aria-label="收起漫画工程侧栏" title="收起漫画工程侧栏（Ctrl+B）"
+          onClick={() => setMangaSidebarOpen(false)}><PanelLeftClose size={16}/></button>
+      </div>
       <button className="new" disabled={running} onClick={() => { setFormError(''); importDialog.current?.showModal() }}>
         <Plus size={17}/> 导入漫画 PDF
       </button>
@@ -1063,8 +1082,8 @@ export function MangaWorkbench({
         {!library.projects.length && !loading && <p className="library-empty">暂无漫画工程，请先导入 PDF</p>}
       </nav>
       <div className="sidebar-bottom"><FolderOpen size={16}/><span>漫画 PDF</span><strong>{library.pdfs.length} 份</strong></div>
-    </aside>
-    <main>
+    </aside>}
+    <main className="manga-main">
       {job && <div className={`job ${job.state}`} role="status">
         <span><strong>{job.name} · {job.label}</strong>{job.error && <small>{job.error}</small>}</span>
         {job.state === 'running' ? <progress value={job.completed} max={job.total} aria-label="漫画导入进度"/> : <>
@@ -1080,14 +1099,56 @@ export function MangaWorkbench({
           <Plus size={16}/> 导入漫画 PDF
         </button>}
       </section> : <>
-        <div className="head">
+        <div className="head manga-head">
           <div className="heading">
             <div className="heading-row">
-              <h1>{project.name}</h1>
-              <button type="button" className="icon" title="重命名漫画工程" aria-label="重命名漫画工程" disabled={busy || loading}
-                onClick={() => void renameMangaProject()}><Pencil size={14}/></button>
-              <button type="button" className="icon cue-delete-btn" title="删除漫画工程" aria-label="删除漫画工程" disabled={busy || loading}
-                onClick={() => void deleteMangaProject()}><Trash2 size={14}/></button>
+              <PopoverMenu
+                align="left"
+                triggerClassName="project-switcher-trigger"
+                menuClassName="project-switcher-menu"
+                triggerAriaLabel="切换或管理漫画工程"
+                triggerTitle="切换漫画工程（Ctrl+B 固定/隐藏侧栏）"
+                menuAriaLabel="漫画工程切换列表"
+                trigger={<>
+                  <span className="project-switcher-title">{project.name}</span>
+                  <ChevronDown size={13}/>
+                </>}
+              >
+                {(close) => <>
+                  <button type="button" role="menuitem" className="switcher-new-btn" disabled={running}
+                    onClick={() => { close(); setFormError(''); importDialog.current?.showModal() }}>
+                    <span className="menu-item-lead"><Plus size={14}/> 导入漫画 PDF</span>
+                  </button>
+                  <div className="switcher-divider" role="separator"/>
+                  <div className="switcher-list">
+                    {library.projects.map((item) => {
+                      const active = project.id === item.id
+                      return <button key={item.id} type="button" role="menuitem" className={active ? 'active' : undefined}
+                        onClick={() => { close(); void openProject(item.id) }}>
+                        <span className="menu-item-lead switcher-item-copy">
+                          <BookOpen size={13}/>
+                          <span className="switcher-item-title" title={item.name}>{item.name}</span>
+                        </span>
+                        {active && <Check size={13}/>}
+                      </button>
+                    })}
+                  </div>
+                  <div className="switcher-divider" role="separator"/>
+                  <button type="button" role="menuitem" disabled={busy || loading}
+                    onClick={() => { close(); void renameMangaProject() }}>
+                    <span className="menu-item-lead"><Pencil size={13}/> 重命名当前工程</span>
+                  </button>
+                  <button type="button" role="menuitem"
+                    onClick={() => { close(); setMangaSidebarOpen((v) => !v) }}>
+                    <span className="menu-item-lead">{mangaSidebarOpen ? <PanelLeftClose size={13}/> : <PanelLeftOpen size={13}/>} {mangaSidebarOpen ? '隐藏工程侧栏' : '固定工程侧栏'}</span>
+                    <span className="menu-badge">Ctrl+B</span>
+                  </button>
+                  <button type="button" role="menuitem" className="danger-item" disabled={busy || loading}
+                    onClick={() => { close(); void deleteMangaProject() }}>
+                    <span className="menu-item-lead"><Trash2 size={13}/> 删除当前工程</span>
+                  </button>
+                </>}
+              </PopoverMenu>
             </div>
             <div className="meta">
               <span>共 {project.pages.length} 页</span>
@@ -1122,86 +1183,99 @@ export function MangaWorkbench({
             <button className="secondary" type="button" disabled={busy || Boolean(styleDraft)} onClick={() => void rerenderCurrentPage()}>
               <RefreshCw size={15}/><span>重渲染本页</span>
             </button>
-            <details className="export">
-              <summary className="primary"><Download size={16}/> 导出整册 <ChevronDown size={14}/></summary>
-              <div className="export-menu">
-                <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('pdf') }}>导出汉化 PDF</button>
-                <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('clean-pdf') }}>导出清字 PDF</button>
-                <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('long-strip') }}>导出条漫长图（PNG / 分段 ZIP）</button>
-                <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('compare-zip') }}>导出双拼校对包（左原图右汉化 ZIP）</button>
-                <button disabled={busy || stylePending} onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void exportBook('zip') }}>导出整册 ZIP（含 JSON）</button>
-              </div>
-            </details>
+            <PopoverMenu
+              triggerClassName="primary"
+              triggerAriaLabel="导出整册"
+              menuAriaLabel="选择整册导出格式"
+              disabled={busy || stylePending}
+              trigger={<><Download size={15}/> 导出整册 <ChevronDown size={13}/></>}
+            >
+              {(close) => <>
+                <button type="button" role="menuitem" disabled={busy || stylePending} onClick={() => { close(); void exportBook('pdf') }}>导出汉化 PDF</button>
+                <button type="button" role="menuitem" disabled={busy || stylePending} onClick={() => { close(); void exportBook('clean-pdf') }}>导出清字 PDF</button>
+                <button type="button" role="menuitem" disabled={busy || stylePending} onClick={() => { close(); void exportBook('long-strip') }}>导出条漫长图（PNG / 分段 ZIP）</button>
+                <button type="button" role="menuitem" disabled={busy || stylePending} onClick={() => { close(); void exportBook('compare-zip') }}>导出双拼校对包（左原图右汉化 ZIP）</button>
+                <button type="button" role="menuitem" disabled={busy || stylePending} onClick={() => { close(); void exportBook('zip') }}>导出整册 ZIP（含 JSON）</button>
+              </>}
+            </PopoverMenu>
           </div>
         </div>
 
-        {termDiscoveryOpen && <TermDiscoveryPanel
-          mode="manga"
-          key={`manga-discover-${project.id}`}
-          fetchUrl={`/api/manga/projects/${project.id}/discover-terms`}
-          busy={busy}
-          onJump={(ex) => { if (ex.page_index) jumpToPage(ex.page_index, ex.id) }}
-          onApply={async ({ terms }) => {
-            setBusy(true)
-            setError('')
-            try {
-              const res = await mangaApi<{
-                saved: number
-                glossary_tsv: string
-                term_hints: Record<string, MangaTermHint>
-              }>(`/api/manga/projects/${project.id}/apply-discovered-terms`, 'POST', { terms })
-              setProject((curr) => curr && curr.id === project.id
-                ? { ...curr, glossary_tsv: res.glossary_tsv, term_hints: res.term_hints }
-                : curr)
-              setProjectGlossaryDraft(res.glossary_tsv)
-              setStatus(`已将 ${res.saved} 条专名加入本册词表并刷新术语提示`)
-            } catch (e) { setError((e as Error).message) }
-            finally { setBusy(false) }
-          }}
-          onClose={() => setTermDiscoveryOpen(false)}
-        />}
+        {termDiscoveryOpen && <StudioSheet title="提取漫画专名与高频词" wide onClose={() => setTermDiscoveryOpen(false)}>
+          <TermDiscoveryPanel
+            mode="manga"
+            key={`manga-discover-${project.id}`}
+            fetchUrl={`/api/manga/projects/${project.id}/discover-terms`}
+            busy={busy}
+            onJump={(ex) => { if (ex.page_index) { setTermDiscoveryOpen(false); jumpToPage(ex.page_index, ex.id) } }}
+            onApply={async ({ terms }) => {
+              setBusy(true)
+              setError('')
+              try {
+                const res = await mangaApi<{
+                  saved: number
+                  glossary_tsv: string
+                  term_hints: Record<string, MangaTermHint>
+                }>(`/api/manga/projects/${project.id}/apply-discovered-terms`, 'POST', { terms })
+                setProject((curr) => curr && curr.id === project.id
+                  ? { ...curr, glossary_tsv: res.glossary_tsv, term_hints: res.term_hints }
+                  : curr)
+                setProjectGlossaryDraft(res.glossary_tsv)
+                setStatus(`已将 ${res.saved} 条专名加入本册词表并刷新术语提示`)
+              } catch (e) { setError((e as Error).message) }
+              finally { setBusy(false) }
+            }}
+            onClose={() => setTermDiscoveryOpen(false)}
+          />
+        </StudioSheet>}
 
-        {searchReplaceOpen && <MangaSearchReplace
-          pages={project.pages}
-          busy={busy}
-          onJump={(targetPage, regionId) => jumpToPage(targetPage, regionId)}
-          onApply={batchReplaceRegions}
-          onClose={() => setSearchReplaceOpen(false)}
-        />}
+        {searchReplaceOpen && <StudioSheet title="全册查找与批量替换" wide onClose={() => setSearchReplaceOpen(false)}>
+          <MangaSearchReplace
+            pages={project.pages}
+            busy={busy}
+            onJump={(targetPage, regionId) => { setSearchReplaceOpen(false); jumpToPage(targetPage, regionId) }}
+            onApply={batchReplaceRegions}
+            onClose={() => setSearchReplaceOpen(false)}
+          />
+        </StudioSheet>}
 
-        {projectGlossaryOpen && <section className="series-glossary" aria-label="漫画工程词表">
-          <h2>本册词表与通用术语库联动</h2>
-          <p className="episode-editor-note">绑定或编辑词表后，选中气泡时将自动高亮命中术语并提供一键修正日文建议。</p>
-          {sharedGlossaries.length > 0 && <div className="manga-field studio-field-group" style={{ marginTop: 8 }}>
-            <span className="studio-field-label">合并通用术语库（可选，已有自定义词条优先）</span>
-            <StudioSelect
-              ariaLabel="合并通用术语库"
-              value={projectGlossaryPick}
-              options={[
-                { value: '', label: '不合并额外通用术语库' },
-                ...sharedGlossaries.map((g) => ({ value: g.id, label: `${g.name}（${g.count} 条）` })),
-              ]}
-              onChange={(val) => setProjectGlossaryPick(val)}
-            />
-          </div>}
-          <label className="manga-field" style={{ marginTop: 8 }}>
-            <span>工程词表 TSV（每行：日文[Tab]简中[Tab]别名1|别名2）</span>
-            <textarea rows={4} value={projectGlossaryDraft} placeholder={'例：僕くん\t小弟弟\n憑依\t附身\t紗依|刷依'}
-              onChange={(e) => setProjectGlossaryDraft(e.target.value)}/>
-          </label>
-          <div className="episode-editor-actions">
-            <button type="button" className="mini" onClick={() => setProjectGlossaryOpen(false)}>收起</button>
-            <button type="button" className="primary" disabled={busy} onClick={() => void saveProjectGlossary()}>保存并刷新术语提示</button>
-          </div>
-        </section>}
+        {projectGlossaryOpen && <StudioSheet title="漫画工程词表" compact onClose={() => setProjectGlossaryOpen(false)}>
+          <section className="series-glossary" aria-label="漫画工程词表">
+            <h2>本册词表与通用术语库联动</h2>
+            <p className="episode-editor-note">绑定或编辑词表后，选中气泡时将自动高亮命中术语并提供一键修正日文建议。</p>
+            {sharedGlossaries.length > 0 && <div className="manga-field studio-field-group" style={{ marginTop: 8 }}>
+              <span className="studio-field-label">合并通用术语库（可选，已有自定义词条优先）</span>
+              <StudioSelect
+                ariaLabel="合并通用术语库"
+                value={projectGlossaryPick}
+                options={[
+                  { value: '', label: '不合并额外通用术语库' },
+                  ...sharedGlossaries.map((g) => ({ value: g.id, label: `${g.name}（${g.count} 条）` })),
+                ]}
+                onChange={(val) => setProjectGlossaryPick(val)}
+              />
+            </div>}
+            <label className="manga-field" style={{ marginTop: 8 }}>
+              <span>工程词表 TSV（每行：日文[Tab]简中[Tab]别名1|别名2）</span>
+              <textarea rows={4} value={projectGlossaryDraft} placeholder={'例：僕くん\t小弟弟\n憑依\t附身\t紗依|刷依'}
+                onChange={(e) => setProjectGlossaryDraft(e.target.value)}/>
+            </label>
+            <div className="episode-editor-actions">
+              <button type="button" className="mini" onClick={() => setProjectGlossaryOpen(false)}>收起</button>
+              <button type="button" className="primary" disabled={busy} onClick={() => void saveProjectGlossary()}>保存并刷新术语提示</button>
+            </div>
+          </section>
+        </StudioSheet>}
 
-        {styleDraft && currentPage && <MangaStylePanel style={styleDraft}
-          typefaces={library.typefaces ?? []} recommended={library.recommended_style}
-          previewPath={`/api/manga/projects/${project.id}/pages/${currentPage.index}/style-preview${previewRegion ? `?region_id=${encodeURIComponent(previewRegion.id)}` : ''}`}
-          previewLabel={previewRegion ? `气泡预览 · ${previewRegion.layout_id || previewRegion.id}` : '本页预览'}
-          revision={project.revision} saving={busy} changed={stylePending}
-          onChange={setStyleDraft} onClose={() => setStyleDraft(undefined)} onSave={() => void saveStyle()}
-        />}
+        {styleDraft && currentPage && <StudioSheet title="整册嵌字样式" wide onClose={() => setStyleDraft(undefined)}>
+          <MangaStylePanel style={styleDraft}
+            typefaces={library.typefaces ?? []} recommended={library.recommended_style}
+            previewPath={`/api/manga/projects/${project.id}/pages/${currentPage.index}/style-preview${previewRegion ? `?region_id=${encodeURIComponent(previewRegion.id)}` : ''}`}
+            previewLabel={previewRegion ? `气泡预览 · ${previewRegion.layout_id || previewRegion.id}` : '本页预览'}
+            revision={project.revision} saving={busy} changed={stylePending}
+            onChange={setStyleDraft} onClose={() => setStyleDraft(undefined)} onSave={() => void saveStyle()}
+          />
+        </StudioSheet>}
 
         <div className="manga-toolbar">
           <div className="manga-pager">

@@ -9,13 +9,16 @@ type Drag = { id: number; x: number; y: number; position: Anchor; text: string; 
 
 const empty: Size = { width: 0, height: 0 }
 const alignOffset = { left: 0, center: 0.5, right: 1 }
+const SNAP_THRESHOLD = 0.015
 const within = (value: number, max: number) => Math.min(Math.max(0, value), Math.max(0, max))
 
-function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onMove, onDrag }: {
+function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onMove, onDrag, onSnap, onEditActive }: {
   layer: CaptionLayer; text: string; size: Size; order: number
   fillOverride?: string; strokeOverride?: string
   onMove: (id: string, position: Anchor) => void
   onDrag: (id: string | null) => void
+  onSnap: (guides: { x: boolean; y: boolean }) => void
+  onEditActive?: () => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   const drag = useRef<Drag | null>(null)
@@ -64,8 +67,15 @@ function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onM
     if (!session || session.id !== event.pointerId || !frame) return
     const bounds = frame.getBoundingClientRect()
     const item = event.currentTarget.getBoundingClientRect()
-    const position = normalized(event.clientX - bounds.x - session.x, event.clientY - bounds.y - session.y,
+    const raw = normalized(event.clientX - bounds.x - session.x, event.clientY - bounds.y - session.y,
       item.width, item.height)
+    const snapX = !event.altKey && Math.abs(raw.x - 0.5) <= SNAP_THRESHOLD
+    const snapY = !event.altKey && Math.abs(raw.y - 0.5) <= SNAP_THRESHOLD
+    const position: Anchor = {
+      x: snapX ? 0.5 : raw.x,
+      y: snapY ? 0.5 : raw.y,
+    }
+    onSnap({ x: snapX, y: snapY })
     drag.current = { ...session, position, moved: true }
     setDragView(drag.current)
   }
@@ -76,6 +86,7 @@ function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onM
     drag.current = null
     setDragView(undefined)
     onDrag(null)
+    onSnap({ x: false, y: false })
     if (session.moved && (session.position.x !== layer.x || session.position.y !== layer.y)) onMove(layer.id, session.position)
   }
 
@@ -97,7 +108,7 @@ function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onM
 
   if (!visibleText) return null
   return <div className={'overlay' + (dragView ? ' dragging' : '')} ref={box} role="group" tabIndex={0}
-    aria-label={layer.name + '，按方向键调整位置'} title="可拖动字幕"
+    aria-label={layer.name + '，按方向键调整位置，双击编辑字幕'} title="拖动调整位置（按住 Alt 取消中线吸附）· 双击编辑当前字幕"
     lang={layer.kind === 'ja' ? 'ja' : 'zh-Hans'} data-caption-id={layer.id} data-caption-kind={layer.kind}
     style={{
       left: within(position.x * size.width - horizontal * extent.width, size.width - extent.width),
@@ -110,16 +121,25 @@ function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onM
       textShadow: layer.shadow ? (layer.shadow * scale) + 'px ' + (layer.shadow * scale) + 'px #0009' : undefined,
     }}
     onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish}
-    onLostPointerCapture={finish} onKeyDown={key}>{visibleText}</div>
+    onLostPointerCapture={finish}
+    onDoubleClick={(e) => {
+      if ((layer.kind === 'ja' || layer.kind === 'zh') && onEditActive) {
+        e.stopPropagation()
+        onEditActive()
+      }
+    }}
+    onKeyDown={key}>{visibleText}</div>
 }
 
-export function CaptionOverlay({ layout, dialogue, offset, aspect, onMove }: {
+export function CaptionOverlay({ layout, dialogue, offset, aspect, onMove, onEditActive }: {
   layout: CaptionLayout; dialogue: Dialogue[]; offset: number; aspect: number
   onMove: (id: string, position: Anchor) => void
+  onEditActive?: () => void
 }) {
   const frame = useRef<HTMLDivElement>(null)
   const [stage, setStage] = useState(empty)
   const [dragging, setDragging] = useState<string | null>(null)
+  const [guides, setGuides] = useState<{ x: boolean; y: boolean }>({ x: false, y: false })
   useLayoutEffect(() => {
     const parent = frame.current?.parentElement
     if (!parent) return
@@ -196,10 +216,12 @@ export function CaptionOverlay({ layout, dialogue, offset, aspect, onMove }: {
   return <div className="caption-space" ref={frame}
     style={{ width, height, left: (stage.width - width) / 2, top: (stage.height - height) / 2 }}>
     {hasCard && <div className="caption-matte" aria-hidden="true"/>}
+    {guides.x && <div className="caption-guide caption-guide-x" aria-hidden="true"/>}
+    {guides.y && <div className="caption-guide caption-guide-y" aria-hidden="true"/>}
     {layout.layers.map((layer, order) => <LayerView key={layer.id} layer={layer}
       text={hasCard && layer.kind !== 'card' ? '' : active[order].text}
       fillOverride={active[order].fillOverride}
       strokeOverride={active[order].strokeOverride}
-      size={{ width, height }} order={order} onMove={onMove} onDrag={setDragging}/>)}
+      size={{ width, height }} order={order} onMove={onMove} onDrag={setDragging} onSnap={setGuides} onEditActive={onEditActive}/>)}
   </div>
 }

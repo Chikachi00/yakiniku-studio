@@ -1233,3 +1233,165 @@ input[type="checkbox"] {
   accent-color: var(--accent);
   cursor: pointer;
 }
+
+/* v3.1 Dual-Workbench Parity, Magnetic Caption Guides, Half-Screen Responsive & Reduced-Motion */
+
+/* M1: Manga Studio 100dvh Floating Island Architecture */
+.shell.manga-studio {
+  height: calc(100dvh - var(--studio-bar-height));
+  min-height: 0;
+  padding: var(--island-gap, 10px);
+  gap: var(--island-gap, 10px);
+  background: var(--ground);
+  grid-template-columns: clamp(190px, 16vw, 240px) minmax(0, 1fr);
+}
+.shell.manga-studio.sidebar-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.shell.manga-studio > .sidebar {
+  border-radius: var(--island-radius, 14px);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  padding: 12px 10px 8px;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+  min-height: 0;
+}
+:root[data-theme="dark"] .shell.manga-studio > .sidebar {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 8px 24px rgba(0, 0, 0, 0.32);
+}
+.shell.manga-studio > .manga-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  max-width: none;
+  gap: var(--island-gap, 10px);
+  overflow: hidden;
+}
+.shell.manga-studio .manga-head {
+  flex: none;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--island-radius, 14px);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+}
+.shell.manga-studio .manga-toolbar {
+  flex: none;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.shell.manga-studio .manga-workspace {
+  flex: 1;
+  min-height: 0;
+  gap: var(--island-gap, 10px);
+  align-items: stretch;
+}
+.shell.manga-studio .manga-compare {
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  border-radius: var(--island-radius, 14px);
+  border: 1px solid var(--line);
+  background-color: var(--neutral-soft);
+  background-image: radial-gradient(rgba(15, 23, 42, 0.12) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+:root[data-theme="dark"] .shell.manga-studio .manga-compare {
+  background-color: #0e1016;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1px);
+}
+.shell.manga-studio .manga-inspector {
+  position: static;
+  max-height: none;
+  min-height: 0;
+  overflow: auto;
+  border-radius: var(--island-radius, 14px);
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+
+/* M2: Video Stage Magnetic Center Snap Guides */
+.caption-guide {
+  position: absolute;
+  pointer-events: none;
+  z-index: 45;
+  opacity: 0.85;
+}
+.caption-guide-x {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  border-left: 1px dashed var(--accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+.caption-guide-y {
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  border-top: 1px dashed var(--accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+/* M3: Half-Screen & Narrow Viewport Polish */
+@media (max-width: 1180px) {
+  .app > .top {
+    padding: 0 10px;
+    gap: 8px;
+  }
+  .studio-project-bar .actions :is(.compact-action, .save-action) span {
+    display: none;
+  }
+  .studio-project-bar .actions .compact-action svg {
+    display: block;
+  }
+  .studio-project-bar .scene-badge {
+    display: none;
+  }
+  .project-switcher-trigger {
+    max-width: min(240px, 30vw);
+  }
+}
+@media (max-width: 1000px) {
+  .shell.manga-studio {
+    height: auto;
+    min-height: calc(100dvh - var(--studio-bar-height));
+  }
+  .shell.manga-studio > .manga-main {
+    overflow: visible;
+  }
+}
+@media (max-width: 620px) {
+  .app {
+    --island-radius: 10px;
+    --island-gap: 6px;
+  }
+  .project-switcher-trigger {
+    max-width: min(190px, 48vw);
+  }
+}
+
+/* M4: Reduced-Motion Guardrails for v2.2–v3.1 Craft Layer */
+@media (prefers-reduced-motion: reduce) {
+  .subtitle-studio .clip,
+  .subtitle-studio .play,
+  .preset-thumb-card,
+  .studio-switch-thumb,
+  .scrub-slider-thumb,
+  .subtitle-studio .workgrid-splitter::after {
+    transition: none;
+  }
+  .subtitle-studio .clip:hover,
+  .subtitle-studio .clip.selected,
+  .subtitle-studio .play:hover:not(:disabled),
+  .preset-thumb-card:hover:not(:disabled) {
+    transform: none;
+  }
+}

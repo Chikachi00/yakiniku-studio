@@ -76,7 +76,10 @@ export function PopoverMenu({
         exit={{ opacity: 0, scale: 0.96, y: -4 }}
         transition={SPRING_SNAPPY}
       >
-        {children(() => setOpen(false))}
+        {children(() => {
+          setOpen(false)
+          btnRef.current?.focus({ preventScroll: true })
+        })}
       </m.div>}
     </AnimatePresence>
   </div>
