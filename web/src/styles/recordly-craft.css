@@ -1553,3 +1553,10 @@ input[type="checkbox"] {
   font-size: 12.5px;
   color: var(--muted);
 }
+
+/* Always-draggable top time ruler */
+.subtitle-studio .axis {
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}

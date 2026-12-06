@@ -80,6 +80,7 @@ export function Timeline({
   const [dragTip, setDragTip] = useState<{ leftPct: number; label: string } | null>(null)
   const timeline = useRef<HTMLElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const axisScrubbing = useRef(false)
   const dragRef = useRef<{
     cueId: string
     mode: 'start' | 'end' | 'move'
@@ -149,6 +150,16 @@ export function Timeline({
     }
   }, [duration, media, mediaRef, projectId, start])
 
+  // Keep playhead visually instant when scrubbing/seeking while paused (don't wait for video keyframe decode).
+  useEffect(() => {
+    const element = mediaRef.current
+    const track = timeline.current
+    if (!track) return
+    if (!element || element.paused || element.readyState === 0) {
+      track.style.setProperty('--media-position', `${marker}%`)
+    }
+  }, [marker, mediaRef])
+
   return <section className="timeline" ref={timeline} aria-label="字幕时间轴" style={{ '--cue-position': `${marker}%` } as CSSProperties}>
     <div className="panel-head">
       <h2><Film size={17}/> 时间轴</h2>
@@ -209,7 +220,34 @@ export function Timeline({
     <div className="timeline-inner" style={zoom > 1 ? { width: `${zoom * 100}%` } : undefined}>
       <div className="timeline-playhead-area" aria-hidden="true"><div className="playhead"/></div>
       <div className="axis-name">原片时间</div>
-      <div className="axis">
+      <div
+        className="axis"
+        title="点击或拖动时间标尺跳转视频位置"
+        onPointerDown={(e) => {
+          if (e.button !== 0 || (e.target as HTMLElement).tagName === 'INPUT') return
+          const rect = e.currentTarget.getBoundingClientRect()
+          if (rect.width <= 0) return
+          axisScrubbing.current = true
+          e.currentTarget.setPointerCapture(e.pointerId)
+          const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
+          seek(Math.round(start + ratio * duration))
+        }}
+        onPointerMove={(e) => {
+          if (!axisScrubbing.current) return
+          const rect = e.currentTarget.getBoundingClientRect()
+          if (rect.width <= 0) return
+          const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
+          seek(Math.round(start + ratio * duration))
+        }}
+        onPointerUp={(e) => {
+          if (!axisScrubbing.current) return
+          axisScrubbing.current = false
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId)
+          }
+        }}
+        onPointerCancel={() => { axisScrubbing.current = false }}
+      >
         {Array.from({ length: tickSegments + 1 }, (_, i) => (
           <span key={i} style={{ left: `${(i / tickSegments) * 100}%` }}>{formatTime(start + duration * i / tickSegments)}</span>
         ))}
