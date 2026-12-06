@@ -1,11 +1,9 @@
 name: Deploy Web Frontend to GitHub Pages
 
+# Production auto-deploy runs on Cloudflare Pages (https://yakiniku-studio.pages.dev),
+# which supports private repositories on the free tier. Keep this workflow manual
+# (`workflow_dispatch`) for optional GitHub Pages deploys if the repo is made public.
 on:
-  push:
-    branches: ["main"]
-    paths:
-      - "web/**"
-      - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
 permissions:
@@ -20,6 +18,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,13 +33,13 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - name: Install dependencies
-        run: npm --prefix web ci
+        run: npm ci
 
       - name: Run frontend tests
-        run: npm --prefix web test
+        run: npm test
 
       - name: Build static web bundle
-        run: npm --prefix web run build && npx --prefix web vite build --base="/${{ github.event.repository.name }}/"
+        run: npx tsc --noEmit && npx vite build --base="/${{ github.event.repository.name }}/"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
