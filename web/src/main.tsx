@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Download, FileVideo, Film, Flag, FolderOpen, KeyRound, Keyboard, Maximize2, Moon, Music2, PanelLeftClose, PanelLeftOpen, Pause, Pencil, Play, Plus, Redo2, RotateCcw, Save, Search, Share2, ShieldCheck, SkipBack, SkipForward, SlidersHorizontal, Sun, Trash2, Type, Undo2, Volume2, VolumeX, X } from 'lucide-react'
+import { Activity, AudioLines, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, Clapperboard, Cpu, Download, FileVideo, Film, Flag, FolderOpen, KeyRound, Keyboard, Maximize2, Moon, Music2, PanelLeftClose, PanelLeftOpen, Pause, Pencil, Play, Plug, Plus, Redo2, RefreshCw, RotateCcw, Save, Search, Share2, ShieldCheck, SkipBack, SkipForward, SlidersHorizontal, Sun, Trash2, Type, Undo2, Volume2, VolumeX, X } from 'lucide-react'
 import '@fontsource-variable/dm-sans'
 import './styles/tokens.css'
 import './style.css'
@@ -12,8 +12,9 @@ import { PopoverMenu } from './components/PopoverMenu'
 import { StudioSelect } from './components/StudioSelect'
 import { CommandPalette } from './components/CommandPalette'
 import type { CommandItem } from './components/CommandPalette'
-import { EngineConnectPanel } from './components/EngineConnectPanel'
-import { installEngineFetchInterceptor, mediaUrl } from './engineConfig'
+import { EngineConnectPanel, isLikelyNetworkError } from './components/EngineConnectPanel'
+import type { EngineDisconnectReason } from './components/EngineConnectPanel'
+import { installEngineFetchInterceptor, isHostedOrigin, mediaUrl } from './engineConfig'
 
 installEngineFetchInterceptor()
 import { CaptionOverlay } from './CaptionOverlay'
@@ -129,8 +130,16 @@ class ApiError extends Error {
 }
 
 async function request(path: string, method = 'GET', body?: object) {
-  const response = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined })
+  let response: Response
+  try {
+    response = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined })
+  } catch (e) {
+    if (isHostedOrigin() && isLikelyNetworkError(e)) {
+      throw new ApiError('无法连接到本机 GPU 引擎（127.0.0.1:8765），请确认已运行 .\\start-companion.ps1 并在「本机 GPU 引擎」中完成配对。', 0)
+    }
+    throw e
+  }
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}))
     throw new ApiError(typeof payload.detail === 'string' ? payload.detail : '请求未完成，请检查输入后重试。', response.status)
@@ -198,6 +207,7 @@ function App() {
   const [job, setJob] = useState<Job>()
   const [sharedGlossaries, setSharedGlossaries] = useState<SharedGlossary[]>([])
   const [utilityDrawer, setUtilityDrawer] = useState<'none' | 'glossary' | 'jobs' | 'doctor' | 'llm' | 'engine'>('none')
+  const [engineDisconnected, setEngineDisconnected] = useState<EngineDisconnectReason>('none')
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [inlineReplaceOpen, setInlineReplaceOpen] = useState(false)
   const [inlineReplaceText, setInlineReplaceText] = useState('')
@@ -281,27 +291,40 @@ function App() {
     list.current?.scrollTo(0, 0)
   }
 
-  useEffect(() => {
-    let ignore = false
-    async function init() {
-      try {
-        const data = await api<Library>('/api/library')
-        if (ignore) return
-        setLibrary(data)
-        setJob(data.jobs[0])
-        if (data.projects[0]) {
-          const first = await api<Project>(`/api/projects/${data.projects[0].id}`)
-          if (!ignore) load(first)
-        }
-      } catch (e) {
-        if (!ignore) setError(String((e as Error).message))
-      } finally {
-        if (!ignore) setLoading(false)
+  const bootstrapWorkspace = useCallback(async (autoOpenGuide = false) => {
+    setLoading(true)
+    setError('')
+    try {
+      const data = await api<Library>('/api/library')
+      setEngineDisconnected('none')
+      setLibrary(data)
+      setJob(data.jobs[0])
+      if (data.projects[0]) {
+        const first = await api<Project>(`/api/projects/${data.projects[0].id}`)
+        load(first)
       }
+    } catch (e) {
+      if (isHostedOrigin()) {
+        if (e instanceof ApiError && e.status === 401) {
+          setEngineDisconnected('unauthorized')
+          if (autoOpenGuide) setUtilityDrawer('engine')
+          return
+        }
+        if ((e instanceof ApiError && e.status === 0) || isLikelyNetworkError(e)) {
+          setEngineDisconnected('offline')
+          if (autoOpenGuide) setUtilityDrawer('engine')
+          return
+        }
+      }
+      setError(String((e as Error).message))
+    } finally {
+      setLoading(false)
     }
-    void init()
-    return () => { ignore = true }
   }, [])
+
+  useEffect(() => {
+    void bootstrapWorkspace(true)
+  }, [bootstrapWorkspace])
 
   useEffect(() => {
     if (!job || job.state !== 'running') return
@@ -1609,7 +1632,10 @@ function App() {
       onClose={closeUtilityDrawer}>
     <Suspense fallback={panelSkeleton}>
       {utilityDrawer === 'engine' && <EngineConnectPanel
+        reason={engineDisconnected}
         onConnected={() => {
+          setEngineDisconnected('none')
+          setError('')
           setStatus('已连接本机 GPU 引擎，正在刷新工程库…')
           void api<Library>('/api/library').then((nextLib) => {
             setLibrary(nextLib)
@@ -1764,8 +1790,24 @@ function App() {
         </div>}
         {error && <div className="error" role="alert"><CircleAlert size={17}/><span>{error}</span><button className="icon" aria-label="关闭错误提示" onClick={() => setError('')}><X size={16}/></button></div>}
         </div>}
-        {!project ? <section className="emptyWorkspace"><FileVideo size={37}/><h1>{loading ? '正在打开工作台' : '开始制作字幕'}</h1>
-          {!loading && <button className="primary" onClick={() => dialog.current?.showModal()}><Plus size={16}/> 新建工程</button>}</section> :
+        {!project ? (isHostedOrigin() && engineDisconnected !== 'none' && !loading ? <section className="emptyWorkspace engine-onboarding">
+          <div className="engine-onboarding-icon"><Cpu size={32}/></div>
+          <h1>{engineDisconnected === 'unauthorized' ? '需要配对本机 GPU 引擎' : '连接你的本机 GPU 引擎'}</h1>
+          <p className="engine-onboarding-desc">
+            {engineDisconnected === 'unauthorized'
+              ? '已检测到你电脑上的烤肉工坊伴侣引擎。填入终端打印的 24 位配对码即可加载工程库并调用本机显卡。'
+              : '在线版界面本身不托管显卡。在自己电脑运行 .\\start-companion.ps1 后，即可用本机 GPU 跑转写、翻译、硬压与漫画嵌字，大视频不上传云端。'}
+          </p>
+          <div className="engine-onboarding-actions">
+            <button type="button" className="primary" onClick={() => setUtilityDrawer('engine')}>
+              <Plug size={15}/> {engineDisconnected === 'unauthorized' ? '输入配对码连接' : '打开连接引导'}
+            </button>
+            <button type="button" className="secondary" onClick={() => void bootstrapWorkspace(false)}>
+              <RefreshCw size={14}/> 重新检测
+            </button>
+          </div>
+        </section> : <section className="emptyWorkspace"><FileVideo size={37}/><h1>{loading ? '正在打开工作台' : '开始制作字幕'}</h1>
+          {!loading && <button className="primary" onClick={() => dialog.current?.showModal()}><Plus size={16}/> 新建工程</button>}</section>) :
           <>
             {projectTool && <StudioSheet key={projectTool} title={projectToolLabels[projectTool]}
               wide={shareOpen || burnOpen || searchReplaceOpen || lyricsAlignOpen}

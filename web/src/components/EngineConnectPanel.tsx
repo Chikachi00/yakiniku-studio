@@ -9,9 +9,23 @@ export interface EngineHealth {
   cuda_ready?: boolean
 }
 
+export type EngineDisconnectReason = 'none' | 'offline' | 'unauthorized'
+
+export function isLikelyNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false
+  const msg = err.message.toLowerCase()
+  return err.name === 'TypeError'
+    || msg.includes('failed to fetch')
+    || msg.includes('networkerror')
+    || msg.includes('load failed')
+    || msg.includes('fetch')
+}
+
 export function EngineConnectPanel({
+  reason = 'none',
   onConnected,
 }: {
+  readonly reason?: EngineDisconnectReason
   readonly onConnected: () => void
 }) {
   const initial = getEngineConfig()
@@ -20,6 +34,7 @@ export function EngineConnectPanel({
   const [token, setToken] = useState(initial.token)
   const [localToken, setLocalToken] = useState('')
   const [copied, setCopied] = useState(false)
+  const [cmdCopied, setCmdCopied] = useState(false)
   const [testing, setTesting] = useState(false)
   const [health, setHealth] = useState<EngineHealth | null>(null)
   const [error, setError] = useState('')
@@ -54,13 +69,23 @@ export function EngineConnectPanel({
       setHealth(data)
       onConnected()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '无法连接到本机 GPU 引擎，请确认已运行 .\\start-companion.ps1。')
+      if (isLikelyNetworkError(e)) {
+        setError('无法连接到本机 GPU 引擎（127.0.0.1:8765）。请先确认电脑已运行 .\\start-companion.ps1，并在浏览器顶部允许「本地网络访问」权限。')
+      } else {
+        setError(e instanceof Error ? e.message : '无法连接到本机 GPU 引擎，请确认已运行 .\\start-companion.ps1。')
+      }
     } finally {
       setTesting(false)
     }
   }
 
   return <div className="engine-connect-panel">
+    {hosted && reason === 'offline' && <p className="engine-status-hint" role="status">
+      <Cpu size={14}/> 尚未检测到运行中的本机 GPU 引擎（127.0.0.1:8765）。请先按下方两步在电脑启动伴侣脚本后再连接。
+    </p>}
+    {hosted && reason === 'unauthorized' && <p className="engine-status-hint ok" role="status">
+      <Plug size={14}/> 已检测到本机 GPU 引擎！粘贴终端打印的 24 位配对码即可解锁工程库。
+    </p>}
     <p className="episode-editor-note">
       {hosted
         ? '当前正在使用在线版界面。连接你自己电脑上的「烤肉工坊本机 GPU 引擎」后，所有转写、翻译、硬压与漫画嵌字均 100% 跑在你自己的显卡与本地硬盘上，不上传大视频。'
@@ -101,9 +126,16 @@ export function EngineConnectPanel({
     </div>
 
     <div className="engine-guide-box">
-      <strong>两步启动你的本机 GPU 引擎：</strong>
+      <div className="engine-guide-head">
+        <strong>两步启动你的本机 GPU 引擎：</strong>
+        <button type="button" className="mini" onClick={() => {
+          void navigator.clipboard?.writeText('.\\start-companion.ps1')
+          setCmdCopied(true)
+          window.setTimeout(() => setCmdCopied(false), 1600)
+        }}>{cmdCopied ? <><Check size={12}/> 已复制命令</> : <><Copy size={12}/> 复制启动命令</>}</button>
+      </div>
       <ol>
-        <li>在本地项目目录运行 <code>.\start-companion.ps1</code></li>
+        <li>在本地项目目录的 PowerShell 中运行 <code>.\start-companion.ps1</code></li>
         <li>将终端打印的 <strong>引擎地址</strong> 与 <strong>配对码</strong> 填入上方并点击「连接并保存」</li>
       </ol>
     </div>
