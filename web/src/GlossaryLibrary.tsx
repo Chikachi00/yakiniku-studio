@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { BookMarked, Copy, Plus, Trash2, X } from 'lucide-react'
+import { studioConfirm } from './StudioModal'
 
 export type SharedTerm = { ja: string; zh: string; aliases: string[] }
 export type SharedGlossary = {
@@ -171,7 +172,14 @@ export function GlossaryLibrary({ onClose, onChanged }: {
   }
 
   async function remove() {
-    if (!selected || !window.confirm(`确定删除术语库「${selected.name}」吗？已有工程内的词表快照不受影响。`)) return
+    if (!selected) return
+    const ok = await studioConfirm({
+      title: '删除通用术语库',
+      message: `确定删除术语库「${selected.name}」吗？已有工程内的词表快照不受影响。`,
+      confirmLabel: '确认删除',
+      danger: true,
+    })
+    if (!ok) return
     setSaving(true)
     setError('')
     setStatus('')

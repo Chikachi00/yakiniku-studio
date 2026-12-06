@@ -20,6 +20,28 @@ export interface StudioModalProps {
   readonly onResolve: (result: string | boolean | null) => void
 }
 
+type ModalHandler = (request: StudioModalRequest) => Promise<string | boolean | null>
+let activeModalHandler: ModalHandler | null = null
+
+export function registerStudioModalHandler(handler: ModalHandler | null) {
+  activeModalHandler = handler
+}
+
+export async function studioConfirm(request: Omit<StudioModalRequest, 'mode'>): Promise<boolean> {
+  if (activeModalHandler) {
+    return Boolean(await activeModalHandler({ ...request, mode: 'confirm' }))
+  }
+  return false
+}
+
+export async function studioPrompt(request: Omit<StudioModalRequest, 'mode'>): Promise<string | null> {
+  if (activeModalHandler) {
+    const res = await activeModalHandler({ ...request, mode: 'prompt' })
+    return typeof res === 'string' ? res : null
+  }
+  return null
+}
+
 export function StudioModal({ request, onResolve }: StudioModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)

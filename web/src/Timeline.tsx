@@ -81,6 +81,7 @@ export function Timeline({
   const timeline = useRef<HTMLElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const axisScrubbing = useRef(false)
+  const suppressClipClick = useRef(false)
   const dragRef = useRef<{
     cueId: string
     mode: 'start' | 'end' | 'move'
@@ -160,6 +161,27 @@ export function Timeline({
     }
   }, [marker, mediaRef])
 
+  // Native non-passive wheel listener: Ctrl/Cmd+Wheel zooms timeline (never browser page!),
+  // and plain/Shift wheel pans horizontally when zoomed in.
+  useEffect(() => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault()
+        const delta = e.deltaY < 0 ? 0.5 : -0.5
+        setZoom((cur) => Math.round(Math.min(8, Math.max(1, cur + delta)) * 10) / 10)
+        return
+      }
+      if (scroller.scrollWidth > scroller.clientWidth + 2 && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault()
+        scroller.scrollLeft += e.deltaY
+      }
+    }
+    scroller.addEventListener('wheel', onWheel, { passive: false })
+    return () => scroller.removeEventListener('wheel', onWheel)
+  }, [])
+
   return <section className="timeline" ref={timeline} aria-label="字幕时间轴" style={{ '--cue-position': `${marker}%` } as CSSProperties}>
     <div className="panel-head">
       <h2><Film size={17}/> 时间轴</h2>
@@ -210,12 +232,6 @@ export function Timeline({
     <div
       ref={scrollRef}
       className="timeline-scroll"
-      onWheel={(e) => {
-        if (!e.ctrlKey && !e.metaKey) return
-        e.preventDefault()
-        const delta = e.deltaY < 0 ? 0.5 : -0.5
-        setZoom((cur) => Math.round(Math.min(8, Math.max(1, cur + delta)) * 10) / 10)
-      }}
     >
     <div className="timeline-inner" style={zoom > 1 ? { width: `${zoom * 100}%` } : undefined}>
       <div className="timeline-playhead-area" aria-hidden="true"><div className="playhead"/></div>
@@ -372,6 +388,7 @@ export function Timeline({
             const endDrag = (e: React.PointerEvent<HTMLElement>) => {
               const drag = dragRef.current
               if (!drag) return
+              if (drag.moved) suppressClipClick.current = true
               if (drag.mode !== 'move') e.stopPropagation()
               dragRef.current = null
               setDragTip(null)
@@ -383,7 +400,13 @@ export function Timeline({
               style={{ left: `${percentage(cue.start)}%`, width: `${widthPct}%` }} title={`${formatTime(cue.start)} ${cue[track.kind]}`}
               aria-label={`${track.label}字幕 ${formatTime(cue.start)}`} tabIndex={-1}
               onPointerDown={beginDrag('move')} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}
-              onClick={() => focus(cue, true)}>
+              onClick={() => {
+                if (suppressClipClick.current) {
+                  suppressClipClick.current = false
+                  return
+                }
+                focus(cue, true)
+              }}>
               {isSelected && !busy && <span className="clip-edge start" title="拖动调整开始时间"
                 onPointerDown={beginDrag('start')} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}/>}
               {widthPct * zoom >= 3.2 && <span className="clip-label">{cue[track.kind]}</span>}

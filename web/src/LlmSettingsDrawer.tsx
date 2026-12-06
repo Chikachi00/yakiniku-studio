@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Check, KeyRound, Plug, Save, Trash2, X } from 'lucide-react'
 import { StudioSelect } from './components/StudioSelect'
+import { studioConfirm } from './StudioModal'
 
 export type LlmPublicConfig = {
   configured: boolean
@@ -101,7 +102,13 @@ export function LlmSettingsDrawer({
   }
 
   async function clear() {
-    if (!window.confirm('确定清除已保存的模型 API Key 与配置吗？')) return
+    const ok = await studioConfirm({
+      title: '清除模型 API 配置',
+      message: '确定清除已保存的模型 API Key 与配置吗？',
+      confirmLabel: '确认清除',
+      danger: true,
+    })
+    if (!ok) return
     setBusy(true)
     setError('')
     setStatus('')

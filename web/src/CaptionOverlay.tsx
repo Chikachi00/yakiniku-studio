@@ -122,6 +122,7 @@ function LayerView({ layer, text, size, order, fillOverride, strokeOverride, onM
     }}
     onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish}
     onLostPointerCapture={finish}
+    onClick={(e) => e.stopPropagation()}
     onDoubleClick={(e) => {
       if ((layer.kind === 'ja' || layer.kind === 'zh') && onEditActive) {
         e.stopPropagation()

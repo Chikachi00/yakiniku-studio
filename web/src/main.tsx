@@ -34,7 +34,7 @@ import type { ImportSubmitPayload, TranscribeSubmitPayload } from './NewProjectD
 import { Timeline } from './Timeline'
 import { StudioSheet } from './StudioSheet'
 import { SegmentedControl } from './SegmentedControl'
-import { StudioModal, ToastBar } from './StudioModal'
+import { registerStudioModalHandler, StudioModal, ToastBar } from './StudioModal'
 import type { StudioModalRequest } from './StudioModal'
 import { useStudioPreferences } from './hooks/useStudioPreferences'
 import { useCueHistory } from './hooks/useCueHistory'
@@ -237,6 +237,14 @@ function App() {
       setModalRequest({ ...request, mode: 'prompt' })
     })
   }
+
+  useEffect(() => {
+    registerStudioModalHandler((req) => new Promise((resolve) => {
+      modalResolverRef.current = resolve
+      setModalRequest(req)
+    }))
+    return () => registerStudioModalHandler(null)
+  }, [])
 
   function handleModalResolve(result: string | boolean | null) {
     const resolver = modalResolverRef.current
@@ -1155,6 +1163,12 @@ function App() {
       const actions = shortcutActions.current
       if (document.querySelector('dialog[open]')) return
       const target = event.target as HTMLElement | null
+      const key = event.key.toLowerCase()
+      if ((event.ctrlKey || event.metaKey) && key === 'k') {
+        event.preventDefault()
+        setCommandOpen((v) => !v)
+        return
+      }
       if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         if (target?.tagName === 'SELECT') return
         if (actions.dismissTopLayer()) {
@@ -1164,12 +1178,6 @@ function App() {
       }
       if (!actions.active) return
       const inField = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable))
-      const key = event.key.toLowerCase()
-      if ((event.ctrlKey || event.metaKey) && key === 'k') {
-        event.preventDefault()
-        setCommandOpen((v) => !v)
-        return
-      }
       if ((event.ctrlKey || event.metaKey) && key === 'b') {
         event.preventDefault()
         setSidebarCollapsed((v) => !v)
@@ -1205,9 +1213,12 @@ function App() {
       if (key === 'j') { event.preventDefault(); actions.move(1); return }
       if (key === 'k') { event.preventDefault(); actions.move(-1); return }
       if (key === 'r') { event.preventDefault(); actions.replay(); return }
-      if (event.code === 'Space' && !target?.closest('button, summary, a, [role="button"]')) {
-        event.preventDefault()
-        actions.togglePlay()
+      if (event.code === 'Space') {
+        const insideModalOrMenu = Boolean(target?.closest('.studio-sheet, .studio-popover-menu, .command-palette, dialog'))
+        if (!insideModalOrMenu) {
+          event.preventDefault()
+          actions.togglePlay()
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)

@@ -16,6 +16,7 @@ import { ScrubSlider } from './components/ScrubSlider'
 import { StudioSelect } from './components/StudioSelect'
 import { StudioSwitch } from './components/StudioSwitch'
 import { StudioSheet } from './StudioSheet'
+import { studioConfirm, studioPrompt } from './StudioModal'
 
 type MangaPdf = { id: string; name: string; size: number; pages: number | null }
 type MangaSummaryStats = {
@@ -294,9 +295,16 @@ export function MangaWorkbench({
     return () => window.removeEventListener('beforeunload', warnBeforeClosing)
   }, [pendingChanges])
 
-  function canLeaveRegion(keepStyle = false) {
+  async function canLeaveRegion(keepStyle = false) {
+    if (busy || loading) return false
     const unsaved = draftPending || Boolean(drawing?.boxes.length) || (!keepStyle && stylePending)
-    return !busy && !loading && (!unsaved || window.confirm('当前工程有未保存的修改。放弃修改并继续？'))
+    if (!unsaved) return true
+    return studioConfirm({
+      title: '放弃未保存的修改',
+      message: '当前漫画工程有未保存的修改，确定放弃并继续吗？',
+      confirmLabel: '放弃并继续',
+      danger: true,
+    })
   }
 
   function syncDraft(region?: MangaRegion) {
@@ -421,7 +429,7 @@ export function MangaWorkbench({
   }, [job, project?.id])
 
   async function openProject(id: string) {
-    if (id === project?.id || !canLeaveRegion()) return
+    if (id === project?.id || !(await canLeaveRegion())) return
     setLoading(true)
     setError('')
     setStatus('')
@@ -435,12 +443,12 @@ export function MangaWorkbench({
     }
   }
 
-  function jumpToPage(nextPage: number, regionId?: string) {
+  async function jumpToPage(nextPage: number, regionId?: string) {
     if (!project) return
     const clamped = Math.max(1, Math.min(nextPage, project.pages.length))
     const page = project.pages[clamped - 1]
     const chosen = page?.regions.find((r) => r.id === regionId) ?? page?.regions[0]
-    if ((clamped === pageIndex && chosen?.id === selectedRegion?.id) || !canLeaveRegion(true)) return
+    if ((clamped === pageIndex && chosen?.id === selectedRegion?.id) || !(await canLeaveRegion(true))) return
     setPageIndex(clamped)
     setDrawing(null)
     setShowMask(false)
@@ -450,16 +458,16 @@ export function MangaWorkbench({
     setStatus('')
   }
 
-  function selectRegion(region: MangaRegion) {
-    if (drawing || region.id === selectedRegion?.id || !canLeaveRegion(true)) return
+  async function selectRegion(region: MangaRegion) {
+    if (drawing || region.id === selectedRegion?.id || !(await canLeaveRegion(true))) return
     setSelectedId(region.id)
     setShowMask(false)
     syncDraft(region)
     setStatus('')
   }
 
-  function beginDrawing(action: Drawing['action']) {
-    if (!currentPage || styleDraft || !canLeaveRegion() || (action !== 'add' && !selectedRegion)) return
+  async function beginDrawing(action: Drawing['action']) {
+    if (!currentPage || styleDraft || !(await canLeaveRegion()) || (action !== 'add' && !selectedRegion)) return
     syncDraft(selectedRegion)
     setStatus('')
     setError('')
@@ -470,8 +478,8 @@ export function MangaWorkbench({
     requestAnimationFrame(() => originalCanvas.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' }))
   }
 
-  function openStyle() {
-    if (!project?.style || styleDraft || !canLeaveRegion()) return
+  async function openStyle() {
+    if (!project?.style || styleDraft || !(await canLeaveRegion())) return
     syncDraft(selectedRegion)
     setStatus('')
     setStyleDraft({ ...project.style })
@@ -519,7 +527,7 @@ export function MangaWorkbench({
 
   async function saveLayout(change: LayoutChange) {
     if (!project || !currentPage || busy || loading) return
-    if ((change.action === 'move' || change.action === 'delete') && !canLeaveRegion()) return
+    if ((change.action === 'move' || change.action === 'delete') && !(await canLeaveRegion())) return
     setBusy(true)
     setStatus('')
     setError('')
@@ -638,7 +646,7 @@ export function MangaWorkbench({
   }
 
   async function batchReplaceRegions(updates: BatchReplaceItem[]) {
-    if (!project || busy || !updates.length || !canLeaveRegion()) return
+    if (!project || busy || !updates.length || !(await canLeaveRegion())) return
     setBusy(true)
     setError('')
     setStatus('')
@@ -696,7 +704,13 @@ export function MangaWorkbench({
 
   async function renameMangaProject() {
     if (!project || busy || loading) return
-    const nextTitle = window.prompt('输入新的漫画工程名称：', project.name)
+    const nextTitle = await studioPrompt({
+      title: '重命名漫画工程',
+      defaultValue: project.name,
+      placeholder: '输入新的漫画工程名称',
+      confirmLabel: '保存名称',
+      maxLength: 120,
+    })
     if (nextTitle === null || !nextTitle.trim()) return
     setBusy(true)
     setError('')
@@ -714,7 +728,13 @@ export function MangaWorkbench({
 
   async function deleteMangaProject() {
     if (!project || busy || loading) return
-    if (!window.confirm(`确定永久删除漫画工程「${project.name}」吗？\n\n原始 PDF 仍保留在 data/input/manga/ 中。`)) return
+    const ok = await studioConfirm({
+      title: '永久删除漫画工程',
+      message: `确定永久删除漫画工程「${project.name}」吗？\n\n原始 PDF 仍保留在 data/input/manga/ 中。`,
+      confirmLabel: '确认删除',
+      danger: true,
+    })
+    if (!ok) return
     setBusy(true)
     setError('')
     try {
@@ -756,7 +776,7 @@ export function MangaWorkbench({
   }
 
   async function confirmCleanPage() {
-    if (!project || !currentPage || busy || !canLeaveRegion(true)) return
+    if (!project || !currentPage || busy || !(await canLeaveRegion(true))) return
     setBusy(true)
     setError('')
     setStatus('')
@@ -1492,10 +1512,14 @@ export function MangaWorkbench({
                       onChange={(val) => void saveLayout({ action: 'move', region_id: selectedRegion.id, position: Number(val) })}
                     />
                   </div>
-                  <button type="button" className="mini danger-btn" onClick={() => {
-                    if (window.confirm(`确定删除文字框 ${selectedRegion.layout_id || selectedRegion.id} 并恢复该处原图吗？`)) {
-                      void saveLayout({ action: 'delete', region_id: selectedRegion.id })
-                    }
+                  <button type="button" className="mini danger-btn" onClick={async () => {
+                    const ok = await studioConfirm({
+                      title: '删除文字框',
+                      message: `确定删除文字框 ${selectedRegion.layout_id || selectedRegion.id} 并恢复该处原图吗？`,
+                      confirmLabel: '确认删除',
+                      danger: true,
+                    })
+                    if (ok) void saveLayout({ action: 'delete', region_id: selectedRegion.id })
                   }}>删除误框</button>
                 </div>
                 {blockedMap.has(selectedRegion.id) && <p className="form-error">{blockedMap.get(selectedRegion.id)}</p>}

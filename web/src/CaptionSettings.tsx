@@ -4,6 +4,7 @@ import { ScrubSlider } from './components/ScrubSlider'
 import { PresetThumbGrid } from './components/PresetThumbGrid'
 import { StudioSelect } from './components/StudioSelect'
 import { StudioSwitch } from './components/StudioSwitch'
+import { studioConfirm, studioPrompt } from './StudioModal'
 
 export type Anchor = { x: number; y: number }
 type Kind = 'ja' | 'zh' | 'note' | 'card'
@@ -229,15 +230,28 @@ export function CaptionSettings({
       />
       <button type="button" className="mini" disabled={pending || !selectedPresetId}
         onClick={() => applyPresetById(selectedPresetId)}>套用预设</button>
-      {onSavePreset && <button type="button" className="mini" disabled={pending} onClick={() => {
+      {onSavePreset && <button type="button" className="mini" disabled={pending} onClick={async () => {
         const defaultName = configuredSpeakers.length ? `企划预设（${configuredSpeakers.length} 色）` : '常用字幕样式'
-        const name = window.prompt('输入企划预设名称（保存当前字体、位置、歌词样式与成员应援色）：', defaultName)
+        const name = await studioPrompt({
+          title: '保存企划样式预设',
+          message: '保存当前字体、位置、歌词样式与成员应援色，供其他工程一键套用。',
+          defaultValue: defaultName,
+          placeholder: '输入预设名称',
+          confirmLabel: '保存预设',
+        })
         if (name && name.trim()) void onSavePreset(name.trim(), layout)
       }}>存为企划预设</button>}
       {onDeletePreset && selectedPresetId && <button type="button" className="mini cue-delete-btn" disabled={pending}
-        onClick={() => {
+        onClick={async () => {
           const target = presets.find((p) => p.id === selectedPresetId)
-          if (target && window.confirm(`确定删除样式预设「${target.name}」吗？`)) {
+          if (!target) return
+          const ok = await studioConfirm({
+            title: '删除样式预设',
+            message: `确定删除样式预设「${target.name}」吗？`,
+            confirmLabel: '确认删除',
+            danger: true,
+          })
+          if (ok) {
             void onDeletePreset(selectedPresetId).then(() => setSelectedPresetId(''))
           }
         }}>删除预设</button>}
