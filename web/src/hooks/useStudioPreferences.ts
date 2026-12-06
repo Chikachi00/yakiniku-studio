@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 
 export type StudioTheme = 'light' | 'dark'
 
-const THEME_KEY = 'yakiniku-theme'
+const THEME_MANUAL_KEY = 'yakiniku-theme-v2'
 const SIDEBAR_KEY = 'yakiniku-sidebar-open-v3'
 const SPLIT_KEY = 'yakiniku-split-pct'
 
@@ -11,13 +11,30 @@ export function clampSplitPct(value: number): number {
   return Math.min(72, Math.max(40, Math.round(value * 10) / 10))
 }
 
+export function resolveInitialTheme(savedManual: string | null, prefersDark: boolean): StudioTheme {
+  if (savedManual === 'light' || savedManual === 'dark') return savedManual
+  return prefersDark ? 'dark' : 'light'
+}
+
+function detectSystemTheme(): StudioTheme {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return 'light'
+  try {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  } catch {
+    return 'light'
+  }
+}
+
 export function useStudioPreferences() {
-  const [theme, setTheme] = useState<StudioTheme>(() => {
+  const [manualTheme, setManualTheme] = useState<StudioTheme | null>(() => {
     try {
-      const saved = localStorage.getItem(THEME_KEY)
-      return saved === 'light' ? 'light' : 'dark'
-    } catch { return 'dark' }
+      const saved = localStorage.getItem(THEME_MANUAL_KEY)
+      return saved === 'light' || saved === 'dark' ? saved : null
+    } catch { return null }
   })
+  const [systemTheme, setSystemTheme] = useState<StudioTheme>(() => detectSystemTheme())
+  const theme: StudioTheme = resolveInitialTheme(manualTheme, systemTheme === 'dark')
+
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try { return localStorage.getItem(SIDEBAR_KEY) !== '1' } catch { return true }
   })
@@ -29,10 +46,29 @@ export function useStudioPreferences() {
   })
   const [splitDragging, setSplitDragging] = useState(false)
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = (event: MediaQueryListEvent) => setSystemTheme(event.matches ? 'dark' : 'light')
+    setSystemTheme(mq.matches ? 'dark' : 'light')
+    mq.addEventListener?.('change', onChange)
+    return () => mq.removeEventListener?.('change', onChange)
+  }, [])
+
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme
-    try { localStorage.setItem(THEME_KEY, theme) } catch { /* ignore */ }
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+    if (meta) meta.content = theme === 'dark' ? '#0f1219' : '#f7f3eb'
   }, [theme])
+
+  const setTheme = useCallback((next: StudioTheme | ((cur: StudioTheme) => StudioTheme)) => {
+    setManualTheme((prevManual) => {
+      const current = resolveInitialTheme(prevManual, detectSystemTheme() === 'dark')
+      const resolved = typeof next === 'function' ? next(current) : next
+      try { localStorage.setItem(THEME_MANUAL_KEY, resolved) } catch { /* ignore */ }
+      return resolved
+    })
+  }, [])
 
   useEffect(() => {
     try { localStorage.setItem(SIDEBAR_KEY, sidebarCollapsed ? '0' : '1') } catch { /* ignore */ }

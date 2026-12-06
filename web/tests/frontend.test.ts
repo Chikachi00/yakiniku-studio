@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { autoWrapSubtitle, measureCue, unwrapSubtitle, visibleCharWeight } from '../src/subtitleMetrics.ts'
-import { clampSplitPct } from '../src/hooks/useStudioPreferences.ts'
+import { clampSplitPct, resolveInitialTheme } from '../src/hooks/useStudioPreferences.ts'
 import { MAX_HISTORY_ENTRIES, pushHistoryEntry } from '../src/hooks/useCueHistory.ts'
 import { computeVirtualWindow, VIRTUAL_THRESHOLD } from '../src/virtualWindow.ts'
 import { clampSliderValue } from '../src/components/sliderMath.ts'
@@ -69,4 +69,11 @@ test('resolveApiUrl prefixes companion engine URL and appends token for media UR
     resolveApiUrl('/api/media/abc?track=1', 'http://127.0.0.1:8765', 'tok 123', true),
     'http://127.0.0.1:8765/api/media/abc?track=1&token=tok%20123',
   )
+})
+
+test('resolveInitialTheme follows system prefers-color-scheme with light default unless manually overridden', () => {
+  assert.equal(resolveInitialTheme(null, false), 'light')
+  assert.equal(resolveInitialTheme(null, true), 'dark')
+  assert.equal(resolveInitialTheme('light', true), 'light')
+  assert.equal(resolveInitialTheme('dark', false), 'dark')
 })
